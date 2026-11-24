@@ -398,13 +398,23 @@ class Adb:
     def start_app(self, package: str) -> str:
         if not valid_package(package):
             raise AdbError(f"非法包名: {package}")
-        output = self.shell(
-            f"monkey -p {package} -c android.intent.category.LAUNCHER 1", timeout=30
-        )
+        try:
+            output = self.shell(
+                f"monkey -p {package} -c android.intent.category.LAUNCHER 1", timeout=30
+            )
+        except AdbError as exc:
+            output = str(exc)
+            if (
+                "No activities found" not in output
+                and "monkey aborted" not in output.lower()
+            ):
+                raise
         if "No activities found" in output or "aborted" in output.lower():
             activity = self._resolve_activity(package)
             if not activity:
-                raise AdbError(f"无法启动 {package}: {output.strip()}")
+                raise AdbError(
+                    f"{package} 没有可启动的 Activity（可能已停用，或只是系统占位包）"
+                )
             output = self.shell(f"am start -n {activity}", timeout=30)
         return output.strip()
 

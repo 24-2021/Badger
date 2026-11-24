@@ -1,6 +1,8 @@
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.adb import (
@@ -111,6 +113,48 @@ def test_adb_base_and_missing_binary(monkeypatch):
         assert "adb" in str(exc).lower() or "not" in str(exc).lower()
     else:
         raise AssertionError("expected AdbError for missing adb")
+
+
+def test_start_app_falls_back_when_monkey_returns_error(monkeypatch):
+    adb = Adb(sys.executable)
+    calls = []
+
+    def fake_shell(command, timeout=None):
+        calls.append(command)
+        if command.startswith("monkey"):
+            raise AdbError(
+                "adb shell monkey ... 失败: ** No activities found to run, monkey aborted."
+            )
+        if command.startswith("cmd package resolve-activity"):
+            return "priority=0 preferredOrder=0\ncom.discord/.main.MainDefault"
+        if command.startswith("am start"):
+            return "Starting: Intent { cmp=com.discord/.main.MainDefault }"
+        raise AssertionError(command)
+
+    monkeypatch.setattr(adb, "shell", fake_shell)
+    output = adb.start_app("com.discord")
+    assert output.startswith("Starting:")
+    assert any(
+        command.startswith("am start -n com.discord/.main.MainDefault")
+        for command in calls
+    )
+
+
+def test_start_app_reports_package_without_launcher_activity(monkeypatch):
+    adb = Adb(sys.executable)
+
+    def fake_shell(command, timeout=None):
+        if command.startswith("monkey"):
+            raise AdbError("** No activities found to run, monkey aborted.")
+        if command.startswith("cmd package resolve-activity"):
+            return "No activity found"
+        if command.startswith("pm resolve-activity"):
+            return "No activity found"
+        raise AssertionError(command)
+
+    monkeypatch.setattr(adb, "shell", fake_shell)
+    with pytest.raises(AdbError, match="没有可启动的 Activity"):
+        adb.start_app("cn.oneplus.wallet")
 
 
 def test_resolve_adb_path_uses_project_relative_path():

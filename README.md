@@ -17,7 +17,7 @@
 - 项目内自带 Windows `adb`（`platform-tools/`）与 frida-server 16.5.6 资产（`tools/frida-server/`，x86_64 / arm64）；运行时按设备 ABI 解压并推送。
 - 新增 `start_gui.bat` / `start_mcp.bat`，优先使用项目内 `.venv`。
 - 新增项目根目录 `adb.cmd`，启动脚本会把 `platform-tools` 加入 `PATH`；项目内路径配置保存为相对路径。
-- 测试覆盖 MCP JSON-RPC、模拟器解析/本地 SDK 发现、自动化缓冲区、Frida 部署、路径配置与 GUI 9 页构建（当前 57 个）。
+- 测试覆盖 MCP JSON-RPC、模拟器解析/本地 SDK 发现、自动化缓冲区、Frida 部署、应用启动回退、路径配置与 GUI 9 页构建（当前 59 个）。
 
 ![AI 自动化 / 模拟器](docs/screenshots/mcp-emulator.png)
 
