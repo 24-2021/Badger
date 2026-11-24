@@ -64,6 +64,29 @@ def test_wait_for_boot_returns_summary(monkeypatch):
     assert fake.calls == 2
 
 
+def test_emulator_serial_from_devices_accepts_objects_and_dicts():
+    devices = [
+        SimpleNamespace(serial="e95f450b", state="offline"),
+        {"serial": "emulator-5554", "state": "device"},
+        SimpleNamespace(serial="emulator-5556", state="device"),
+    ]
+    assert emulator.emulator_serial_from_devices(devices) == "emulator-5554"
+    assert emulator.emulator_serial_from_devices(
+        [SimpleNamespace(serial="emulator-5558", state="device")]
+    ) == "emulator-5558"
+    assert emulator.emulator_serial_from_devices([SimpleNamespace(serial="phone", state="device")]) == ""
+
+
+def test_project_local_sdk_candidate(monkeypatch, tmp_path):
+    exe = tmp_path / "android-sdk" / "emulator" / ("emulator.exe" if sys.platform == "win32" else "emulator")
+    exe.parent.mkdir(parents=True)
+    exe.write_text("", encoding="utf-8")
+    monkeypatch.setattr(emulator, "_project_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("ANDROID_SDK_ROOT", str(tmp_path / "android-sdk"))
+    monkeypatch.setenv("ANDROID_HOME", str(tmp_path / "android-sdk"))
+    assert emulator.find_emulator() == str(exe)
+
+
 def test_external_emulator_addresses_shape():
     values = emulator.external_emulator_addresses()
     assert values

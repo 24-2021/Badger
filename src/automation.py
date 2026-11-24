@@ -377,7 +377,7 @@ class AutomationSession:
             "emulator_path": emulator,
             "avds": avds,
             "error": error,
-            "hint": "未安装时请安装 Android Studio 的 emulator 与一个 system image。",
+            "hint": "未安装时运行 install_android.bat / install_android.sh，或使用 Android Studio 的 emulator 与 system image。",
         }
 
     def start_emulator(
@@ -391,7 +391,7 @@ class AutomationSession:
         emulator = find_emulator(self.emulator_path)
         if not emulator:
             raise AutomationError(
-                "未找到 Android emulator。请安装 Android Studio Emulator，"
+                "未找到 Android emulator。请运行 install_android.bat / install_android.sh，"
                 "或在配置中填写 emulator.exe 路径。"
             )
         log_path = os.path.join(self.analysis_dir, "emulator.log")
