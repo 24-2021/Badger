@@ -10,6 +10,7 @@ from src.apk_analysis import (
     Rule,
     analyze,
     compile_rules,
+    detect_jadx,
     export_html,
     export_json,
     load_custom_rules,
@@ -103,3 +104,10 @@ def test_analyze_falls_back_to_raw_apk(tmp_path):
     assert result.findings
     assert result.decompiled_dir == ""
     assert any("扫描原始 APK" in line for line in logs)
+
+
+def test_detect_jadx_rejects_apk_file(tmp_path, monkeypatch):
+    apk = tmp_path / "base.apk"
+    apk.write_bytes(b"PK\x03\x04")
+    monkeypatch.setattr("src.apk_analysis.shutil.which", lambda _name: None)
+    assert detect_jadx(str(apk)) == ""

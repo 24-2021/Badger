@@ -15,6 +15,7 @@ from src.adb import (
     parse_package_dump,
     parse_pm_packages,
     parse_ps_frida,
+    resolve_adb_path,
     valid_package,
 )
 
@@ -110,3 +111,13 @@ def test_adb_base_and_missing_binary(monkeypatch):
         assert "adb" in str(exc).lower() or "not" in str(exc).lower()
     else:
         raise AssertionError("expected AdbError for missing adb")
+
+
+def test_resolve_adb_path_uses_project_relative_path():
+    resolved = resolve_adb_path("platform-tools/adb.exe")
+    assert os.path.isabs(resolved)
+    assert resolved.endswith(os.path.join("platform-tools", "adb.exe"))
+
+
+def test_resolve_adb_path_keeps_bare_command_for_path_lookup():
+    assert resolve_adb_path("adb") == "adb"

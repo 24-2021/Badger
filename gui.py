@@ -80,16 +80,18 @@ HOOK_DIR = os.path.join(BASE_DIR, "hook_scripts")
 ANALYSIS_DIR = os.path.join(BASE_DIR, "analysis")
 CUSTOM_RULES_FILE = os.path.join(BASE_DIR, "patterns.json")
 CONFIG_FILE = os.path.join(BASE_DIR, "gui_config.json")
+PROJECT_PATH_KEYS = ("adb_path", "jadx_path", "emulator_path", "output_dir")
+BUNDLED_ADB = os.path.join("platform-tools", "adb.exe" if os.name == "nt" else "adb")
 
 os.makedirs(HOOK_DIR, exist_ok=True)
 os.makedirs(ANALYSIS_DIR, exist_ok=True)
 
 DEFAULT_CONFIG = {
     "theme": "dark",
-    "adb_path": "",
+    "adb_path": BUNDLED_ADB,
     "jadx_path": "",
     "emulator_path": "",
-    "output_dir": ANALYSIS_DIR,
+    "output_dir": "analysis",
     "device_serial": "",
     "last_package": "",
     "spawn_mode": True,
@@ -114,6 +116,38 @@ MENU = [
 ]
 
 
+def _absolute_config_path(value: str) -> str:
+    """Resolve a config path; project-relative values are supported."""
+    value = str(value or "").strip()
+    if not value:
+        return ""
+    value = os.path.expandvars(os.path.expanduser(value))
+    if os.path.isabs(value):
+        return os.path.normpath(value)
+    has_separator = os.sep in value or (os.altsep is not None and os.altsep in value)
+    candidate = os.path.join(BASE_DIR, value)
+    if has_separator or os.path.isfile(candidate) or os.path.isdir(candidate):
+        return os.path.normpath(os.path.abspath(candidate))
+    return value
+
+
+def _saved_config_path(value: str) -> str:
+    """Store paths inside the checkout as forward-slash relative paths."""
+    value = str(value or "").strip()
+    if not value:
+        return ""
+    absolute = _absolute_config_path(value)
+    try:
+        inside = os.path.commonpath(
+            [os.path.normcase(absolute), os.path.normcase(BASE_DIR)]
+        ) == os.path.normcase(BASE_DIR)
+    except ValueError:
+        inside = False
+    if inside:
+        return os.path.relpath(absolute, BASE_DIR).replace("\\", "/")
+    return absolute.replace("\\", "/")
+
+
 def load_config() -> dict:
     config = dict(DEFAULT_CONFIG)
     try:
@@ -123,13 +157,30 @@ def load_config() -> dict:
             config.update(stored)
     except (OSError, ValueError):
         pass
+
+    for key in PROJECT_PATH_KEYS:
+        config[key] = _absolute_config_path(str(config.get(key, "")))
+    if not config.get("adb_path"):
+        config["adb_path"] = _absolute_config_path(DEFAULT_CONFIG["adb_path"])
+    if not config.get("output_dir"):
+        config["output_dir"] = _absolute_config_path(DEFAULT_CONFIG["output_dir"])
+
+    jadx = str(config.get("jadx_path", ""))
+    if jadx and (
+        not os.path.isfile(jadx)
+        or os.path.basename(jadx).lower().endswith((".apk", ".zip", ".jar", ".dex"))
+    ):
+        config["jadx_path"] = ""
     return config
 
 
 def save_config(config: dict) -> None:
+    payload = dict(config)
+    for key in PROJECT_PATH_KEYS:
+        payload[key] = _saved_config_path(str(payload.get(key, "")))
     try:
         with open(CONFIG_FILE, "w", encoding="utf-8") as handle:
-            json.dump(config, handle, ensure_ascii=False, indent=2)
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
     except OSError:
         pass
 
@@ -138,6 +189,7 @@ class App(QMainWindow):
     def __init__(self):
         super().__init__()
         self._cfg = load_config()
+        save_config(self._cfg)
         configure_fonts(
             self._cfg.get("font_ui", ""),
             self._cfg.get("font_mono", ""),

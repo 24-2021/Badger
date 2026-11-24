@@ -14,7 +14,8 @@
 - 新增 `src/emulator.py`：查找 Android SDK emulator、列出/启动/等待/停止 AVD，以及 MuMu、LDPlayer、Nox、BlueStacks 的 `adb connect` 地址。
 - 项目内自带 Windows `adb`（`platform-tools/`）与 frida-server 16.5.6 资产（`tools/frida-server/`，x86_64 / arm64）；运行时按设备 ABI 解压并推送。
 - 新增 `start_gui.bat` / `start_mcp.bat`，优先使用项目内 `.venv`。
-- 测试从 14 个增加到 29 个，覆盖 MCP JSON-RPC、模拟器解析、自动化缓冲区与 GUI 9 页构建。
+- 新增项目根目录 `adb.cmd`，启动脚本会把 `platform-tools` 加入 `PATH`；项目内路径配置保存为相对路径。
+- 测试覆盖 MCP JSON-RPC、模拟器解析、自动化缓冲区、路径配置与 GUI 9 页构建（当前 34 个）。
 
 ![AI 自动化 / 模拟器](docs/screenshots/mcp-emulator.png)
 
@@ -64,22 +65,39 @@ pytest 8.4.2（仅测试）
 
 ```text
 platform-tools/adb.exe                         # 官方 platform-tools，Windows
+adb.cmd                                        # 项目根目录 adb 包装器
 tools/frida-server/frida-server-16.5.6-android-x86_64.xz
 tools/frida-server/frida-server-16.5.6-android-arm64.xz
 ```
 
 ## 准备 adb 与 frida-server
 
-1. 运行 `platform-tools\adb.exe devices`，确认设备显示为 `device`。
-2. 也可在应用中填写其他 `adb.exe` 路径，或设置 `PATH` / `ANDROID_SDK_ROOT`；应用优先使用项目内 adb。
-3. 查询本机 Frida 版本：
+1. 在项目根目录打开 cmd，直接运行 `adb devices`；项目内 `adb.cmd` 会转发到 `platform-tools\adb.exe`。也可以使用完整路径 `platform-tools\adb.exe devices`。
+2. 确认设备状态为 `device`。列表为空说明当前没有连接真机或启动 AVD，并不代表 adb 不可用。
+3. `start_gui.bat` / `start_mcp.bat` 会把 `platform-tools` 加入当前进程的 `PATH`，因此从启动脚本派生的子进程也能直接找到 adb。
+4. 也可在应用中填写其他 `adb.exe` 路径，或设置 `PATH` / `ANDROID_SDK_ROOT`；应用优先使用项目内 adb。
+
+`gui_config.json` 中位于项目内的路径会自动保存为相对路径：
+
+```json
+{
+  "adb_path": "platform-tools/adb.exe",
+  "output_dir": "analysis",
+  "jadx_path": "",
+  "emulator_path": ""
+}
+```
+
+使用相对路径后，整个目录移动或改名不需要重新填写 adb/输出目录。项目外部的工具路径仍按绝对路径保存。GUI 启动时会自动解析相对路径到当前项目目录。
+
+5. 查询本机 Frida 版本：
 
    ```bash
    .venv\Scripts\python.exe -c "import frida; print(frida.__version__)"
    ```
 
-4. 将 `tools/frida-server/` 中对应 ABI 的 `.xz` 保持原样即可。MCP 的 `frida_server_start`（或 `capture_start` 的 `auto_start_server=true`）会自动解压到 `.build/`、`adb push` 到 `/data/local/tmp/frida-server` 并尝试启动。
-5. 必须拥有 root：模拟器可先 `adb root`；真机需要 `su`。无 root 设备请改用 frida-gadget，本工具默认按 frida-server 连接。
+6. 将 `tools/frida-server/` 中对应 ABI 的 `.xz` 保持原样即可。MCP 的 `frida_server_start`（或 `capture_start` 的 `auto_start_server=true`）会自动解压到 `.build/`、`adb push` 到 `/data/local/tmp/frida-server` 并尝试启动。
+7. 必须拥有 root：模拟器可先 `adb root`；真机需要 `su`。无 root 设备请改用 frida-gadget，本工具默认按 frida-server 连接。
 
 手动启动等价命令：
 
@@ -266,6 +284,7 @@ app-kai/
 ├── mcp_server.py        # MCP stdio 入口
 ├── start_gui.bat        # 优先使用 .venv 启动 GUI
 ├── start_mcp.bat        # 优先使用 .venv 启动 MCP
+├── adb.cmd              # 项目根目录 adb 包装器
 ├── gui.py               # 主窗口与 9 个页面
 ├── src/
 │   ├── adb.py           # ADB 封装与输出解析

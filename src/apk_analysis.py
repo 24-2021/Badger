@@ -337,8 +337,16 @@ def scan_apk(
 
 
 def detect_jadx(explicit: str = "") -> str:
-    if explicit and os.path.isfile(explicit):
-        return explicit
+    if explicit:
+        explicit = os.path.expandvars(os.path.expanduser(explicit.strip()))
+        if not os.path.isabs(explicit):
+            candidate = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), explicit)
+            if os.path.isfile(candidate):
+                explicit = candidate
+    if explicit and os.path.isfile(explicit) and not explicit.lower().endswith(
+        (".apk", ".zip", ".jar", ".dex")
+    ):
+        return os.path.abspath(explicit)
     for name in ("jadx.bat", "jadx", "jadx.cmd"):
         path = shutil.which(name)
         if path:

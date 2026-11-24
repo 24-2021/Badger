@@ -77,6 +77,31 @@ def _decode(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
 
+def project_dir() -> str:
+    """Return the app-kai checkout directory (parent of ``src``)."""
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def resolve_adb_path(value: str) -> str:
+    """Resolve a configured adb path against the project directory.
+
+    Relative paths in ``gui_config.json`` are intentionally project
+    relative, so moving the checkout does not invalidate the config.  A
+    bare command name such as ``adb`` is left alone for PATH lookup.
+    """
+    value = (value or "").strip().strip('"').strip("'")
+    if not value:
+        return ""
+    value = os.path.expandvars(os.path.expanduser(value))
+    if os.path.isabs(value):
+        return os.path.normpath(value)
+    has_separator = os.sep in value or (os.altsep is not None and os.altsep in value)
+    project_candidate = os.path.join(project_dir(), value)
+    if has_separator or os.path.isfile(project_candidate):
+        return os.path.normpath(os.path.abspath(project_candidate))
+    return value
+
+
 def find_adb(explicit: str = "") -> str:
     """Return a usable adb path or an empty string.
 
@@ -86,8 +111,8 @@ def find_adb(explicit: str = "") -> str:
     """
     candidates: List[str] = []
     if explicit:
-        candidates.append(explicit)
-    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        candidates.append(resolve_adb_path(explicit))
+    here = project_dir()
     for name in ("adb.exe", "adb"):
         candidates.append(os.path.join(here, "platform-tools", name))
     which = shutil.which("adb")
@@ -110,7 +135,7 @@ def find_adb(explicit: str = "") -> str:
     )
     for path in candidates:
         if path and os.path.isfile(path):
-            return path
+            return os.path.abspath(path)
     return ""
 
 
