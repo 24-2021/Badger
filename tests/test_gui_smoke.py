@@ -12,11 +12,12 @@ pytest.importorskip("PySide6")
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import gui  # noqa: E402
+from src.adb import Device  # noqa: E402
 
 
 def test_main_window_builds_all_pages(monkeypatch, tmp_path):
     monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / "gui_config.json"))
-    monkeypatch.setattr(gui.App, "_refresh_devices", lambda self: None)
+    monkeypatch.setattr(gui.App, "_refresh_devices", lambda self, persist=True: None)
     app = QApplication.instance() or QApplication([])
     window = gui.App()
     try:
@@ -40,6 +41,52 @@ def test_main_window_builds_all_pages(monkeypatch, tmp_path):
         window._toggle_theme()
         assert window._theme_name != old_theme
         assert window._theme_name in gui.THEMES
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_offline_device_disables_actions_and_selection_is_consistent(monkeypatch, tmp_path):
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / "gui_config.json"))
+    monkeypatch.setattr(gui.App, "_refresh_devices", lambda self, persist=True: None)
+    monkeypatch.setattr(gui.App, "_refresh_device_info", lambda self: None)
+    app = QApplication.instance() or QApplication([])
+    window = gui.App()
+    try:
+        window._device_timer.stop()
+        window._on_devices({"devices": [Device("emulator-5554", "offline")]})
+        assert window._serial == ""
+        assert window._device_online is False
+        assert window._device_combo.currentData()["serial"] == ""
+        assert "无在线设备" in window._device_info_lbl.text()
+        assert "无在线设备" in window._status_rows["adb"].text()
+        assert "离线模拟器" in window._log_view.toPlainText()
+        assert not window._btn_start.isEnabled()
+        assert not window._btn_load_packages.isEnabled()
+
+        window._on_devices({"devices": [Device("e95f450b", "device", model="OnePlus")]})
+        assert window._serial == "e95f450b"
+        assert window._device_online is True
+        assert window._device_combo.currentData()["serial"] == "e95f450b"
+        assert window._btn_start.isEnabled()
+        assert window._btn_load_packages.isEnabled()
+
+        window._on_devices({"devices": []})
+        window._on_devices({"devices": []})
+        assert window._device_combo.currentText() == "未发现设备"
+        assert not window._btn_start.isEnabled()
+        assert window._log_view.toPlainText().count("未发现 ADB 设备") == 1
+
+        calls = []
+        monkeypatch.setattr(window, "_refresh_devices", lambda persist=True: calls.append(persist))
+        window._poll_devices()
+        assert calls == [False]
+
+        window._on_devices({"devices": [Device("e95f450b", "offline")]})
+        assert window._serial == ""
+        assert window._device_online is False
+        assert not window._btn_start.isEnabled()
+        assert window._cfg["device_serial"] == "e95f450b"
     finally:
         window.close()
         app.processEvents()

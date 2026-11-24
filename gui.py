@@ -286,8 +286,13 @@ class App(QMainWindow):
         self._devices = []
         self._last_device_sig = None
         self._last_frida_msg = ""
+        self._last_devices_error = ""
+        self._last_adb_error = ""
+        self._adb_seen = False
         self._packages: list[PackageInfo] = []
         self._serial = ""
+        self._device_online = False
+        self._device_summary: dict = {}
         self._emulator_process = None
         self._emulator_avd = ""
         self._emulator_serial = ""
@@ -336,7 +341,12 @@ class App(QMainWindow):
 
         if self._cfg.get("adb_path"):
             self._adb_path_ent.setText(self._cfg["adb_path"])
+        self._update_buttons()
         self._refresh_devices()
+
+        self._device_timer = QTimer(self)
+        self._device_timer.timeout.connect(self._poll_devices)
+        self._device_timer.start(3000)
 
     # ──────────────────────────────────────────────────────────────
     # Layout
@@ -542,7 +552,7 @@ class App(QMainWindow):
         self._adb_path_ent.textChanged.connect(self._config_dirty)
         row1.addWidget(self._adb_path_ent, 1)
         row1.addWidget(make_button("自动检测", self._detect_adb))
-        row1.addWidget(make_button("刷新设备", self._refresh_devices, cls="primary"))
+        row1.addWidget(make_button("刷新设备", lambda: self._refresh_devices(persist=True), cls="primary"))
         card_lay.addLayout(row1)
 
         row2 = QHBoxLayout()
@@ -572,7 +582,8 @@ class App(QMainWindow):
         self._package_combo.setCurrentText(self._cfg.get("last_package", ""))
         self._package_combo.currentTextChanged.connect(self._package_changed)
         row3.addWidget(self._package_combo, 1)
-        row3.addWidget(make_button("从设备加载", self._load_packages))
+        self._btn_load_packages = make_button("从设备加载", self._load_packages)
+        row3.addWidget(self._btn_load_packages)
         row3.addWidget(make_button("选择应用", lambda: self._show("apps")))
         target_lay.addLayout(row3)
 
@@ -642,17 +653,26 @@ class App(QMainWindow):
     # ── small controls used by control page ─────────────────────────
 
     def _detect_adb(self) -> None:
-        path = find_adb()
+        current = self._adb_path_ent.text().strip()
+        path = find_adb(current)
         if path:
-            self._adb_path_ent.setText(path)
-            self._log_add("success", f"已找到 adb: {path}", "ADB")
-            self._refresh_devices()
-        else:
-            self._log_add(
-                "error",
-                "未找到 adb。请安装 Android platform-tools，并填写 adb.exe/adb 的完整路径。",
-                "ADB",
-            )
+            changed = os.path.normcase(path) != os.path.normcase(current)
+            if changed:
+                self._adb_path_ent.setText(path)
+            if changed or not self._adb_seen:
+                self._log_add("success", f"已找到 adb: {path}", "ADB")
+            self._adb_seen = True
+            self._last_adb_error = ""
+            self._refresh_devices(persist=True)
+            return
+
+        self._adb_seen = False
+        message = "未找到 adb。请安装 Android platform-tools，并填写 adb.exe/adb 的完整路径。"
+        self._set_status("adb", False, "ADB 设备: 未找到 adb")
+        self._device_info_lbl.setText("未找到 adb")
+        if message != self._last_adb_error:
+            self._last_adb_error = message
+            self._log_add("error", message, "ADB")
 
     def _mode_changed(self, index: int = -1) -> None:
         self._cfg["spawn_mode"] = self._mode_combo.currentIndex() == 0
@@ -736,7 +756,10 @@ class App(QMainWindow):
         self._app_count = make_label("0 个应用", cls="muted")
         top.addWidget(self._app_count)
         top.addStretch()
-        top.addWidget(make_button("刷新列表", lambda: self._load_packages(force=True), cls="primary"))
+        self._btn_refresh_apps = make_button(
+            "刷新列表", lambda: self._load_packages(force=True), cls="primary"
+        )
+        top.addWidget(self._btn_refresh_apps)
         card_lay.addLayout(top)
 
         self._app_table = QTableWidget(0, 4)
@@ -1711,10 +1734,11 @@ class App(QMainWindow):
         threading.Thread(target=runner, name=f"appkai-{name}", daemon=True).start()
         return True
 
-    def _refresh_devices(self) -> None:
+    def _refresh_devices(self, persist: bool = True) -> None:
         path = self._adb_path_ent.text().strip()
-        self._cfg["adb_path"] = path
-        self._save_cfg()
+        if persist:
+            self._cfg["adb_path"] = path
+            self._save_cfg()
 
         def worker():
             adb = Adb(path)
@@ -1723,23 +1747,66 @@ class App(QMainWindow):
 
         self._submit("devices", worker)
 
+    def _poll_devices(self) -> None:
+        if self._session_active or "devices" in self._busy:
+            return
+        if hasattr(self, "_adb_path_ent") and self._adb_path_ent.hasFocus():
+            return
+        self._refresh_devices(persist=False)
+
+    def _clear_package_cache(self) -> None:
+        self._packages = []
+        if hasattr(self, "_app_table"):
+            self._app_table.setRowCount(0)
+        if hasattr(self, "_app_count"):
+            self._app_count.setText("0 个应用")
+
     def _device_changed(self, index: int = -1) -> None:
         data = self._device_combo.currentData()
-        self._serial = data.get("serial", "") if isinstance(data, dict) else ""
-        self._cfg["device_serial"] = self._serial
-        self._save_cfg()
+        raw_serial = data.get("serial", "") if isinstance(data, dict) else ""
+        state = data.get("state", "") if isinstance(data, dict) else ""
+        online = bool(raw_serial and state == "device")
+        old_serial = self._serial
+        was_online = self._device_online
+        self._serial = raw_serial if online else ""
+        self._device_online = online
+        if self._serial and self._cfg.get("device_serial") != self._serial:
+            self._cfg["device_serial"] = self._serial
+            self._save_cfg()
         self._adb = Adb(self._adb_path_ent.text().strip(), self._serial)
         self._current_pid = None
         self._foreground = ""
+        if old_serial != self._serial:
+            self._clear_package_cache()
         if self._session_active:
+            self._update_buttons()
             return
-        if isinstance(data, dict) and data.get("state") != "device":
-            self._set_status("adb", False, f"ADB 设备: {data.get('state', 'offline')}")
+        if not online:
+            self._device_summary = {}
+            self._last_frida_msg = ""
+            self._sb_device.setText("未连接设备")
+            if raw_serial:
+                status_text = state or "offline"
+                info_text = f"{raw_serial} · {status_text}"
+            elif self._devices:
+                status_text = "无在线设备"
+                info_text = f"无在线设备（{len(self._devices)} 台离线）"
+            else:
+                status_text = "未发现设备"
+                info_text = "未发现设备"
+            self._device_info_lbl.setText(info_text)
+            self._set_status("adb", False, f"ADB 设备: {status_text}")
+            self._set_status("frida", None, "Frida 连接: 未连接")
+            self._set_status("app", None, "应用会话: 未启动")
+            self._session_detail.setText("")
+            self._update_buttons()
             return
-        self._sb_device.setText(
-            f"{data.get('label', '')}" if isinstance(data, dict) and data else "未连接设备"
-        )
-        self._refresh_device_info()
+        self._sb_device.setText(data.get("label", "") or self._serial)
+        self._device_info_lbl.setText(f"{self._serial} · 正在读取设备信息…")
+        self._set_status("adb", True, f"ADB 设备: {self._serial}")
+        self._update_buttons()
+        if not was_online or old_serial != self._serial:
+            self._refresh_device_info()
 
     def _refresh_device_info(self) -> None:
         if not self._serial:
@@ -1767,19 +1834,25 @@ class App(QMainWindow):
         self._submit("device_info", worker)
 
     def _load_packages(self, force: bool = False) -> None:
+        if not self._device_online or not self._serial:
+            self._log_add("warning", "请先选择在线设备，再加载应用列表。", "ADB")
+            return
         if self._packages and not force:
             self._fill_package_choices()
             return
-        if not self._serial:
-            self._log_add("warning", "请先选择在线设备，再加载应用列表。", "ADB")
-            return
-        adb = Adb(self._adb_path_ent.text().strip(), self._serial)
+        serial = self._serial
+        adb = Adb(self._adb_path_ent.text().strip(), serial)
         include_system = self._app_system_cb.isChecked()
 
         def worker():
             packages = adb.list_packages(include_system=include_system)
             foreground = adb.foreground_package()
-            self._q.put({"kind": "apps", "apps": packages, "foreground": foreground})
+            self._q.put({
+                "kind": "apps",
+                "serial": serial,
+                "apps": packages,
+                "foreground": foreground,
+            })
 
         self._submit("apps", worker)
 
@@ -1790,8 +1863,14 @@ class App(QMainWindow):
         signature = tuple((d.serial, d.state) for d in devices)
         changed = signature != self._last_device_sig
         self._last_device_sig = signature
+        self._last_devices_error = ""
         self._device_combo.blockSignals(True)
         self._device_combo.clear()
+        if not online:
+            self._device_combo.addItem(
+                f"无在线设备（{len(devices)} 台离线）" if devices else "未发现设备",
+                {"serial": "", "state": "", "label": "", "model": ""},
+            )
         for device in devices:
             label = device.label if hasattr(device, "label") else f"{device.serial} ({device.state})"
             self._device_combo.addItem(label, {
@@ -1813,29 +1892,38 @@ class App(QMainWindow):
                 if data and data.get("state") == "device":
                     selected = index
                     break
-        if selected >= 0:
-            self._device_combo.setCurrentIndex(selected)
+        self._device_combo.setCurrentIndex(selected if selected >= 0 else 0)
         self._device_combo.blockSignals(False)
+        self._device_changed()
 
         if not devices:
-            self._serial = ""
-            self._sb_device.setText("未连接设备")
-            self._set_status("adb", False, "ADB 设备: 未发现设备")
             if changed:
                 self._log_add("warning", "未发现 ADB 设备。请确认 USB 调试已开启、驱动已安装。", "ADB")
             return
         if not online:
-            self._serial = ""
-            self._set_status("adb", False, "ADB 设备: 无在线设备")
             if changed:
-                self._log_add("warning", "检测到设备但状态不是 device，请检查授权弹窗。", "ADB")
+                self._log_offline_devices(devices)
             return
-        self._device_changed()
-        first = online[0]
-        selected_serial = self._serial or first.serial
+        selected_serial = self._serial or online[0].serial
         if changed:
             self._log_add("success", f"发现 {len(online)} 台在线设备，已选择 {selected_serial}", "ADB")
-        self._set_status("adb", True, f"ADB 设备: {selected_serial}")
+
+    def _log_offline_devices(self, devices: list) -> None:
+        serials = ", ".join(device.serial for device in devices[:3])
+        emulators = [device for device in devices if device.serial.startswith("emulator-")]
+        if len(emulators) == len(devices):
+            self._log_add(
+                "warning",
+                f"检测到离线模拟器 {serials}；模拟器可能已停止，请刷新设备列表或重新启动模拟器。",
+                "ADB",
+            )
+            return
+        states = ", ".join(sorted({device.state or "unknown" for device in devices}))
+        self._log_add(
+            "warning",
+            f"检测到 {len(devices)} 台设备，但状态为 {states}；请解锁手机并确认 USB 调试授权。",
+            "ADB",
+        )
 
     def _on_device_info(self, event: dict) -> None:
         if event.get("serial") != self._serial:
@@ -1874,6 +1962,8 @@ class App(QMainWindow):
             combo.blockSignals(False)
 
     def _on_apps(self, event: dict) -> None:
+        if event.get("serial") and event.get("serial") != self._serial:
+            return
         self._packages = event.get("apps", [])
         self._foreground = event.get("foreground", "")
         self._fill_package_choices()
@@ -1938,6 +2028,9 @@ class App(QMainWindow):
         self._show("control")
 
     def _launch_app(self) -> None:
+        if not self._device_online or not self._serial:
+            self._log_add("warning", "请先选择在线设备。", "ADB")
+            return
         package = self._selected_app_package() or self._package_value()
         if not valid_package(package):
             self._log_add("error", "请先选择一个有效包名。", "ADB")
@@ -1954,6 +2047,9 @@ class App(QMainWindow):
         self._submit("launch", worker)
 
     def _force_stop_app(self) -> None:
+        if not self._device_online or not self._serial:
+            self._log_add("warning", "请先选择在线设备。", "ADB")
+            return
         package = self._selected_app_package() or self._package_value()
         if not valid_package(package):
             self._log_add("error", "请先选择一个有效包名。", "ADB")
@@ -1993,12 +2089,12 @@ class App(QMainWindow):
         if self._session_active:
             self._log_add("warning", "已有会话在运行，请先停止。", "Frida")
             return
+        if not self._device_online or not self._serial:
+            self._log_add("error", "请先连接在线设备。", "ADB")
+            return
         package = self._package_value()
         if not valid_package(package):
             self._log_add("error", "请输入有效包名，例如 com.example.app。", "Frida")
-            return
-        if not self._serial:
-            self._log_add("error", "请先选择在线设备。", "ADB")
             return
         spawn = self._mode_combo.currentIndex() == 0
         serial = self._serial
@@ -2100,7 +2196,13 @@ class App(QMainWindow):
         self._log_add("warning", f"Frida 会话断开 {reason}".strip(), "Frida")
 
     def _set_session_ui(self, active: bool) -> None:
-        self._btn_start.setEnabled(not active and "start" not in self._busy and "stop" not in self._busy)
+        self._btn_start.setEnabled(
+            not active
+            and self._device_online
+            and bool(self._serial)
+            and "start" not in self._busy
+            and "stop" not in self._busy
+        )
         self._btn_stop.setEnabled((active or "start" in self._busy) and "stop" not in self._busy)
         self._device_combo.setEnabled(not active)
         self._package_combo.setEnabled(not active)
@@ -2143,21 +2245,30 @@ class App(QMainWindow):
             return
         active = self._session_active
         busy = self._busy
-        self._btn_start.setEnabled(not active and "start" not in busy and "stop" not in busy)
+        online = self._device_online and bool(self._serial)
+        self._btn_start.setEnabled(
+            not active and online and "start" not in busy and "stop" not in busy
+        )
         self._btn_stop.setEnabled((active or "start" in busy) and "stop" not in busy)
+        for name in ("_btn_load_packages", "_btn_refresh_apps"):
+            button = getattr(self, name, None)
+            if button:
+                button.setEnabled(online and not active)
         if hasattr(self, "_app_table"):
             has_selection = bool(self._selected_app_package())
             for name in ("_btn_app_launch", "_btn_app_stop"):
                 button = getattr(self, name, None)
                 if button:
-                    button.setEnabled(has_selection)
+                    button.setEnabled(online and has_selection)
+        if hasattr(self, "_app_system_cb"):
+            self._app_system_cb.setEnabled(online)
         if hasattr(self, "_btn_analyze"):
             analysis_busy = "analysis" in busy
-            self._btn_analyze.setEnabled(not analysis_busy)
+            self._btn_analyze.setEnabled(not analysis_busy and online)
             self._btn_cancel_analysis.setEnabled(analysis_busy)
         if hasattr(self, "_btn_logcat_start"):
             running = self._logcat_thread is not None and self._logcat_thread.is_alive()
-            self._btn_logcat_start.setEnabled(not running)
+            self._btn_logcat_start.setEnabled(online and not running)
             self._btn_logcat_stop.setEnabled(running)
 
     # ──────────────────────────────────────────────────────────────
@@ -3228,9 +3339,13 @@ class App(QMainWindow):
             self._log_add("error", message, "Logcat")
             self._logcat_status.setText("错误")
         elif scope == "devices":
+            self._device_online = False
             self._set_status("adb", False, "ADB 设备: 检测失败")
             self._device_info_lbl.setText(message)
-            self._log_add("error", message, "ADB")
+            self._update_buttons()
+            if message != self._last_devices_error:
+                self._last_devices_error = message
+                self._log_add("error", message, "ADB")
         else:
             self._log_add("error", message, scope or "app-kai")
         tb = event.get("traceback")
@@ -3239,6 +3354,10 @@ class App(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self._save_cfg()
+        for name in ("_timer", "_device_timer"):
+            timer = getattr(self, name, None)
+            if timer is not None:
+                timer.stop()
         self._logcat_stop.set()
         proc = self._logcat_proc.get("proc")
         if proc is not None:
