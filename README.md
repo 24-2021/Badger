@@ -316,3 +316,14 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - `Attach` 依赖目标进程可见且允许 ptrace；部分应用的反调试会导致附加失败。
 - AVD 需要自行安装 emulator 与 system image；仓库只带 adb 与 frida-server 资产，不带 Android 系统镜像。
 - MCP 的 `adb_shell` 能力较强，请只在授权设备上使用；服务本身不做权限沙箱。
+
+## 参考项目与资料
+
+- [Frida](https://github.com/frida/frida)：动态插桩运行时与 Python 绑定。
+- [frida-tools](https://github.com/frida/frida-tools)：Frida CLI 工具。
+- [Android Platform Tools](https://developer.android.com/tools/releases/platform-tools)：项目内 adb 的来源。
+- [jadx](https://github.com/skylot/jadx)：APK 反编译。
+- [PySide6](https://doc.qt.io/qtforpython-6/)：GUI 框架。
+- [Model Context Protocol](https://modelcontextprotocol.io/)：MCP 工具协议参考。
+- [Frida CodeShare](https://codeshare.frida.re/)：Hook 脚本与思路参考。
+- [Spade-sec/First](https://github.com/Spade-sec/First)：参考项目。
