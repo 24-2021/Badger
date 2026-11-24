@@ -55,6 +55,7 @@ from src.apk_analysis import (
 )
 from src.emulator import (
     EmulatorError,
+    cleanup_stale_emulators,
     configure_project_android_env,
     emulator_avd_name,
     external_emulator_addresses,
@@ -62,6 +63,7 @@ from src.emulator import (
     install_apk,
     list_avds,
     log_tail,
+    probe_external_emulators,
     project_avd_home,
     project_sdk_root,
     start_avd,
@@ -301,6 +303,8 @@ class App(QMainWindow):
         self._emulator_process = None
         self._emulator_avd = ""
         self._emulator_serial = ""
+        self._pending_emulator_serial = ""
+        self._last_cleaned_emulators = ()
         self._emulator_log_path = os.path.join(ANALYSIS_DIR, "emulator.log")
         self._session_active = False
         self._session_info = {}
@@ -1227,15 +1231,17 @@ class App(QMainWindow):
         connect_row.setSpacing(8)
         connect_row.addWidget(make_label("第三方模拟器", cls="muted"))
         self._connect_addr = make_entry("adb connect 地址，例如 127.0.0.1:7555")
+        self._connect_addr.setMinimumWidth(260)
         common = external_emulator_addresses()
         mumu = next((item.get("address", "") for item in common if "MuMu" in item.get("name", "")), "127.0.0.1:7555")
         self._connect_addr.setText(mumu)
         connect_row.addWidget(self._connect_addr, 1)
         connect_row.addWidget(make_button("adb connect", self._auto_connect))
-        self._connect_hint = make_label(
-            " / ".join(f"{item.get('name', '')} {item.get('address', '')}" for item in common)
-            or "MuMu / LDPlayer / Nox",
-            cls="muted",
+        connect_row.addWidget(make_button("自动探测", self._probe_emulators))
+        self._connect_hint = make_label("MuMu :7555 · LDPlayer/BlueStacks :5555 · Nox :62001", cls="muted")
+        self._connect_hint.setMaximumWidth(380)
+        self._connect_hint.setToolTip(
+            "\n".join(f"{item.get('name', '')} {item.get('address', '')}" for item in common)
         )
         connect_row.addWidget(self._connect_hint)
         emu_lay.addLayout(connect_row)
@@ -1402,10 +1408,71 @@ class App(QMainWindow):
             return
         no_window = self._emu_no_window.isChecked()
         wipe = self._emu_wipe.isChecked()
+        adb_path = self._adb_path_ent.text().strip()
+        protect_serial = self._pending_emulator_serial
 
         def worker():
+            path = find_adb(adb_path)
+            cleaned = []
+            if path:
+                adb = Adb(path)
+                cleaned = cleanup_stale_emulators(adb, protect=(protect_serial,))
+                for device in adb.devices():
+                    if not device.online or not device.serial.startswith("emulator-"):
+                        continue
+                    running = Adb(path, device.serial)
+                    try:
+                        name = emulator_avd_name(running)
+                    except Exception:
+                        name = ""
+                    if name != avd:
+                        continue
+                    try:
+                        booted = running.getprop("sys.boot_completed").strip() == "1"
+                    except Exception:
+                        booted = False
+                    if booted:
+                        info = running.device_summary()
+                        info.update({"serial": device.serial, "avd": avd, "booted": True})
+                        self._q.put(
+                            {
+                                "kind": "emulator_ready",
+                                "serial": device.serial,
+                                "avd": avd,
+                                "booted": True,
+                                "info": info,
+                                "reused": True,
+                                "cleaned": cleaned,
+                            }
+                        )
+                        return
+                    info = {
+                        "serial": device.serial,
+                        "avd": avd,
+                        "command": f"复用已运行的 {device.serial}",
+                        "process": None,
+                        "log_path": os.path.join(ANALYSIS_DIR, "emulator.log"),
+                        "booted": False,
+                    }
+                    self._q.put(
+                        {
+                            "kind": "emulator_started",
+                            "info": info,
+                            "avd": avd,
+                            "reused": True,
+                            "cleaned": cleaned,
+                        }
+                    )
+                    return
             info = start_avd(avd, exe, no_window, wipe, 0, os.path.join(ANALYSIS_DIR, "emulator.log"))
-            self._q.put({"kind": "emulator_started", "info": info, "avd": avd})
+            self._q.put(
+                {
+                    "kind": "emulator_started",
+                    "info": info,
+                    "avd": avd,
+                    "cleaned": cleaned,
+                }
+            )
 
         if self._submit("emulator_start", worker):
             self._auto_emu_log.setText(f"正在启动 {avd}…")
@@ -1418,13 +1485,22 @@ class App(QMainWindow):
         self._emulator_log_path = str(info.get("log_path") or os.path.join(ANALYSIS_DIR, "emulator.log"))
         serial = str(info.get("serial") or "")
         self._emulator_serial = serial
+        self._pending_emulator_serial = serial
+        if event.get("cleaned"):
+            self._log_add(
+                "info",
+                f"已清理失效的模拟器连接: {', '.join(event['cleaned'])}",
+                "ADB",
+            )
         self._auto_emu_log.setText(f"AVD {self._emulator_avd} 已启动 ({serial or '等待 serial'})，等待 boot…")
-        self._log_add("success", f"模拟器进程已启动: {info.get('command', '')}", "模拟器")
+        action = "复用已运行的模拟器" if event.get("reused") else "模拟器进程已启动"
+        self._log_add("success", f"{action}: {info.get('command', '') or serial}", "模拟器")
         QTimer.singleShot(
             1200, lambda serial=serial, avd=self._emulator_avd: self._wait_emulator(serial, avd)
         )
 
     def _emulator_wait_failure(self, message: str, serial: str = "") -> None:
+        self._pending_emulator_serial = ""
         self._q.put(
             {
                 "kind": "emulator_wait_failed",
@@ -1543,6 +1619,31 @@ class App(QMainWindow):
             self._q.put({"kind": "auto_connected", "address": address, "output": output})
 
         self._submit("auto_connect", worker)
+
+    def _probe_emulators(self) -> None:
+        path = self._adb_path_ent.text().strip()
+
+        def worker():
+            results = probe_external_emulators(Adb(path))
+            self._q.put({"kind": "emulators_probed", "results": results})
+
+        if self._submit("emulator_probe", worker):
+            self._log_add("info", "正在探测 MuMu / LDPlayer / Nox / BlueStacks 的 ADB 端口…", "模拟器")
+
+    def _on_emulators_probed(self, event: dict) -> None:
+        results = event.get("results") or []
+        online = [item for item in results if item.get("ok")]
+        if online:
+            detail = ", ".join(f"{item.get('name')} {item.get('address')}" for item in online)
+            self._log_add("success", f"已连接模拟器: {detail}", "模拟器")
+            self._refresh_devices()
+            return
+        tried = ", ".join(str(item.get("address")) for item in results) or "无"
+        self._log_add(
+            "warning",
+            f"未发现可连接的第三方模拟器（已尝试 {tried}）。请先启动模拟器并开启 ADB 调试。",
+            "模拟器",
+        )
 
     def _auto_install(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "选择 APK", "", "Android 包 (*.apk *.apks);;所有文件 (*)")
@@ -1754,10 +1855,13 @@ class App(QMainWindow):
             self._cfg["adb_path"] = path
             self._save_cfg()
 
+        pending = self._pending_emulator_serial
+
         def worker():
             adb = Adb(path)
+            cleaned = cleanup_stale_emulators(adb, protect=(pending,))
             devices = adb.devices()
-            self._q.put({"kind": "devices", "devices": devices})
+            self._q.put({"kind": "devices", "devices": devices, "cleaned": cleaned})
 
         self._submit("devices", worker)
 
@@ -1872,18 +1976,34 @@ class App(QMainWindow):
 
     def _on_devices(self, event: dict) -> None:
         devices = event.get("devices", [])
+        cleaned = event.get("cleaned") or []
         self._devices = devices
         online = [d for d in devices if d.online]
+        previous = self._last_device_sig or ()
         signature = tuple((d.serial, d.state) for d in devices)
         changed = signature != self._last_device_sig
         self._last_device_sig = signature
         self._last_devices_error = ""
+        cleaned_sig = tuple(cleaned)
+        if cleaned and cleaned_sig != self._last_cleaned_emulators:
+            self._log_add(
+                "info",
+                f"已清理失效的模拟器连接: {', '.join(cleaned)}（进程已退出，ADB 缓存已清除）",
+                "ADB",
+            )
+        self._last_cleaned_emulators = cleaned_sig
         self._device_combo.blockSignals(True)
         self._device_combo.clear()
         if not online:
             self._device_combo.addItem(
                 f"无在线设备（{len(devices)} 台离线）" if devices else "未发现设备",
                 {"serial": "", "state": "", "label": "", "model": ""},
+            )
+        pending = self._pending_emulator_serial
+        if pending and not any(device.serial == pending for device in devices):
+            self._device_combo.addItem(
+                f"{pending}  ·  等待 ADB 注册",
+                {"serial": pending, "state": "starting", "label": pending, "model": ""},
             )
         for device in devices:
             label = device.label if hasattr(device, "label") else f"{device.serial} ({device.state})"
@@ -1906,13 +2026,39 @@ class App(QMainWindow):
                 if data and data.get("state") == "device":
                     selected = index
                     break
+        old_serial = self._serial
+        auto_serial = ""
+        target_device = next((device for device in online if device.serial == target), None)
+        if target_device is None or not target_device.serial.startswith("emulator-"):
+            for device in online:
+                if (
+                    device.serial.startswith("emulator-")
+                    and (device.serial, "device") not in previous
+                ):
+                    auto_serial = device.serial
+                    break
+        if auto_serial:
+            for index in range(self._device_combo.count()):
+                data = self._device_combo.itemData(index)
+                if data and data.get("serial") == auto_serial:
+                    selected = index
+                    break
         self._device_combo.setCurrentIndex(selected if selected >= 0 else 0)
         self._device_combo.blockSignals(False)
         self._device_changed()
+        if auto_serial and auto_serial != old_serial:
+            self._log_add("success", f"检测到模拟器 {auto_serial}，已自动切换设备", "ADB")
 
         if not devices:
             if changed:
-                self._log_add("warning", "未发现 ADB 设备。请确认 USB 调试已开启、驱动已安装。", "ADB")
+                if pending:
+                    self._log_add(
+                        "info",
+                        f"模拟器 {pending} 已启动，等待它注册到 adb devices…",
+                        "ADB",
+                    )
+                else:
+                    self._log_add("warning", "未发现 ADB 设备。请确认 USB 调试已开启、驱动已安装。", "ADB")
             return
         if not online:
             if changed:
@@ -3283,10 +3429,22 @@ class App(QMainWindow):
             self._auto_emu_log.setText(f"ADB 已注册但 boot 未确认: {serial}")
             self._log_add("error", f"模拟器 {serial} 尚未完成 boot，未切换设备", "模拟器")
             return
+        self._pending_emulator_serial = ""
+        self._emulator_serial = serial
         self._cfg["device_serial"] = serial
         self._save_cfg()
-        self._auto_emu_log.setText(f"已启动并完成 boot: {serial}")
-        self._log_add("success", f"模拟器可用: {serial}，正在刷新设备列表", "模拟器")
+        if event.get("reused"):
+            self._auto_emu_log.setText(f"复用已运行的模拟器: {serial}")
+            self._log_add("info", f"AVD 已在运行，直接切换到 {serial}", "模拟器")
+        else:
+            self._auto_emu_log.setText(f"已启动并完成 boot: {serial}")
+            self._log_add("success", f"模拟器可用: {serial}，正在刷新设备列表", "模拟器")
+        if event.get("cleaned"):
+            self._log_add(
+                "info",
+                f"已清理失效的模拟器连接: {', '.join(event['cleaned'])}",
+                "ADB",
+            )
         self._refresh_devices()
 
     def _handle_event(self, event: dict) -> None:
@@ -3368,12 +3526,15 @@ class App(QMainWindow):
                 self._emulator_process = None
                 self._emulator_avd = ""
                 self._emulator_serial = ""
+                self._pending_emulator_serial = ""
             self._auto_emu_log.setText("模拟器已停止")
             self._log_add("info", f"{event.get('serial', '')} 已停止: {event.get('output', '')}", "模拟器")
             self._refresh_devices()
         elif kind == "auto_connected":
             self._log_add("success", f"adb connect {event.get('address', '')}: {event.get('output', '')}", "模拟器")
             self._refresh_devices()
+        elif kind == "emulators_probed":
+            self._on_emulators_probed(event)
         elif kind == "auto_installed":
             self._log_add("success", f"{os.path.basename(event.get('apk', ''))} 安装完成: {event.get('output', '')}", "模拟器")
             self._refresh_device_info()
@@ -3425,6 +3586,14 @@ class App(QMainWindow):
             if message != self._last_devices_error:
                 self._last_devices_error = message
                 self._log_add("error", message, "ADB")
+        elif scope == "emulator_start":
+            self._pending_emulator_serial = ""
+            self._auto_emu_log.setText(f"模拟器启动失败: {message}")
+            self._log_add("error", message, "模拟器")
+        elif scope == "emulator_probe":
+            self._log_add("error", f"模拟器探测失败: {message}", "模拟器")
+        elif scope == "auto_connect":
+            self._log_add("error", f"adb connect 失败: {message}", "模拟器")
         else:
             self._log_add("error", message, scope or "app-kai")
         tb = event.get("traceback")

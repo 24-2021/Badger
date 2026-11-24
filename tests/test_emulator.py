@@ -150,3 +150,111 @@ def test_log_tail_limits_lines(tmp_path):
     log.write_text("\n".join(f"line {index}" for index in range(50)), encoding="utf-8")
     tail = emulator.log_tail(str(log), lines=3)
     assert tail == "line 47\nline 48\nline 49"
+
+
+def test_cleanup_stale_emulators_drops_dead_transport(monkeypatch):
+    calls = []
+
+    class FakeAdb:
+        def devices(self):
+            return [SimpleNamespace(serial="emulator-5554", online=False)]
+
+        def run(self, *args, **kwargs):
+            calls.append((args, kwargs))
+            return "disconnected emulator-5554"
+
+    monkeypatch.setattr(emulator, "_port_open", lambda port: False)
+    assert emulator.cleanup_stale_emulators(FakeAdb()) == ["emulator-5554"]
+    assert calls[0][0] == ("disconnect", "emulator-5554")
+
+
+def test_cleanup_stale_emulators_keeps_booting_emulator(monkeypatch):
+    calls = []
+
+    class FakeAdb:
+        def devices(self):
+            return [
+                SimpleNamespace(serial="emulator-5554", online=False),
+                SimpleNamespace(serial="emulator-5556", online=True),
+            ]
+
+        def run(self, *args, **kwargs):
+            calls.append(args)
+            return ""
+
+    monkeypatch.setattr(emulator, "_port_open", lambda port: port == 5554)
+    assert emulator.cleanup_stale_emulators(FakeAdb()) == []
+    assert calls == []
+
+
+def test_cleanup_stale_emulators_protects_booting_serial(monkeypatch):
+    calls = []
+
+    class FakeAdb:
+        def devices(self):
+            return [SimpleNamespace(serial="emulator-5554", online=False)]
+
+        def run(self, *args, **kwargs):
+            calls.append(args)
+            return ""
+
+    monkeypatch.setattr(emulator, "_port_open", lambda port: False)
+    assert emulator.cleanup_stale_emulators(FakeAdb(), protect=("emulator-5554",)) == []
+    assert calls == []
+
+
+def test_cleanup_stale_emulators_drops_dead_loopback_transport(monkeypatch):
+    calls = []
+
+    class FakeAdb:
+        def devices(self):
+            return [SimpleNamespace(serial="127.0.0.1:5555", online=False)]
+
+        def run(self, *args, **kwargs):
+            calls.append(args)
+            return "disconnected 127.0.0.1:5555"
+
+    monkeypatch.setattr(emulator, "_port_open", lambda port: False)
+    assert emulator.cleanup_stale_emulators(FakeAdb()) == ["127.0.0.1:5555"]
+    assert calls == [("disconnect", "127.0.0.1:5555")]
+
+
+def test_probe_external_emulators_requires_online_state():
+    calls = []
+
+    class FakeAdb:
+        def __init__(self):
+            self.connected = False
+
+        def devices(self):
+            serials = ["127.0.0.1:7555"] if self.connected else []
+            return [SimpleNamespace(serial=serial, online=True) for serial in serials]
+
+        def run(self, *args, **kwargs):
+            calls.append(args)
+            assert args == ("connect", "127.0.0.1:7555")
+            self.connected = True
+            return "connected to 127.0.0.1:7555"
+
+    results = emulator.probe_external_emulators(
+        FakeAdb(), [{"name": "MuMu", "address": "127.0.0.1:7555", "kind": "tcp"}]
+    )
+    assert results == [
+        {"name": "MuMu", "address": "127.0.0.1:7555", "ok": True, "message": "connected to 127.0.0.1:7555"}
+    ]
+    assert calls
+
+
+def test_probe_external_emulators_reports_offline_after_connect():
+    class FakeAdb:
+        def devices(self):
+            return []
+
+        def run(self, *args, **kwargs):
+            return "connected to 127.0.0.1:5555"
+
+    results = emulator.probe_external_emulators(
+        FakeAdb(), [{"name": "LDPlayer", "address": "127.0.0.1:5555", "kind": "tcp"}]
+    )
+    assert results[0]["ok"] is False
+    assert "设备仍未在线" in results[0]["message"]

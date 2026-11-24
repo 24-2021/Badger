@@ -99,3 +99,50 @@ def test_offline_device_disables_actions_and_selection_is_consistent(monkeypatch
     finally:
         window.close()
         app.processEvents()
+
+
+def test_pending_emulator_stays_visible_next_to_online_phone(monkeypatch, tmp_path):
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / "gui_config.json"))
+    monkeypatch.setattr(gui.App, "_refresh_devices", lambda self, persist=True: None)
+    monkeypatch.setattr(gui.App, "_refresh_device_info", lambda self: None)
+    app = QApplication.instance() or QApplication([])
+    window = gui.App()
+    try:
+        window._device_timer.stop()
+        window._pending_emulator_serial = "emulator-5556"
+        window._on_devices({"devices": [Device("e95f450b", "device", model="OnePlus")]})
+        labels = [window._device_combo.itemText(i) for i in range(window._device_combo.count())]
+        assert any("emulator-5556" in label and "等待 ADB 注册" in label for label in labels)
+        assert window._device_combo.currentData()["serial"] == "e95f450b"
+        assert window._serial == "e95f450b"
+
+        window._on_devices({"devices": [], "cleaned": ["emulator-5554"]})
+        assert "已清理失效的模拟器连接" in window._log_view.toPlainText()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_newly_online_emulator_overrides_physical_selection(monkeypatch, tmp_path):
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / "gui_config.json"))
+    monkeypatch.setattr(gui.App, "_refresh_devices", lambda self, persist=True: None)
+    monkeypatch.setattr(gui.App, "_refresh_device_info", lambda self: None)
+    app = QApplication.instance() or QApplication([])
+    window = gui.App()
+    try:
+        window._device_timer.stop()
+        phone = Device("e95f450b", "device", model="OnePlus")
+        emulator_device = Device("emulator-5556", "device", model="sdk_gphone64_x86_64")
+        window._on_devices({"devices": [phone]})
+        assert window._serial == "e95f450b"
+
+        window._on_devices({"devices": [phone, emulator_device]})
+        assert window._serial == "emulator-5556"
+        assert window._device_combo.currentData()["serial"] == "emulator-5556"
+        assert "已自动切换设备" in window._log_view.toPlainText()
+
+        window._on_devices({"devices": [phone, emulator_device]})
+        assert window._serial == "emulator-5556"
+    finally:
+        window.close()
+        app.processEvents()

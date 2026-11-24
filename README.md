@@ -17,7 +17,7 @@
 - 项目内自带 Windows `adb`（`platform-tools/`）与 frida-server 16.5.6 资产（`tools/frida-server/`，x86_64 / arm64）；运行时按设备 ABI 解压并推送。
 - 新增 `start_gui.bat` / `start_mcp.bat`，优先使用项目内 `.venv`。
 - 新增项目根目录 `adb.cmd`，启动脚本会把 `platform-tools` 加入 `PATH`；项目内路径配置保存为相对路径。
-- 测试覆盖 MCP JSON-RPC、模拟器解析/本地 SDK 发现、自动化缓冲区、Frida 部署、应用启动回退、路径配置与 GUI 9 页构建（当前 59 个）。
+- 测试覆盖 MCP JSON-RPC、模拟器解析/本地 SDK 发现、自动化缓冲区、Frida 部署、应用启动回退、路径配置与 GUI 9 页构建（当前 67 个）。
 
 ![AI 自动化 / 模拟器](docs/screenshots/mcp-emulator.png)
 
@@ -206,6 +206,12 @@ emulator，因此返回的 `emulator-<port>` 在启动前就确定。等待阶�
 `-gpu swiftshader_indirect`，避免远程/无显卡环境因 GPU 后端不同而启动失败。日志写入
 `analysis/emulator.log`，失败时会附上日志尾部。
 
+设备列表刷新时会自动清理“进程已退出、只剩 `offline`”的模拟器 transport：
+`emulator-N` 以控制台端口 `N` 是否监听为准，`127.0.0.1:N` 以该端口为准；仍在
+boot 的模拟器端口保持打开，不会被断开。若同一 AVD 已在运行，点「启动模拟器」会
+直接复用它并切换设备；新出现的 `emulator-*` 在线后会自动选中，不需要手动刷新。
+顶部设备下拉还会显示“等待 ADB 注册”，避免把启动中的模拟器误判为未发现。
+
 > 如果外部设置了 `ANDROID_AVD_HOME`，emulator 可能看不到项目内 AVD；GUI 会在 AVD
 > 列表为空但项目内存在 `.ini` 时给出警告。可先 `unset ANDROID_AVD_HOME` 再刷新。
 
@@ -240,7 +246,10 @@ adb root             → uid=0(root)
 
 ### 第三方模拟器
 
-在「AI 自动化」页面填写地址并点击 `adb connect`，或直接执行：
+在「AI 自动化」页面填写地址并点击 `adb connect`，或点「自动探测」一次尝试
+MuMu / LDPlayer / Nox / BlueStacks 的常见端口。探测只有在设备真正进入
+`device` 状态后才算成功，不会把 `adb connect` 打印的 “connected” 误报为可用。
+也可以直接执行：
 
 ```bash
 adb connect 127.0.0.1:7555   # MuMu
@@ -248,7 +257,7 @@ adb connect 127.0.0.1:5555   # LDPlayer / BlueStacks
 adb connect 127.0.0.1:62001  # Nox
 ```
 
-连接成功后刷新设备列表即可。
+连接成功后设备列表会自动刷新并选中该模拟器。
 
 ## MCP（AI 自动化）
 

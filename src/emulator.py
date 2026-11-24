@@ -67,6 +67,63 @@ def _port_is_free(port: int) -> bool:
     return True
 
 
+def _port_open(port: int, timeout: float = 0.3) -> bool:
+    """True when something is listening on the emulator console/adb port."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(timeout)
+        return sock.connect_ex(("127.0.0.1", port)) == 0
+
+
+def emulator_port(serial: str) -> int:
+    """Return the console port encoded in ``emulator-N``; 0 when invalid."""
+    match = re.fullmatch(r"emulator-(\d+)", (serial or "").strip())
+    return int(match.group(1)) if match else 0
+
+
+def _serial_ports(serial: str) -> List[int]:
+    """Ports whose listener proves an offline transport still has a process."""
+    port = emulator_port(serial)
+    if port:
+        # Only the console port proves this exact AVD is alive; port+1 may be
+        # another emulator's adb server (MuMu/GameAssist commonly use 5555).
+        return [port]
+    match = re.fullmatch(r"(?:127\.0\.0\.1|localhost):(\d+)", serial or "")
+    return [int(match.group(1))] if match else []
+
+
+def cleanup_stale_emulators(adb, protect=()) -> List[str]:
+    """Drop offline emulator transports that have no live process.
+
+    A killed emulator can leave ``emulator-5554 offline`` or a stale
+    ``127.0.0.1:5555 offline`` in ``adb devices`` for a long time.  Such a
+    transport is dead only when none of its ports is listening; a booting
+    emulator keeps its console/adb ports open, so it is never disconnected.
+    ``protect`` serials are always kept, which covers the short window before
+    a new emulator opens its ports.
+    """
+    cleaned: List[str] = []
+    protected = {value for value in protect if value}
+    try:
+        devices = adb.devices()
+    except Exception:
+        return cleaned
+    for device in devices:
+        serial = getattr(device, "serial", "")
+        if getattr(device, "online", False) or serial in protected:
+            continue
+        ports = _serial_ports(serial)
+        if not ports:
+            continue
+        if any(_port_open(port) for port in ports):
+            continue
+        try:
+            adb.run("disconnect", serial, timeout=10)
+        except Exception:
+            continue
+        cleaned.append(serial)
+    return cleaned
+
+
 def choose_emulator_port(start: int = 5554, end: int = 5682) -> int:
     """Pick a free even emulator port so its serial is known in advance."""
     if start < 5554 or end > 5682 or start > end or start % 2:
@@ -271,6 +328,57 @@ def external_emulator_addresses() -> List[Dict[str, str]]:
         {"name": "NoxPlayer", "address": "127.0.0.1:62001", "kind": "tcp"},
         {"name": "BlueStacks", "address": "127.0.0.1:5555", "kind": "tcp"},
     ]
+
+
+def probe_external_emulators(adb, targets=None) -> List[Dict[str, str]]:
+    """Try `adb connect` for common third-party emulator ports.
+
+    Success means the address (or the emulator serial mapped to it) is
+    actually online, not merely that adb printed ``connected to``.
+    """
+    if targets is None:
+        targets = [
+            item
+            for item in external_emulator_addresses()
+            if item.get("kind") == "tcp"
+        ]
+    seen = set()
+    try:
+        online = {device.serial for device in adb.devices() if device.online}
+    except Exception:
+        online = set()
+    results: List[Dict[str, str]] = []
+    for item in targets:
+        address = str(item.get("address") or "").strip()
+        if not address or address in seen:
+            continue
+        seen.add(address)
+        name = str(item.get("name") or address)
+        port_match = re.fullmatch(r"(?:127\.0\.0\.1|localhost):(\d+)", address)
+        mapped = f"emulator-{int(port_match.group(1)) - 1}" if port_match else ""
+        if address in online or (mapped and mapped in online):
+            results.append(
+                {"name": name, "address": address, "ok": True, "message": "已在线"}
+            )
+            continue
+        try:
+            output = adb.run("connect", address, timeout=8).strip()
+        except Exception as exc:
+            results.append(
+                {"name": name, "address": address, "ok": False, "message": str(exc)}
+            )
+            continue
+        try:
+            online = {device.serial for device in adb.devices() if device.online}
+        except Exception:
+            online = set()
+        ok = address in online or (mapped and mapped in online)
+        if not ok and "connected" in output.lower():
+            output = f"{output}（设备仍未在线）"
+        results.append(
+            {"name": name, "address": address, "ok": ok, "message": output}
+        )
+    return results
 
 
 def wait_for_boot(
