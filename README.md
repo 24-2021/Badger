@@ -17,7 +17,7 @@
 - 项目内自带 Windows `adb`（`platform-tools/`）与 frida-server 16.5.6 资产（`tools/frida-server/`，x86_64 / arm64）；运行时按设备 ABI 解压并推送。
 - 新增 `start_gui.bat` / `start_mcp.bat`，优先使用项目内 `.venv`。
 - 新增项目根目录 `adb.cmd`，启动脚本会把 `platform-tools` 加入 `PATH`；项目内路径配置保存为相对路径。
-- 测试覆盖 MCP JSON-RPC、模拟器解析/本地 SDK 发现、自动化缓冲区、Frida 部署、应用启动回退、路径配置与 GUI 9 页构建（当前 67 个）。
+- 测试覆盖 MCP JSON-RPC、模拟器解析/本地 SDK 发现、自动化缓冲区、Frida 部署、应用启动回退、路径配置与 GUI 9 页构建（当前 68 个）。
 
 ![AI 自动化 / 模拟器](docs/screenshots/mcp-emulator.png)
 
@@ -247,8 +247,8 @@ adb root             → uid=0(root)
 ### 第三方模拟器
 
 在「AI 自动化」页面填写地址并点击 `adb connect`，或点「自动探测」一次尝试
-MuMu / LDPlayer / Nox / BlueStacks 的常见端口。探测只有在设备真正进入
-`device` 状态后才算成功，不会把 `adb connect` 打印的 “connected” 误报为可用。
+MuMu / LDPlayer / Nox / BlueStacks 的常见端口。手动连接和自动探测都只在设备
+真正进入 `device` 状态后才算成功，不会把 `adb connect` 打印的 “connected” 误报为可用。
 也可以直接执行：
 
 ```bash

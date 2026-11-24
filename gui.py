@@ -1612,11 +1612,21 @@ class App(QMainWindow):
         address = self._connect_addr.text().strip()
         if not address:
             return
-        adb = Adb(self._adb_path_ent.text().strip())
+        path = self._adb_path_ent.text().strip()
 
         def worker():
-            output = adb.run("connect", address)
-            self._q.put({"kind": "auto_connected", "address": address, "output": output})
+            results = probe_external_emulators(
+                Adb(path), [{"name": address, "address": address, "kind": "tcp"}]
+            )
+            result = results[0] if results else {"ok": False, "message": "无效地址"}
+            self._q.put(
+                {
+                    "kind": "auto_connected",
+                    "address": address,
+                    "output": result.get("message", ""),
+                    "ok": bool(result.get("ok")),
+                }
+            )
 
         self._submit("auto_connect", worker)
 
@@ -3531,8 +3541,13 @@ class App(QMainWindow):
             self._log_add("info", f"{event.get('serial', '')} 已停止: {event.get('output', '')}", "模拟器")
             self._refresh_devices()
         elif kind == "auto_connected":
-            self._log_add("success", f"adb connect {event.get('address', '')}: {event.get('output', '')}", "模拟器")
-            self._refresh_devices()
+            address = event.get("address", "")
+            output = event.get("output", "")
+            if event.get("ok"):
+                self._log_add("success", f"adb connect {address}: {output}", "模拟器")
+                self._refresh_devices()
+            else:
+                self._log_add("warning", f"adb connect {address} 未成功: {output}", "模拟器")
         elif kind == "emulators_probed":
             self._on_emulators_probed(event)
         elif kind == "auto_installed":

@@ -146,3 +146,21 @@ def test_newly_online_emulator_overrides_physical_selection(monkeypatch, tmp_pat
     finally:
         window.close()
         app.processEvents()
+
+
+def test_failed_adb_connect_is_not_reported_as_success(monkeypatch, tmp_path):
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / "gui_config.json"))
+    monkeypatch.setattr(gui.App, "_refresh_devices", lambda self, persist=True: None)
+    app = QApplication.instance() or QApplication([])
+    window = gui.App()
+    try:
+        window._device_timer.stop()
+        window._handle_event(
+            {"kind": "auto_connected", "address": "127.0.0.1:1", "output": "cannot connect", "ok": False}
+        )
+        log = window._log_view.toPlainText()
+        assert "未成功" in log
+        assert "cannot connect" in log
+    finally:
+        window.close()
+        app.processEvents()
