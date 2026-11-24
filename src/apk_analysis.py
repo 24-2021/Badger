@@ -488,6 +488,40 @@ def analyze(
     return result
 
 
+def export_source_tree(
+    source_dir: str,
+    destination: str,
+    log: Callable[[str], None] = lambda message: None,
+) -> Dict[str, int]:
+    """Copy a jadx output tree to a user-selected destination."""
+    source = os.path.abspath(source_dir)
+    target = os.path.abspath(destination)
+    if not os.path.isdir(source):
+        raise ValueError(f"反编译源码目录不存在: {source}")
+    if os.path.exists(target):
+        raise FileExistsError(f"目标目录已存在: {target}")
+    try:
+        common = os.path.commonpath([source, target])
+    except ValueError:
+        common = ""
+    if common == source:
+        raise ValueError("目标目录不能位于源码目录内部")
+    files = java_files = total_bytes = 0
+    for root, _dirs, names in os.walk(source):
+        for name in names:
+            files += 1
+            if name.endswith(".java"):
+                java_files += 1
+            try:
+                total_bytes += os.path.getsize(os.path.join(root, name))
+            except OSError:
+                pass
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    log(f"复制 {files} 个文件（{java_files} 个 .java）到 {target}…")
+    shutil.copytree(source, target)
+    return {"files": files, "java_files": java_files, "bytes": total_bytes}
+
+
 def export_json(result: AnalysisResult, path: str) -> None:
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     payload = {

@@ -28,6 +28,7 @@ def test_main_window_builds_all_pages(monkeypatch, tmp_path):
             assert window._stack.currentWidget() is not None
             assert window._page_map[key] is not None
         assert window._avd_combo is not None
+        assert not window._btn_save_source.isEnabled()
         assert "mcp_server.py" in window._mcp_cmd.text()
         assert "mcp_server.py" in window._mcp_command()
         config = json.loads(window._mcp_client_config())
@@ -41,6 +42,41 @@ def test_main_window_builds_all_pages(monkeypatch, tmp_path):
         window._toggle_theme()
         assert window._theme_name != old_theme
         assert window._theme_name in gui.THEMES
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_save_source_button_requires_decompiled_output(monkeypatch, tmp_path):
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / "gui_config.json"))
+    monkeypatch.setattr(gui.App, "_refresh_devices", lambda self, persist=True: None)
+    app = QApplication.instance() or QApplication([])
+    window = gui.App()
+    try:
+        jadx = tmp_path / "jadx"
+        jadx.mkdir()
+        assert not window._btn_save_source.isEnabled()
+
+        window._analysis_result = gui.AnalysisResult(package="com.example", decompiled_dir=str(jadx))
+        window._update_buttons()
+        assert window._btn_save_source.isEnabled()
+
+        window._busy.add("save_source")
+        window._update_buttons()
+        assert not window._btn_save_source.isEnabled()
+        window._busy.discard("save_source")
+        window._update_buttons()
+
+        window._handle_event({
+            "kind": "source_saved",
+            "destination": str(tmp_path / "com.example-sources"),
+            "stats": {"files": 12, "java_files": 10, "bytes": 2 * 1024 * 1024},
+        })
+        assert "源码已保存" in window._log_view.toPlainText()
+        assert "10 个 .java" in window._log_view.toPlainText()
+
+        window._handle_event({"kind": "source_save_failed", "message": "磁盘已满"})
+        assert "保存源码失败" in window._log_view.toPlainText()
     finally:
         window.close()
         app.processEvents()

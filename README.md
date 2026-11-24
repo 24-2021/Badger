@@ -14,12 +14,13 @@
 - 新增无第三方依赖的 MCP 服务 `mcp_server.py`，支持 stdio 与 HTTP/SSE，向 Claude Desktop / Cursor / Cline 暴露 33 个工具；GUI 可一键启动/停止本机 HTTP 服务。
 - 新增 MuMu 15 联动：通过 `mumu-cli info` 读取动态 ADB 端口，启动/连接并自动选中设备。
 - 新增本地 JADX：GUI「下载到项目」把 JADX 1.5.7 + JRE 17 安装到 `tools/`，不依赖系统 Java。
+- APK 分析新增「保存源码」：反编译完成后一键把完整 jadx 输出（`.java`、资源和清单）复制到用户选择的位置，重名目录自动追加序号。
 - 新增 `src/automation.py`：设备选择、应用安装/启动、Frida 会话、HTTP 捕获游标、Logcat 游标、UI 自动化、截图、APK 分析统一封装。
 - 新增 `src/emulator.py`：查找 Android SDK emulator、列出/启动/等待/停止 AVD，以及 MuMu、LDPlayer、Nox、BlueStacks 的 `adb connect` 地址。
 - 项目内自带 Windows `adb`（`platform-tools/`）与 frida-server 16.5.6 资产（`tools/frida-server/`，x86_64 / arm64）；运行时按设备 ABI 解压并推送。
 - 新增 `start_gui.bat` / `start_mcp.bat`，优先使用项目内 `.venv`。
 - 新增项目根目录 `adb.cmd`，启动脚本会把 `platform-tools` 加入 `PATH`；项目内路径配置保存为相对路径。
-- 测试覆盖 MCP JSON-RPC（stdio/HTTP）、MuMu 动态端口、jadx 部分反编译、模拟器解析/本地 SDK 发现、自动化缓冲区、Frida 部署、应用启动回退、路径配置与 GUI 9 页构建（当前 74 个）。
+- 测试覆盖 MCP JSON-RPC（stdio/HTTP）、MuMu 动态端口、jadx 部分反编译、源码导出、模拟器解析/本地 SDK 发现、自动化缓冲区、Frida 部署、应用启动回退、路径配置与 GUI 9 页构建（当前 76 个）。
 
 ![AI 自动化 / 模拟器](docs/screenshots/mcp-emulator.png)
 
@@ -30,7 +31,7 @@
 - **Hook 脚本**：11 个内置 Frida 脚本，按 TLS / 反检测 / 网络 / 数据 / 组件分类；支持自动注入勾选、即时注入、卸载、编辑。
 - **脚本编辑器**：内置与自定义脚本编辑、新建、保存、另存为、Ctrl+S、运行到当前会话。
 - **API 捕获**：OkHttp 请求/响应完整捕获；HttpURLConnection 记录 URL/状态；表格 + 详情、cURL 复制、JSON 导出。
-- **APK 分析**：按包名拉取 base/split APK，可选 jadx 反编译；内置规则扫描 AccessKey、私钥、JWT、数据库连接串、硬编码密码、Bearer、Firebase、身份证、URL/IP 等；自动生成 `findings.json` 与 `report.html`；支持自定义规则 `patterns.json`。
+- **APK 分析**：按包名拉取 base/split APK，可选 jadx 反编译；内置规则扫描 AccessKey、私钥、JWT、数据库连接串、硬编码密码、Bearer、Firebase、身份证、URL/IP 等；自动生成 `findings.json` 与 `report.html`；支持自定义规则 `patterns.json`；反编译完成后可「保存源码」到任意目录。
 - **AI 自动化**：MCP 工具服务、AVD 启动、第三方模拟器连接、APK 安装、应用启动/停止、MCP 工作流提示。
 - **Logcat**：按 PID、Tag、文本、级别过滤，彩色显示，清空/导出。
 - **运行日志**：统一记录 ADB/Frida/Hook/分析事件，支持级别过滤、复制、导出。
@@ -177,6 +178,7 @@ python main.py
 4. 在 Hook 页面勾选自动脚本（默认不勾选，避免改变目标行为），或在会话启动后单独注入。
 5. 点击“启动调试”。API 捕获、Logcat 页面同步可用。
 6. APK 分析页输入包名，选择输出目录；jadx 留空会自动使用 `tools/jadx`，也可点「下载到项目」安装，然后点击“拉取并分析”。
+7. 反编译完成后点击「保存源码」，选择父目录，即可得到 `<包名>-sources` 完整源码目录。
 
 ## APK 反编译（本地 JADX）
 
@@ -200,6 +202,22 @@ tools/jre17/      # Temurin JRE 17
 
 `tools/jadx/`、`tools/jre17/` 和下载缓存 `tools/jadx-download/` 已在 `.gitignore` 中，
 不会把约 200 MB 的二进制提交到仓库。
+
+### 保存反编译源码
+
+分析完成且 `jadx` 输出存在时，APK 分析页的「保存源码」按钮变为可用；点击后选择父目录，
+程序会在后台复制完整 jadx 目录并创建 `<包名>-sources`，内容包括：
+
+```text
+<包名>-sources/
+├── sources/             # 反编译 .java
+└── resources/           # AndroidManifest.xml、res/ 等资源
+```
+
+若目标目录已存在，会自动改用 `<包名>-sources-2`、`-3`，不会覆盖已有文件。复制期间界面
+保持可操作，完成或失败都会写入「分析日志」和底部运行日志。
+
+![保存源码](docs/screenshots/apk-save-source.png)
 
 ## 模拟器
 

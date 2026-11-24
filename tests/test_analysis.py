@@ -3,6 +3,8 @@ import os
 import sys
 import zipfile
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.apk_analysis import (
@@ -14,6 +16,7 @@ from src.apk_analysis import (
     detect_jadx,
     export_html,
     export_json,
+    export_source_tree,
     load_custom_rules,
     scan_apk,
     scan_text,
@@ -151,3 +154,26 @@ def test_decompile_rejects_stale_output(tmp_path, monkeypatch):
     logs = []
     assert decompile("base.apk", str(out), "", logs.append) is False
     assert not any("部分成功" in line for line in logs)
+
+
+def test_export_source_tree_copies_complete_jadx_output(tmp_path):
+    source = tmp_path / "jadx"
+    java = source / "sources" / "com" / "example" / "Main.java"
+    manifest = source / "resources" / "AndroidManifest.xml"
+    java.parent.mkdir(parents=True)
+    manifest.parent.mkdir(parents=True)
+    java.write_text("class Main {}\n", encoding="utf-8")
+    manifest.write_text("<manifest />\n", encoding="utf-8")
+    destination = tmp_path / "saved" / "com.example-sources"
+
+    stats = export_source_tree(str(source), str(destination))
+
+    assert stats == {"files": 2, "java_files": 1, "bytes": java.stat().st_size + manifest.stat().st_size}
+    assert (destination / "sources" / "com" / "example" / "Main.java").read_text(encoding="utf-8") == "class Main {}\n"
+    assert (destination / "resources" / "AndroidManifest.xml").is_file()
+    with pytest.raises(FileExistsError):
+        export_source_tree(str(source), str(destination))
+    with pytest.raises(ValueError):
+        export_source_tree(str(source), str(source / "nested"))
+    with pytest.raises(ValueError):
+        export_source_tree(str(tmp_path / "missing"), str(tmp_path / "other"))

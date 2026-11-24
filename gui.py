@@ -14,7 +14,7 @@ import traceback
 import urllib.request
 from datetime import datetime
 
-from PySide6.QtCore import QTimer, Qt, QUrl
+from PySide6.QtCore import QStandardPaths, QTimer, Qt, QUrl
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -53,6 +53,7 @@ from src.apk_analysis import (
     detect_jadx,
     export_html,
     export_json,
+    export_source_tree,
     load_custom_rules,
 )
 from src.emulator import (
@@ -1031,6 +1032,10 @@ class App(QMainWindow):
         row2.addWidget(self._analysis_out, 1)
         row2.addWidget(make_button("浏览", self._analysis_browse_out))
         row2.addWidget(make_button("打开", self._analysis_open_out))
+        self._btn_save_source = make_button("保存源码", self._save_analysis_source)
+        self._btn_save_source.setToolTip("把 jadx 反编译目录（.java、资源和清单）复制到你选择的位置")
+        self._btn_save_source.setEnabled(False)
+        row2.addWidget(self._btn_save_source)
         cfg_lay.addLayout(row2)
 
         row3 = QHBoxLayout()
@@ -2754,6 +2759,12 @@ class App(QMainWindow):
             analysis_busy = "analysis" in busy
             self._btn_analyze.setEnabled(not analysis_busy and online)
             self._btn_cancel_analysis.setEnabled(analysis_busy)
+            if hasattr(self, "_btn_save_source"):
+                self._btn_save_source.setEnabled(
+                    bool(self._analysis_source_dir())
+                    and not analysis_busy
+                    and "save_source" not in busy
+                )
         if hasattr(self, "_btn_logcat_start"):
             running = self._logcat_thread is not None and self._logcat_thread.is_alive()
             self._btn_logcat_start.setEnabled(online and not running)
@@ -3296,6 +3307,72 @@ class App(QMainWindow):
     def _analysis_open_out(self) -> None:
         self._open_dir(self._analysis_out.text().strip() or ANALYSIS_DIR)
 
+    def _analysis_source_dir(self) -> str:
+        result = self._analysis_result
+        if not result:
+            return ""
+        candidates = []
+        if result.decompiled_dir:
+            candidates.append(result.decompiled_dir)
+        if result.package:
+            candidates.append(os.path.join(self._analysis_target_dir(result.package), "jadx"))
+        for candidate in candidates:
+            if candidate and os.path.isdir(candidate):
+                return candidate
+        return ""
+
+    def _save_analysis_source(self) -> None:
+        source = self._analysis_source_dir()
+        if not source:
+            self._log_add(
+                "warning",
+                "没有可保存的反编译源码：请先分析并勾选「反编译源码」，或确认 jadx 输出目录存在。",
+                "APK",
+            )
+            return
+        package = (self._analysis_result.package if self._analysis_result else "") or "apk"
+        start = self._cfg.get("source_save_dir", "")
+        if not start or not os.path.isdir(start):
+            start = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DesktopLocation)
+        if not start or not os.path.isdir(start):
+            start = os.path.expanduser("~")
+        parent = QFileDialog.getExistingDirectory(
+            self, f"选择保存位置（将创建 {package}-sources）", start
+        )
+        if not parent:
+            return
+        base = f"{package}-sources"
+        destination = os.path.join(parent, base)
+        suffix = 2
+        while os.path.exists(destination):
+            destination = os.path.join(parent, f"{base}-{suffix}")
+            suffix += 1
+        self._cfg["source_save_dir"] = parent
+        self._save_cfg()
+        self._log_analysis(f"保存源码: {source} → {destination}")
+        self._log_add("info", f"开始保存源码到 {destination}…", "APK")
+
+        def worker():
+            try:
+                stats = export_source_tree(
+                    source,
+                    destination,
+                    log=lambda message: self._q.put({"kind": "analysis_progress", "message": message}),
+                )
+                self._q.put({
+                    "kind": "source_saved",
+                    "destination": destination,
+                    "stats": stats,
+                })
+            except Exception as exc:
+                self._q.put({
+                    "kind": "source_save_failed",
+                    "message": f"{type(exc).__name__}: {exc}",
+                })
+
+        if not self._submit("save_source", worker):
+            self._log_add("warning", "已有保存任务在运行，请稍候。", "APK")
+
     def _analysis_target_dir(self, package: str) -> str:
         root = self._analysis_out.text().strip() or ANALYSIS_DIR
         if not os.path.isabs(root):
@@ -3314,6 +3391,7 @@ class App(QMainWindow):
         apk_dir = os.path.join(target, "apk")
         self._analysis_cancel = threading.Event()
         self._analysis_target = package
+        self._btn_save_source.setEnabled(False)
         self._analysis_log.clear_all()
         self._log_add("info", f"开始拉取并分析 {package}", "APK")
         self._log_analysis(f"目标: {package}")
@@ -3364,6 +3442,7 @@ class App(QMainWindow):
             return
         self._analysis_cancel = threading.Event()
         self._analysis_target = package
+        self._btn_save_source.setEnabled(False)
         self._analysis_log.clear_all()
         self._log_add("info", f"重新扫描 {package} · {len(apks)} 个 APK", "APK")
         jadx = self._jadx_path.text().strip()
@@ -3429,6 +3508,7 @@ class App(QMainWindow):
         )
         self._btn_cancel_analysis.setEnabled(False)
         self._btn_analyze.setEnabled(True)
+        self._btn_save_source.setEnabled(bool(self._analysis_source_dir()))
 
     def _on_analysis_error(self, event: dict) -> None:
         message = event.get("message", "")
@@ -3795,6 +3875,20 @@ class App(QMainWindow):
             self._on_analysis_done(event)
         elif kind == "analysis_error":
             self._on_analysis_error(event)
+        elif kind == "source_saved":
+            destination = event.get("destination", "")
+            stats = event.get("stats", {})
+            size = stats.get("bytes", 0) / (1024 * 1024)
+            message = (
+                f"源码已保存: {destination} · {stats.get('files', 0)} 个文件 · "
+                f"{stats.get('java_files', 0)} 个 .java · {size:.1f} MB"
+            )
+            self._log_analysis(message)
+            self._log_add("success", message, "APK")
+        elif kind == "source_save_failed":
+            message = f"保存源码失败: {event.get('message', '')}"
+            self._log_analysis(message)
+            self._log_add("error", message, "APK")
         elif kind == "jadx_ready":
             path = str(event.get("path", ""))
             self._jadx_path.setText(path)
