@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import os
 import queue
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -48,10 +50,14 @@ from src.apk_analysis import (
 )
 from src.emulator import (
     EmulatorError,
+    configure_project_android_env,
+    emulator_serial_from_devices,
     external_emulator_addresses,
     find_emulator,
     install_apk,
     list_avds,
+    project_avd_home,
+    project_sdk_root,
     start_avd,
     stop_emulator,
     wait_for_boot,
@@ -85,6 +91,7 @@ BUNDLED_ADB = os.path.join("platform-tools", "adb.exe" if os.name == "nt" else "
 
 os.makedirs(HOOK_DIR, exist_ok=True)
 os.makedirs(ANALYSIS_DIR, exist_ok=True)
+configure_project_android_env()
 
 DEFAULT_CONFIG = {
     "theme": "dark",
@@ -102,6 +109,71 @@ DEFAULT_CONFIG = {
     "font_mono": "Consolas" if sys.platform != "darwin" else "Menlo",
     "font_mono_size": 9,
 }
+
+def mcp_probe(python: str, server: str, cwd: str = BASE_DIR, timeout: int = 30) -> dict:
+    """Start the stdio MCP server and verify initialize/tools/list in one shot."""
+    requests = [
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "app-kai-gui", "version": "1.1.0"},
+            },
+        },
+        {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+    ]
+    payload = "\n".join(json.dumps(item, ensure_ascii=False) for item in requests) + "\n"
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUNBUFFERED"] = "1"
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    proc = subprocess.Popen(
+        [python, "-u", server],
+        cwd=cwd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        creationflags=flags,
+    )
+    try:
+        stdout, stderr = proc.communicate(payload, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        raise RuntimeError(f"MCP 自检超时（{timeout}s）")
+    if proc.returncode != 0:
+        raise RuntimeError(f"MCP 进程退出码 {proc.returncode}: {stderr.strip()}")
+    responses = []
+    for line in stdout.splitlines():
+        if not line.strip():
+            continue
+        try:
+            responses.append(json.loads(line))
+        except ValueError:
+            continue
+    init = next((item for item in responses if item.get("id") == 1), None)
+    tools = next((item for item in responses if item.get("id") == 2), None)
+    if not init or "result" not in init:
+        raise RuntimeError(f"MCP initialize 无有效响应: {stderr.strip() or stdout.strip()}")
+    if not tools or "result" not in tools:
+        raise RuntimeError(f"MCP tools/list 无有效响应: {stderr.strip() or stdout.strip()}")
+    names = [tool.get("name", "") for tool in tools["result"].get("tools", [])]
+    return {
+        "protocol": init["result"].get("protocolVersion", ""),
+        "server": init["result"].get("serverInfo", {}).get("name", ""),
+        "version": init["result"].get("serverInfo", {}).get("version", ""),
+        "tools": len(names),
+        "tool_names": names,
+    }
+
 
 MENU = [
     ("control", "◉", "控制台"),
@@ -994,11 +1066,32 @@ class App(QMainWindow):
     # AI 自动化 / MCP
     # ──────────────────────────────────────────────────────────────
 
+    def _mcp_python(self) -> str:
+        candidates = [
+            os.path.join(BASE_DIR, ".venv", "Scripts", "python.exe"),
+            os.path.join(BASE_DIR, ".venv", "bin", "python"),
+        ]
+        for candidate in candidates:
+            if os.path.isfile(candidate):
+                return candidate
+        return sys.executable
+
     def _mcp_command(self) -> str:
-        bundled = os.path.join(BASE_DIR, ".venv", "Scripts", "python.exe")
-        python = bundled if os.path.isfile(bundled) else sys.executable
+        python = self._mcp_python()
         server = os.path.join(BASE_DIR, "mcp_server.py")
         return f'"{python}" "{server}"'
+
+    def _mcp_client_config(self) -> str:
+        config = {
+            "mcpServers": {
+                "app-kai": {
+                    "command": self._mcp_python(),
+                    "args": [os.path.join(BASE_DIR, "mcp_server.py")],
+                    "env": {"PYTHONIOENCODING": "utf-8"},
+                }
+            }
+        }
+        return json.dumps(config, ensure_ascii=False, indent=2)
 
     def _build_auto(self) -> None:
         page = QWidget()
@@ -1018,7 +1111,8 @@ class App(QMainWindow):
         title.addWidget(self._auto_mcp_state)
         mcp_lay.addLayout(title)
         mcp_lay.addWidget(make_label(
-            "Claude Desktop / Cursor / Cline 通过下面的命令启动 MCP；AI 可自动操作 adb、模拟器、Frida 与 APK 分析。",
+            "MCP 是 stdio 协议：必须由 Claude Desktop / Cursor / Cline 拉起并持有 stdin/stdout，"
+            "GUI 不能替外部客户端提供私有管道。下面的自检会在 GUI 内真实启动一次服务并完成握手。",
             cls="muted",
         ))
         cmd_row = QHBoxLayout()
@@ -1029,6 +1123,14 @@ class App(QMainWindow):
         cmd_row.addWidget(self._mcp_cmd, 1)
         cmd_row.addWidget(make_button("复制命令", self._copy_mcp_command, cls="primary"))
         mcp_lay.addLayout(cmd_row)
+        mcp_actions = QHBoxLayout()
+        mcp_actions.setSpacing(8)
+        self._btn_mcp_test = make_button("MCP 自检", self._mcp_selftest, cls="primary")
+        mcp_actions.addWidget(self._btn_mcp_test)
+        mcp_actions.addWidget(make_button("复制客户端配置", self._copy_mcp_config))
+        self._auto_mcp_hint = make_label("未自检", cls="muted")
+        mcp_actions.addWidget(self._auto_mcp_hint, 1)
+        mcp_lay.addLayout(mcp_actions)
         self._auto_tools = make_label("", cls="muted")
         mcp_lay.addWidget(self._auto_tools)
         lay.addWidget(mcp)
@@ -1063,6 +1165,7 @@ class App(QMainWindow):
         self._avd_combo.setMinimumWidth(220)
         avd_row.addWidget(self._avd_combo, 1)
         avd_row.addWidget(make_button("刷新 AVD", self._refresh_avds))
+        avd_row.addWidget(make_button("安装本地 AVD", self._install_local_avd))
         self._btn_emulator_start = make_button("启动模拟器", self._start_emulator, cls="primary")
         avd_row.addWidget(self._btn_emulator_start)
         self._btn_emulator_stop = make_button("停止模拟器", self._stop_emulator, cls="danger")
@@ -1150,7 +1253,12 @@ class App(QMainWindow):
             f"Python Frida {version} · frida-server {asset_text} · 项目 adb: {find_adb() or '未找到'}"
         )
         emu = find_emulator(self._cfg.get("emulator_path", ""))
-        self._auto_emu_state.setText(f"emulator: {emu}" if emu else "未找到 Android SDK emulator")
+        sdk = project_sdk_root()
+        avd_home = project_avd_home()
+        local = "本地 SDK 已就绪" if os.path.isdir(os.path.join(sdk, "emulator")) else "本地 SDK 未安装"
+        if os.path.isdir(avd_home) and any(name.endswith(".ini") for name in os.listdir(avd_home)):
+            local += " · AVD 已创建"
+        self._auto_emu_state.setText(f"emulator: {emu} · {local}" if emu else f"未找到 emulator · {local}")
 
     def _emulator_path_changed(self, text: str) -> None:
         self._cfg["emulator_path"] = text.strip()
@@ -1171,6 +1279,36 @@ class App(QMainWindow):
         self._log_add("success", f"emulator: {path}", "模拟器")
         self._refresh_avds()
 
+    def _install_local_avd(self) -> None:
+        script = os.path.join(BASE_DIR, "install_android.bat" if os.name == "nt" else "install_android.sh")
+        if not os.path.isfile(script):
+            self._log_add("error", f"安装脚本不存在: {script}", "模拟器")
+            return
+        try:
+            if os.name == "nt":
+                subprocess.Popen(
+                    ["cmd.exe", "/c", "start", "app-kai AVD", "cmd.exe", "/k", script],
+                    cwd=BASE_DIR,
+                )
+            else:
+                terminal = next(
+                    (name for name in ("x-terminal-emulator", "gnome-terminal", "konsole", "xterm") if shutil.which(name)),
+                    "",
+                )
+                if not terminal:
+                    raise OSError("未找到终端模拟器")
+                args = [terminal, "--", script] if terminal == "gnome-terminal" else [terminal, "-e", script]
+                subprocess.Popen(args, cwd=BASE_DIR)
+        except OSError as exc:
+            self._log_add("error", f"无法打开 AVD 安装窗口: {exc}", "模拟器")
+            self._log_add("info", f"请手动运行: {script}", "模拟器")
+            return
+        self._log_add(
+            "info",
+            "已打开本地 AVD 安装窗口；首次会下载 JDK、SDK、emulator 与 system image，完成后点“刷新 AVD”。",
+            "模拟器",
+        )
+
     def _refresh_avds(self) -> None:
         path = self._emulator_path.text().strip()
         self._cfg["emulator_path"] = path
@@ -1190,7 +1328,12 @@ class App(QMainWindow):
             self._avd_combo.addItem(avd)
         self._auto_emu_state.setText(f"{len(avds)} 个 AVD · {event.get('path') or '未找到 emulator'}")
         if not avds:
-            self._log_add("warn", "没有 AVD；请先用 Android Studio Device Manager 创建，或连接第三方模拟器。", "模拟器")
+            self._log_add(
+                "warn",
+                "没有 AVD；可点“安装本地 AVD”下载到项目内 android-sdk/android-avd，"
+                "或用 Android Studio Device Manager 创建。",
+                "模拟器",
+            )
 
     def _start_emulator(self) -> None:
         avd = self._avd_combo.currentText().strip()
@@ -1231,10 +1374,7 @@ class App(QMainWindow):
                     devices = Adb(path).devices()
                 except Exception:
                     devices = []
-                for device in devices:
-                    if str(device.get("serial", "")).startswith("emulator-") and device.get("state") == "device":
-                        serial = str(device.get("serial"))
-                        break
+                serial = emulator_serial_from_devices(devices)
                 if serial:
                     break
                 time.sleep(2)
@@ -1257,7 +1397,8 @@ class App(QMainWindow):
             return
 
         def worker():
-            output = stop_emulator(Adb(self._adb_path_ent.text().strip()), serial)
+            adb = Adb(self._adb_path_ent.text().strip(), serial)
+            output = stop_emulator(adb, serial)
             self._q.put({"kind": "emulator_stopped", "serial": serial, "output": output})
 
         self._submit("emulator_stop", worker)
@@ -1320,6 +1461,42 @@ class App(QMainWindow):
     def _copy_mcp_command(self) -> None:
         QApplication.clipboard().setText(self._mcp_command())
         self._log_add("success", "MCP 启动命令已复制到剪贴板", "MCP")
+
+    def _copy_mcp_config(self) -> None:
+        QApplication.clipboard().setText(self._mcp_client_config())
+        self._log_add("success", "MCP 客户端 JSON 配置已复制到剪贴板（Claude Desktop / Cursor）", "MCP")
+
+    def _mcp_selftest(self) -> None:
+        python = self._mcp_python()
+        server = os.path.join(BASE_DIR, "mcp_server.py")
+        self._auto_mcp_state.setText("自检中…")
+        self._auto_mcp_hint.setText("正在启动 stdio 子进程并握手…")
+        self._log_add("info", f"MCP 自检: {python} {server}", "MCP")
+
+        def worker():
+            result = mcp_probe(python, server, BASE_DIR)
+            self._q.put({"kind": "mcp_selftest", "result": result})
+
+        if not self._submit("mcp_test", worker):
+            self._auto_mcp_hint.setText("自检已在运行")
+            return
+        self._btn_mcp_test.setEnabled(False)
+
+    def _on_mcp_selftest(self, event: dict) -> None:
+        self._btn_mcp_test.setEnabled(True)
+        result = event.get("result", {})
+        count = int(result.get("tools", 0))
+        self._auto_mcp_state.setText(f"自检通过 · {count} 个工具")
+        self._auto_mcp_hint.setText(
+            f"{result.get('server', 'app-kai')} {result.get('version', '')} · "
+            f"协议 {result.get('protocol', '')} · 仅本次自检进程"
+        )
+        self._log_add(
+            "success",
+            f"MCP 握手成功：{count} 个工具，协议 {result.get('protocol', '')}，"
+            f"服务 {result.get('server', '')} {result.get('version', '')}",
+            "MCP",
+        )
 
     # ──────────────────────────────────────────────────────────────
     # Logcat
@@ -2888,6 +3065,8 @@ class App(QMainWindow):
             self._on_analysis_done(event)
         elif kind == "analysis_error":
             self._on_analysis_error(event)
+        elif kind == "mcp_selftest":
+            self._on_mcp_selftest(event)
         elif kind == "avds":
             self._on_avds(event)
         elif kind == "emulator_started":
@@ -2936,6 +3115,11 @@ class App(QMainWindow):
             self._log_add("error", message, "Frida")
         elif scope in ("analysis", "pull"):
             self._on_analysis_error(event)
+        elif scope == "mcp_test":
+            self._btn_mcp_test.setEnabled(True)
+            self._auto_mcp_state.setText("自检失败")
+            self._auto_mcp_hint.setText(message)
+            self._log_add("error", f"MCP 自检失败: {message}", "MCP")
         elif scope == "logcat":
             self._log_add("error", message, "Logcat")
             self._logcat_status.setText("错误")

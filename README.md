@@ -8,14 +8,16 @@
 
 ## v1.1.0 更新
 
-- 新增 **AI 自动化 / MCP** 页面：复制 MCP 启动命令，查看项目内 adb、Frida 与 frida-server 状态。
+- 新增 **AI 自动化 / MCP** 页面：复制 MCP 启动命令/客户端 JSON，真实启动 stdio 子进程做 `initialize` + `tools/list` 自检，查看项目内 adb、Frida 与 frida-server 状态。
+- 新增 `install.bat` / `install.sh` 一键安装（虚拟环境 + 项目内 Android SDK/AVD）与 `install_android.bat` / `install_android.sh` 只装模拟器环境。
+- 项目内新增 `android-sdk/`、`android-avd/` 本地环境；GUI 与 MCP 自动注入 `ANDROID_SDK_ROOT`、`ANDROID_HOME`、`ANDROID_AVD_HOME`。
 - 新增无第三方依赖的 MCP stdio 服务 `mcp_server.py`，向 Claude Desktop / Cursor / Cline 暴露 33 个工具。
 - 新增 `src/automation.py`：设备选择、应用安装/启动、Frida 会话、HTTP 捕获游标、Logcat 游标、UI 自动化、截图、APK 分析统一封装。
 - 新增 `src/emulator.py`：查找 Android SDK emulator、列出/启动/等待/停止 AVD，以及 MuMu、LDPlayer、Nox、BlueStacks 的 `adb connect` 地址。
 - 项目内自带 Windows `adb`（`platform-tools/`）与 frida-server 16.5.6 资产（`tools/frida-server/`，x86_64 / arm64）；运行时按设备 ABI 解压并推送。
 - 新增 `start_gui.bat` / `start_mcp.bat`，优先使用项目内 `.venv`。
 - 新增项目根目录 `adb.cmd`，启动脚本会把 `platform-tools` 加入 `PATH`；项目内路径配置保存为相对路径。
-- 测试覆盖 MCP JSON-RPC、模拟器解析、自动化缓冲区、路径配置与 GUI 9 页构建（当前 34 个）。
+- 测试覆盖 MCP JSON-RPC、模拟器解析/本地 SDK 发现、自动化缓冲区、路径配置与 GUI 9 页构建（当前 41 个）。
 
 ![AI 自动化 / 模拟器](docs/screenshots/mcp-emulator.png)
 
@@ -34,15 +36,55 @@
 
 ## 环境要求
 
-- Windows 10/11（其他桌面平台理论可用，路径与 adb 自动探测以 Windows 为主）
+- Windows 10/11、Linux 或 macOS；Windows 路径与 adb 自动探测最完整
 - Python 3.9+
 - 项目内 `platform-tools/adb.exe` 已附带；也可使用系统 adb
 - Android 设备已开启 USB 调试
-- 运行 AVD 需要 Android Studio 的 **emulator** 组件与至少一个 system image；本仓库不附带 system image
-- 可选：JDK 8+ 与 [jadx](https://github.com/skylot/jadx)（反编译；未安装时直接扫描 APK）
+- AVD：可用项目内一键安装（推荐），或复用 Android Studio 的 emulator + system image；仓库不提交镜像
+- JDK 17+：一键脚本会在系统 Java 低于 17 时下载便携 JDK 到 `android-sdk/jdk/`
+- 可选：[jadx](https://github.com/skylot/jadx)（反编译；未安装时直接扫描 APK）
 - 可选：Node.js（仅开发时用于 `node --check` 校验 Hook 脚本）
 
 ## 安装
+
+### 一键安装（推荐）
+
+Windows 双击 `install.bat`，或在终端运行：
+
+```bat
+install.bat
+```
+
+Linux / macOS：
+
+```bash
+./install.sh
+```
+
+默认会创建 `.venv`、安装依赖，并下载 **项目内** 的 JDK 17、Android SDK、emulator 与
+`system-images;android-34;google_apis;x86_64`，最后创建 `app-kai-api34` 到
+`android-avd/`。首次约 2-4 GB，耗时取决于网络。
+
+常用参数：
+
+```bat
+install.bat --check                 :: 只检查本地环境
+install.bat --no-avd                :: 只装 SDK，不建 AVD
+install.bat --api 34 --force        :: 指定 API / 强制重装
+install.bat --proxy http://127.0.0.1:7897
+```
+
+只安装/修复模拟器环境（不重装 Python 依赖）：
+
+```bat
+install_android.bat --check
+install_android.bat
+```
+
+Linux / macOS 使用 `install_android.sh`。脚本生成的 `android-sdk/env.bat` /
+`env.sh` 可手动 `source`；正常启动 GUI 时会自动注入对应环境变量。
+
+### 手动安装
 
 推荐在项目内创建虚拟环境，避免污染系统 Python：
 
@@ -130,6 +172,39 @@ python main.py
 
 ## 模拟器
 
+### 项目内 AVD（推荐）
+
+`install.bat` / `install.sh` 会在项目目录生成：
+
+```text
+android-sdk/
+├── cmdline-tools/latest/bin/sdkmanager.bat
+├── emulator/emulator.exe
+├── platform-tools/adb.exe
+├── platforms/android-34/
+├── system-images/android-34/google_apis/x86_64/
+└── jdk/                              # 系统 Java <17 时自动下载
+android-avd/
+└── app-kai-api34.avd/
+```
+
+`android-sdk/` 与 `android-avd/` 都在 `.gitignore` 中，不会进入 Git。GUI 启动时会自动
+检测项目内 emulator，并为子进程设置 `ANDROID_SDK_ROOT`、`ANDROID_HOME`、
+`ANDROID_AVD_HOME`；也可以在「AI 自动化」页点「安装本地 AVD」，安装完成后点
+「刷新 AVD」。
+
+> x86_64 模拟器需要 BIOS 开启虚拟化；Windows 可用 WHPX/Hyper-V，Linux 可用 KVM，
+> macOS Apple Silicon 会自动选择 `arm64-v8a` 镜像。
+
+本机实测（项目内路径）：
+
+```text
+emulator 37.3.10 / platform-tools 37.0.3 / Android 14 (API 34)
+adb wait-for-device  → emulator-5556 device
+sys.boot_completed   → 1
+adb root             → uid=0(root)
+```
+
 ### Android Studio AVD
 
 1. 安装 Android Studio，在 SDK Manager 中安装 **Android Emulator** 和一个 system image。
@@ -161,14 +236,26 @@ adb connect 127.0.0.1:62001  # Nox
 
 ## MCP（AI 自动化）
 
-`mcp_server.py` 是**无额外 MCP SDK 依赖**的 stdio JSON-RPC 服务，默认协议版本 `2024-11-05`。先启动一次确认可用：
+`mcp_server.py` 是**无额外 MCP SDK 依赖**的 stdio JSON-RPC 服务，默认协议版本 `2024-11-05`。
+
+**为什么不能像 Web 服务一样从 GUI 常驻启动？** MCP stdio 的传输层就是子进程的
+stdin/stdout：必须由 Claude Desktop / Cursor / Cline 等客户端启动进程并持有管道。
+GUI 若自己启动一个 stdio 进程，外部客户端无法连接它的私有管道，所以 GUI 里的
+「MCP 自检」只做真实握手验证（启动子进程 → `initialize` → `tools/list` → 退出），
+不会伪装成常驻端口。
+
+GUI「AI 自动化」页提供：
+
+- **MCP 自检**：启动真实的 `mcp_server.py` 子进程，校验协议版本和 33 个工具。
+- **复制客户端配置**：生成可直接粘贴到 MCP 客户端配置的 JSON。
+- **复制命令**：复制本机 Python + `mcp_server.py` 的完整命令。
+
+服务从 stdin 读取 JSON-RPC，stdout 只输出协议响应（日志走 stderr），可以直接被 MCP 客户端托管。手动启动只用于调试：
 
 ```bat
 start_mcp.bat --version
 start_mcp.bat
 ```
-
-服务启动后从 stdin 读取 JSON-RPC，stdout 只输出协议响应（日志走 stderr），可以直接被 MCP 客户端托管。
 
 ### Claude Desktop 配置
 
@@ -284,8 +371,13 @@ app-kai/
 ├── mcp_server.py        # MCP stdio 入口
 ├── start_gui.bat        # 优先使用 .venv 启动 GUI
 ├── start_mcp.bat        # 优先使用 .venv 启动 MCP
+├── install.bat/.sh      # 一键安装依赖 + 项目内 SDK/AVD
+├── install_android.*    # 只安装/修复项目内 Android 环境
 ├── adb.cmd              # 项目根目录 adb 包装器
+├── .gitattributes       # Windows/Linux 脚本行尾固定
 ├── gui.py               # 主窗口与 9 个页面
+├── scripts/
+│   └── setup_android.py # 下载 JDK/SDK/emulator/image 并创建 AVD
 ├── src/
 │   ├── adb.py           # ADB 封装与输出解析
 │   ├── automation.py    # GUI/MCP 共用自动化会话
@@ -296,6 +388,8 @@ app-kai/
 │   ├── apk_analysis.py  # 拉取、jadx、规则扫描、报告
 │   └── ui_theme.py      # 主题、QSS、通用控件
 ├── platform-tools/      # 项目内 adb
+├── android-sdk/         # 一键安装生成，gitignore
+├── android-avd/         # 一键安装生成，gitignore
 ├── tools/frida-server/  # frida-server 16.5.6 xz 资产
 ├── hook_scripts/        # Frida JavaScript
 ├── docs/screenshots/    # README 截图
@@ -316,9 +410,10 @@ app-kai/
 - APK 拉取目录、规则扫描、JSON/HTML 报告、自定义规则。
 - Hook 脚本发现与 JavaScript 语法。
 - `EventBuffer` 游标/上限、frida-server ABI 映射、无设备时 `status()`。
-- emulator 路径、AVD 列表解析、boot 轮询、第三方地址。
+- emulator 路径、本地 `android-sdk` 发现、Device/字典序列解析、AVD 列表解析、boot 轮询、第三方地址。
+- 一键安装脚本的镜像包、代理参数、sdkmanager 路径与 `--sdk_root=` 参数格式。
 - MCP 子进程 `initialize` / `tools/list` / `tools/call` 的真实 JSON-RPC 往返。
-- GUI 9 页构建、主题切换、MCP 命令显示。
+- GUI 9 页构建、主题切换、MCP 命令与客户端 JSON 配置生成。
 
 GUI 冒烟测试使用 Qt offscreen 平台，无需显示器：
 
@@ -328,12 +423,12 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 
 ## 已知限制
 
-- **当前开发环境没有真机/AVD**：自动化测试覆盖 MCP 协议、解析与 GUI 构建；真实 frida-server 注入、模拟器引导和厂商加固 App 需在设备上复测。
+- **真机 `e95f450b` 仍为 offline**：AVD `app-kai-api34` 已在本机完成引导验证；真机应用列表、APK 安装与 Frida 注入仍需解锁手机并授权 USB 调试后复测。
 - SSL Pinning 绕过只覆盖常见 Java/OkHttp/OpenSSL 路径；证书固定写在 Native 自定义逻辑、双向认证或服务端校验时无效。
 - APK 分析是静态正则扫描，存在误报/漏报；混淆、加固、运行时解密的内容无法覆盖。
 - jadx 反编译大 APK 可能耗时较长，取消操作只在扫描阶段立即生效，无法中断 jadx 子进程。
 - `Attach` 依赖目标进程可见且允许 ptrace；部分应用的反调试会导致附加失败。
-- AVD 需要自行安装 emulator 与 system image；仓库只带 adb 与 frida-server 资产，不带 Android 系统镜像。
+- 仓库不提交 Android 系统镜像；`install_android.bat --check` 可检查，一键脚本把 JDK/SDK/emulator/system image 下载到 `android-sdk/`。x86_64 AVD 需要 BIOS 开启虚拟化。
 - MCP 的 `adb_shell` 能力较强，请只在授权设备上使用；服务本身不做权限沙箱。
 
 ## 参考项目与资料

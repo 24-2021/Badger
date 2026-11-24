@@ -12,3 +12,6 @@ gui_config.json
 .DS_Store
 First/
 应用宝.apk
+android-sdk/
+android-avd/
+tools/jdk/

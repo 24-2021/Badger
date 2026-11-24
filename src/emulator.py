@@ -1,9 +1,8 @@
 """Android emulator discovery and lifecycle helpers for app-kai.
 
-The module intentionally only uses the Android SDK command line tools.  It
-does not bundle a system image: the user installs Android Studio / the
-emulator package once, then app-kai can start an existing AVD, wait for boot
-and drive it through the normal ADB interface.
+The repository can host a project-local Android SDK under ``android-sdk/`` and
+AVDs under ``android-avd/``; ``scripts/setup_android.py`` downloads and creates
+them.  System SDK installations and third-party emulators are still supported.
 """
 from __future__ import annotations
 
@@ -26,7 +25,53 @@ def _project_dir() -> str:
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def project_sdk_root() -> str:
+    return os.path.join(_project_dir(), "android-sdk")
+
+
+def project_avd_home() -> str:
+    return os.path.join(_project_dir(), "android-avd")
+
+
+def configure_project_android_env() -> Dict[str, str]:
+    """Expose a project-local SDK/AVD to child adb/emulator processes.
+
+    Existing user environment variables win, so a custom SDK is never
+    silently replaced.
+    """
+    sdk = project_sdk_root()
+    avd = project_avd_home()
+    applied: Dict[str, str] = {}
+    sdk_ready = os.path.isdir(os.path.join(sdk, "emulator")) or os.path.isdir(
+        os.path.join(sdk, "platform-tools")
+    )
+    if sdk_ready:
+        for name in ("ANDROID_SDK_ROOT", "ANDROID_HOME"):
+            if not os.environ.get(name):
+                os.environ[name] = sdk
+                applied[name] = sdk
+    if os.path.isdir(avd) and not os.environ.get("ANDROID_AVD_HOME"):
+        os.environ["ANDROID_AVD_HOME"] = avd
+        applied["ANDROID_AVD_HOME"] = avd
+    return applied
+
+
+def emulator_serial_from_devices(devices) -> str:
+    """Return the first online ``emulator-*`` serial from Device-like objects."""
+    for device in devices or []:
+        if isinstance(device, dict):
+            serial = str(device.get("serial", ""))
+            state = str(device.get("state", ""))
+        else:
+            serial = str(getattr(device, "serial", ""))
+            state = str(getattr(device, "state", ""))
+        if serial.startswith("emulator-") and state == "device":
+            return serial
+    return ""
+
+
 def _candidate_paths(explicit: str = "") -> List[str]:
+    configure_project_android_env()
     candidates: List[str] = []
     if explicit:
         candidates.append(explicit)
@@ -42,6 +87,8 @@ def _candidate_paths(explicit: str = "") -> List[str]:
     project = _project_dir()
     candidates.extend(
         [
+            os.path.join(project, "android-sdk", "emulator", "emulator.exe"),
+            os.path.join(project, "android-sdk", "emulator", "emulator"),
             os.path.join(project, "emulator", "emulator.exe"),
             os.path.join(project, "emulator", "emulator"),
             os.path.join(project, "platform-tools", "emulator.exe"),
@@ -91,7 +138,7 @@ def list_avds(emulator_path: str = "") -> List[str]:
     executable = find_emulator(emulator_path)
     if not executable:
         raise EmulatorError(
-            "未找到 Android emulator。请安装 Android Studio 的 emulator 组件，"
+            "未找到 Android emulator。请运行 install_android.bat / install_android.sh，"
             "或填写 emulator.exe 的完整路径。"
         )
     result = _run_emulator(executable, ["-list-avds"], timeout=20)
@@ -125,7 +172,7 @@ def start_avd(
     executable = find_emulator(emulator_path)
     if not executable:
         raise EmulatorError(
-            "未找到 Android emulator。请安装 Android Studio 的 emulator 组件，"
+            "未找到 Android emulator。请运行 install_android.bat / install_android.sh，"
             "或填写 emulator.exe 的完整路径。"
         )
     name = validate_avd_name(avd)

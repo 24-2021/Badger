@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 
@@ -28,6 +29,8 @@ def test_main_window_builds_all_pages(monkeypatch, tmp_path):
         assert window._avd_combo is not None
         assert "mcp_server.py" in window._mcp_cmd.text()
         assert "mcp_server.py" in window._mcp_command()
+        config = json.loads(window._mcp_client_config())
+        assert config["mcpServers"]["app-kai"]["args"][0].endswith("mcp_server.py")
 
         window._log_add("info", "smoke test", "Test")
         window._tick()
