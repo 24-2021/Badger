@@ -185,6 +185,103 @@ def _asset_for_abi(abi: str) -> Optional[str]:
     return None
 
 
+def _frida_root_mode(adb: Adb, auto_root: bool = True) -> str:
+    """Return 'root', 'su', or '' after trying adb root."""
+    if auto_root:
+        try:
+            adb.run("root", timeout=30)
+            Adb(adb.adb_path, adb.serial).run("wait-for-device", timeout=60)
+            time.sleep(1)
+        except Exception:
+            pass
+    try:
+        root_check = adb.shell("id", timeout=10)
+    except AdbError:
+        root_check = ""
+    if "uid=0" in root_check:
+        return "root"
+    try:
+        su_check = adb.shell("su -c id", timeout=15)
+    except AdbError:
+        su_check = ""
+    if "uid=0" in su_check:
+        return "su"
+    return ""
+
+
+def deploy_frida_server(adb: Adb, auto_root: bool = True) -> Dict[str, object]:
+    """Deploy and start the bundled frida-server matching the device ABI."""
+    running, message = adb.frida_server()
+    if running:
+        return {"serial": adb.serial, "started": False, "message": message}
+
+    abi = adb.getprop("ro.product.cpu.abi").strip()
+    asset = _asset_for_abi(abi)
+    if not asset:
+        raise AutomationError(
+            f"未找到匹配 ABI={abi or '未知'} 的 frida-server 资产，"
+            f"请把 frida-server 放到 {FRIDA_SERVER_DIR}"
+        )
+
+    root_mode = _frida_root_mode(adb, auto_root)
+    if not root_mode:
+        raise AutomationError(
+            "设备未 root（adb root 与 su 均不可用），frida-server 无法启动。"
+            "请使用已 root 的真机或模拟器；模拟器可先执行 adb root，"
+            "无 root 真机请改用 frida-gadget。"
+        )
+
+    temp_dir = os.path.join(BASE_DIR, ".build")
+    os.makedirs(temp_dir, exist_ok=True)
+    local_binary = os.path.join(temp_dir, f"frida-server-{abi.replace('-', '_')}")
+    try:
+        with lzma.open(asset, "rb") as source, open(local_binary, "wb") as target:
+            while True:
+                chunk = source.read(1024 * 1024)
+                if not chunk:
+                    break
+                target.write(chunk)
+        adb.push(local_binary, "/data/local/tmp/frida-server", timeout=300)
+        adb.shell("chmod 755 /data/local/tmp/frida-server", timeout=20)
+    except (OSError, lzma.LZMAError, AdbError) as exc:
+        raise AutomationError(f"部署 frida-server 失败: {exc}") from exc
+    finally:
+        try:
+            os.unlink(local_binary)
+        except OSError:
+            pass
+
+    command = "/data/local/tmp/frida-server >/dev/null 2>&1 &"
+    if root_mode == "su":
+        command = f"su -c '{command}'"
+    start_error = ""
+    try:
+        adb.shell(command, timeout=20)
+    except AdbError as exc:
+        start_error = str(exc)
+
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        running, message = adb.frida_server()
+        if running:
+            break
+        time.sleep(0.5)
+    if not running:
+        detail = f" ({start_error})" if start_error else ""
+        raise AutomationError(
+            f"frida-server 启动失败: {message}{detail}. 模拟器可先执行 adb root；"
+            "真机需要 root 或可用的 su。"
+        )
+    return {
+        "serial": adb.serial,
+        "started": True,
+        "message": message,
+        "asset": os.path.basename(asset),
+        "abi": abi,
+        "root": root_mode,
+    }
+
+
 class AutomationSession:
     """One local Android lab session. Not thread-safe across tool calls."""
 
@@ -621,61 +718,7 @@ class AutomationSession:
         return scripts
 
     def ensure_frida_server(self, auto_root: bool = True) -> Dict[str, object]:
-        adb = self._ensure_device()
-        running, message = adb.frida_server()
-        if running:
-            return {"serial": adb.serial, "started": False, "message": message}
-        abi = adb.getprop("ro.product.cpu.abi").strip()
-        asset = _asset_for_abi(abi)
-        if not asset:
-            raise AutomationError(
-                f"未找到匹配 ABI={abi or '未知'} 的 frida-server 资产，"
-                f"请把 frida-server 放到 {FRIDA_SERVER_DIR}"
-            )
-        if auto_root:
-            try:
-                adb.run("root", timeout=30)
-                Adb(self.adb_path, "").run("wait-for-device", timeout=60)
-                time.sleep(1)
-            except Exception:
-                pass
-        root_check = ""
-        try:
-            root_check = adb.shell("id", timeout=10)
-        except Exception:
-            pass
-        is_root = "uid=0" in root_check
-        temp_dir = os.path.join(BASE_DIR, ".build")
-        os.makedirs(temp_dir, exist_ok=True)
-        local_binary = os.path.join(temp_dir, f"frida-server-{abi.replace('-', '_')}")
-        try:
-            with lzma.open(asset, "rb") as source, open(local_binary, "wb") as target:
-                while True:
-                    chunk = source.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    target.write(chunk)
-            adb.push(local_binary, "/data/local/tmp/frida-server", timeout=300)
-            adb.shell("chmod 755 /data/local/tmp/frida-server", timeout=20)
-            if is_root:
-                adb.shell("/data/local/tmp/frida-server -D", timeout=20)
-            else:
-                adb.shell("su -c '/data/local/tmp/frida-server -D'", timeout=20)
-        except (OSError, lzma.LZMAError, AdbError) as exc:
-            raise AutomationError(f"部署 frida-server 失败: {exc}") from exc
-        finally:
-            try:
-                os.unlink(local_binary)
-            except OSError:
-                pass
-        time.sleep(2)
-        running, message = adb.frida_server()
-        if not running:
-            raise AutomationError(
-                f"frida-server 启动失败: {message}. 模拟器可先执行 adb root；"
-                "真机需要 root 或可用的 su。"
-            )
-        return {"serial": adb.serial, "started": True, "message": message, "asset": os.path.basename(asset)}
+        return deploy_frida_server(self._ensure_device(), auto_root)
 
     def start_session(
         self,

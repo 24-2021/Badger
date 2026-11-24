@@ -20,7 +20,7 @@ def friendly_frida_error(exc: Exception) -> str:
     name = type(exc).__name__
     text = str(exc).strip()
     hints = {
-        "ServerNotRunningError": "设备上未运行 frida-server。请按 README 推送并启动与 frida 版本一致的 frida-server。",
+        "ServerNotRunningError": "frida-server 未运行或无法连接。GUI 会自动部署；仍失败请检查设备 root、frida 版本一致性和端口占用。",
         "ProcessNotFoundError": "目标进程不存在：应用可能未启动，或包名错误。",
         "PermissionDeniedError": "Frida 附加被拒绝：请确认设备已 root / 已授权，或目标应用存在反调试。",
         "InvalidOperationError": "Frida 当前状态不允许该操作。",

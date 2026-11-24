@@ -63,6 +63,7 @@ def test_offline_device_disables_actions_and_selection_is_consistent(monkeypatch
         assert "离线模拟器" in window._log_view.toPlainText()
         assert not window._btn_start.isEnabled()
         assert not window._btn_load_packages.isEnabled()
+        assert not window._btn_frida_server.isEnabled()
 
         window._on_devices({"devices": [Device("e95f450b", "device", model="OnePlus")]})
         assert window._serial == "e95f450b"
@@ -70,6 +71,14 @@ def test_offline_device_disables_actions_and_selection_is_consistent(monkeypatch
         assert window._device_combo.currentData()["serial"] == "e95f450b"
         assert window._btn_start.isEnabled()
         assert window._btn_load_packages.isEnabled()
+        assert window._btn_frida_server.isEnabled()
+
+        window._busy.add("frida_server")
+        window._update_buttons()
+        assert not window._btn_frida_server.isEnabled()
+        assert not window._btn_start.isEnabled()
+        window._busy.discard("frida_server")
+        window._update_buttons()
 
         window._on_devices({"devices": []})
         window._on_devices({"devices": []})

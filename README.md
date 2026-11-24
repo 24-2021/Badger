@@ -17,13 +17,13 @@
 - 项目内自带 Windows `adb`（`platform-tools/`）与 frida-server 16.5.6 资产（`tools/frida-server/`，x86_64 / arm64）；运行时按设备 ABI 解压并推送。
 - 新增 `start_gui.bat` / `start_mcp.bat`，优先使用项目内 `.venv`。
 - 新增项目根目录 `adb.cmd`，启动脚本会把 `platform-tools` 加入 `PATH`；项目内路径配置保存为相对路径。
-- 测试覆盖 MCP JSON-RPC、模拟器解析/本地 SDK 发现、自动化缓冲区、路径配置与 GUI 9 页构建（当前 41 个）。
+- 测试覆盖 MCP JSON-RPC、模拟器解析/本地 SDK 发现、自动化缓冲区、Frida 部署、路径配置与 GUI 9 页构建（当前 57 个）。
 
 ![AI 自动化 / 模拟器](docs/screenshots/mcp-emulator.png)
 
 ## 功能
 
-- **控制台**：ADB 路径自动检测/手填、设备列表、Frida 连接、Spawn/Attach 会话、PID 与前台 Activity、frida-server 状态。
+- **控制台**：ADB 路径自动检测/手填、设备列表、Frida 连接、Spawn/Attach 会话、PID 与前台 Activity、frida-server 状态与一键部署。
 - **应用管理**：第三方/系统应用列表、版本、APK 路径、筛选、启动、强制停止、填入目标、复制包名。
 - **Hook 脚本**：11 个内置 Frida 脚本，按 TLS / 反检测 / 网络 / 数据 / 组件分类；支持自动注入勾选、即时注入、卸载、编辑。
 - **脚本编辑器**：内置与自定义脚本编辑、新建、保存、另存为、Ctrl+S、运行到当前会话。
@@ -140,7 +140,7 @@ tools/frida-server/frida-server-16.5.6-android-arm64.xz
    .venv\Scripts\python.exe -c "import frida; print(frida.__version__)"
    ```
 
-6. 将 `tools/frida-server/` 中对应 ABI 的 `.xz` 保持原样即可。MCP 的 `frida_server_start`（或 `capture_start` 的 `auto_start_server=true`）会自动解压到 `.build/`、`adb push` 到 `/data/local/tmp/frida-server` 并尝试启动。
+6. 将 `tools/frida-server/` 中对应 ABI 的 `.xz` 保持原样即可。GUI 在“启动调试”前会自动检查 frida-server，未运行则解压到 `.build/`、`adb push` 到 `/data/local/tmp/frida-server` 并尝试启动；也可点击控制台的“推送并启动 frida-server”。MCP 的 `frida_server_start`（或 `capture_start` 的 `auto_start_server=true`）使用同一套部署逻辑。
 7. 必须拥有 root：模拟器可先 `adb root`；真机需要 `su`。无 root 设备请改用 frida-gadget，本工具默认按 frida-server 连接。
 
 手动启动等价命令：

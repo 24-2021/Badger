@@ -5,7 +5,15 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src.automation import AutomationSession, EventBuffer, _asset_for_abi, frida_server_assets
+from src.automation import (
+    AutomationError,
+    AutomationSession,
+    EventBuffer,
+    _asset_for_abi,
+    deploy_frida_server,
+    frida_server_assets,
+)
+from src.adb import AdbError
 
 
 def test_event_buffer_cursor_and_limit():
@@ -44,6 +52,91 @@ def test_frida_assets_and_abi_mapping():
     assert selected and selected.endswith(".xz")
     assert _asset_for_abi("arm64-v8a") and _asset_for_abi("arm64-v8a").endswith("arm64.xz")
     assert _asset_for_abi("mips") is None
+
+
+class _NoRootAdb:
+    adb_path = sys.executable
+    serial = "serial"
+
+    def __init__(self):
+        self.pushed = False
+
+    def frida_server(self):
+        return False, "frida-server 未运行"
+
+    def getprop(self, name):
+        return "arm64-v8a"
+
+    def run(self, *args, timeout=None):
+        raise AdbError("adbd cannot run as root in production builds")
+
+    def shell(self, command, timeout=None):
+        if command == "id":
+            return "uid=2000(shell)"
+        raise AdbError("su: inaccessible or not found")
+
+    def push(self, local, remote, timeout=300):
+        self.pushed = True
+        raise AssertionError("must not push without root")
+
+
+def test_frida_deploy_rejects_unrooted_device():
+    adb = _NoRootAdb()
+    with pytest.raises(AutomationError, match="设备未 root"):
+        deploy_frida_server(adb)
+    assert adb.pushed is False
+
+
+class _RootAdb:
+    adb_path = sys.executable
+    serial = "serial"
+
+    def __init__(self):
+        self.started = False
+        self.commands = []
+        self.pushed = b""
+        self.remote = ""
+
+    def frida_server(self):
+        return self.started, "frida-server 运行中" if self.started else "frida-server 未运行"
+
+    def getprop(self, name):
+        return "arm64-v8a"
+
+    def run(self, *args, timeout=None):
+        return "restarting adbd as root"
+
+    def shell(self, command, timeout=None):
+        self.commands.append(command)
+        if command == "id":
+            return "uid=0(root)"
+        if "frida-server >/dev/null 2>&1 &" in command:
+            self.started = True
+        return ""
+
+    def push(self, local, remote, timeout=300):
+        with open(local, "rb") as handle:
+            self.pushed = handle.read()
+        self.remote = remote
+
+
+def test_frida_deploy_extracts_pushes_and_starts(monkeypatch, tmp_path):
+    import lzma
+
+    import src.automation as automation
+
+    asset = tmp_path / "frida-server-test.xz"
+    with lzma.open(asset, "wb") as handle:
+        handle.write(b"fake-frida-server")
+    monkeypatch.setattr(automation, "BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(automation, "_asset_for_abi", lambda abi: str(asset))
+    adb = _RootAdb()
+    result = deploy_frida_server(adb)
+    assert result["started"] is True
+    assert result["root"] == "root"
+    assert adb.pushed == b"fake-frida-server"
+    assert adb.remote == "/data/local/tmp/frida-server"
+    assert "chmod 755 /data/local/tmp/frida-server" in adb.commands
 
 
 def test_status_without_device_is_safe(tmp_path):

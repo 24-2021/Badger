@@ -38,7 +38,12 @@ from PySide6.QtWidgets import (
 )
 
 from src.adb import Adb, AdbError, PackageInfo, find_adb, valid_package
-from src.automation import frida_module_version, frida_server_assets
+from src.automation import (
+    AutomationError,
+    deploy_frida_server,
+    frida_module_version,
+    frida_server_assets,
+)
 from src.apk_analysis import (
     AnalysisResult,
     Finding,
@@ -627,6 +632,13 @@ class App(QMainWindow):
             self._status_rows[key] = label
         self._session_detail = make_label("", cls="muted", mono=True)
         status_lay.addWidget(self._session_detail)
+        tool_row = QHBoxLayout()
+        tool_row.addStretch()
+        self._btn_frida_server = make_button(
+            "推送并启动 frida-server", self._deploy_frida_server
+        )
+        tool_row.addWidget(self._btn_frida_server)
+        status_lay.addLayout(tool_row)
         lay.addWidget(status)
 
         tips = make_card()
@@ -635,7 +647,7 @@ class App(QMainWindow):
         tips_lay.setSpacing(6)
         tips_lay.addWidget(make_label("Android 调试提示", bold=True))
         for text in [
-            "1. 设备需开启 USB 调试，并运行与 Python frida 版本一致的 frida-server。",
+            "1. 启动调试会自动检查并部署 frida-server；无 root 设备需改用 frida-gadget。",
             "2. Spawn 模式会先挂起应用、注入脚本、再恢复，适合绕过启动时的检测。",
             "3. Attach 模式要求目标应用已在运行；部分应用会主动阻止 ptrace。",
             "4. SSL 绕过仅对本地校验有效，服务端证书校验无法绕过。",
@@ -1721,6 +1733,8 @@ class App(QMainWindow):
                 self._q.put({"kind": "error", "scope": name, "message": str(exc)})
             except FridaError as exc:
                 self._q.put({"kind": "error", "scope": name, "message": str(exc)})
+            except AutomationError as exc:
+                self._q.put({"kind": "error", "scope": name, "message": str(exc)})
             except Exception as exc:
                 self._q.put({
                     "kind": "error",
@@ -2085,9 +2099,43 @@ class App(QMainWindow):
             return ""
         return self._package_combo.currentText().strip()
 
+    def _deploy_frida_server(self) -> None:
+        if "start" in self._busy:
+            self._log_add("warning", "调试会话正在启动，请稍后再部署 frida-server。", "Frida")
+            return
+        if not self._device_online or not self._serial:
+            self._log_add("warning", "请先选择在线设备。", "ADB")
+            return
+        serial = self._serial
+        adb = Adb(self._adb_path_ent.text().strip(), serial)
+        self._log_add("info", f"正在检查并部署 frida-server 到 {serial}…", "Frida")
+
+        def worker():
+            result = deploy_frida_server(adb)
+            self._q.put({"kind": "frida_server_result", "result": result})
+
+        self._submit("frida_server", worker)
+
+    def _on_frida_server_result(self, event: dict) -> None:
+        result = event.get("result", {})
+        if result.get("started"):
+            self._log_add(
+                "success",
+                f"frida-server 已启动: {result.get('message', '')} · "
+                f"{result.get('asset', '')} ({result.get('root', '')})",
+                "Frida",
+            )
+            self._set_status("frida", None, "Frida 连接: 未连接（server 已启动）")
+        else:
+            self._log_add("info", f"frida-server 已在运行: {result.get('message', '')}", "Frida")
+        self._refresh_device_info()
+
     def _start_session(self) -> None:
         if self._session_active:
             self._log_add("warning", "已有会话在运行，请先停止。", "Frida")
+            return
+        if "frida_server" in self._busy:
+            self._log_add("warning", "frida-server 正在部署，请稍后启动。", "Frida")
             return
         if not self._device_online or not self._serial:
             self._log_add("error", "请先连接在线设备。", "ADB")
@@ -2116,8 +2164,24 @@ class App(QMainWindow):
         )
 
         def worker():
+            adb = Adb(adb_path, serial)
+            running, server_message = adb.frida_server()
+            if not running:
+                self._q.put({
+                    "kind": "log",
+                    "level": "info",
+                    "msg": f"frida-server 未运行（{server_message}），正在自动部署…",
+                    "tag": "Frida",
+                })
+                result = deploy_frida_server(adb)
+                self._q.put({
+                    "kind": "log",
+                    "level": "success",
+                    "msg": f"frida-server 已就绪: {result.get('message', '')}",
+                    "tag": "Frida",
+                })
             if spawn:
-                Adb(adb_path, serial).force_stop(package)
+                adb.force_stop(package)
             info = self._frida.start(package, spawn, scripts, serial)
             self._q.put({"kind": "start_result", "info": info})
 
@@ -2200,6 +2264,7 @@ class App(QMainWindow):
             not active
             and self._device_online
             and bool(self._serial)
+            and "frida_server" not in self._busy
             and "start" not in self._busy
             and "stop" not in self._busy
         )
@@ -2246,10 +2311,19 @@ class App(QMainWindow):
         active = self._session_active
         busy = self._busy
         online = self._device_online and bool(self._serial)
+        server_busy = "frida_server" in busy
         self._btn_start.setEnabled(
-            not active and online and "start" not in busy and "stop" not in busy
+            not active
+            and online
+            and not server_busy
+            and "start" not in busy
+            and "stop" not in busy
         )
         self._btn_stop.setEnabled((active or "start" in busy) and "stop" not in busy)
+        if hasattr(self, "_btn_frida_server"):
+            self._btn_frida_server.setEnabled(
+                online and not active and not server_busy and "start" not in busy
+            )
         for name in ("_btn_load_packages", "_btn_refresh_apps"):
             button = getattr(self, name, None)
             if button:
@@ -3251,6 +3325,8 @@ class App(QMainWindow):
             self._on_device_info(event)
         elif kind == "apps":
             self._on_apps(event)
+        elif kind == "frida_server_result":
+            self._on_frida_server_result(event)
         elif kind == "start_result":
             self._on_start_result(event)
         elif kind == "stop_result":
@@ -3338,6 +3414,9 @@ class App(QMainWindow):
         elif scope == "logcat":
             self._log_add("error", message, "Logcat")
             self._logcat_status.setText("错误")
+        elif scope == "frida_server":
+            self._set_status("frida", False, "Frida 连接: server 未启动")
+            self._log_add("error", message, "Frida")
         elif scope == "devices":
             self._device_online = False
             self._set_status("adb", False, "ADB 设备: 检测失败")
