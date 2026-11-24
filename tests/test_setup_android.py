@@ -1,9 +1,15 @@
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from scripts import setup_android  # noqa: E402
 from scripts.setup_android import (  # noqa: E402
+    _avd_problem,
+    _check_archive_member,
+    check,
     cmdline_archive_url,
     image_package,
     sdk_proxy_args,
@@ -45,3 +51,88 @@ def test_env_files_do_not_double_carriage_return(tmp_path):
     assert b"\r\r\n" not in bat
     assert b"ANDROID_AVD_HOME=" in bat
     assert (sdk / "env.sh").is_file()
+
+
+def test_env_files_follow_project_move(tmp_path):
+    sdk = tmp_path / "sdk"
+    avd = tmp_path / "android-avd"
+    java = sdk / "jdk"
+    write_env_files(sdk, avd, java)
+    bat = (sdk / "env.bat").read_text(encoding="utf-8")
+    sh = (sdk / "env.sh").read_text(encoding="utf-8")
+    assert str(tmp_path) not in bat
+    assert str(tmp_path) not in sh
+    assert "ANDROID_AVD_HOME" in bat and "..\\android-avd" in bat
+    assert "ANDROID_AVD_HOME" in sh and "../android-avd" in sh
+
+
+def test_check_archive_member_rejects_escape(tmp_path):
+    with pytest.raises(SystemExit):
+        _check_archive_member(tmp_path, "../outside.bin")
+    _check_archive_member(tmp_path, "sdk/platform-tools/adb")
+
+
+def test_avd_problem_requires_directory_and_config(tmp_path):
+    name = "app-kai-api34"
+    assert _avd_problem(tmp_path, name) == "缺少 .ini"
+    (tmp_path / f"{name}.ini").write_text("target=android-34\n", encoding="utf-8")
+    assert _avd_problem(tmp_path, name) == "缺少 .avd 目录"
+    (tmp_path / f"{name}.avd").mkdir()
+    assert _avd_problem(tmp_path, name) == "缺少 config.ini"
+    (tmp_path / f"{name}.avd" / "config.ini").write_text("abi.type=x86_64\n", encoding="utf-8")
+    assert _avd_problem(tmp_path, name) == ""
+
+
+def test_check_requires_image_and_complete_avd(tmp_path, monkeypatch):
+    sdk = tmp_path / "sdk"
+    avd = tmp_path / "avd"
+    emulator = sdk / "emulator" / ("emulator.exe" if os.name == "nt" else "emulator")
+    emulator.parent.mkdir(parents=True)
+    emulator.write_text("", encoding="utf-8")
+    manager = sdkmanager_path(sdk)
+    manager.parent.mkdir(parents=True)
+    manager.write_text("", encoding="utf-8")
+    image_dir = setup_android._system_image_dir(sdk, 34)
+    image_dir.mkdir(parents=True)
+    (image_dir / "system.img").write_text("", encoding="utf-8")
+    monkeypatch.setattr(setup_android, "find_existing_java", lambda: (None, 17))
+    assert check(sdk, avd, 34) == 0
+    assert check(sdk, avd, 34, require_avd=True) == 1
+    avd.mkdir()
+    (avd / "app-kai-api34.ini").write_text("", encoding="utf-8")
+    (avd / "app-kai-api34.avd").mkdir()
+    (avd / "app-kai-api34.avd" / "config.ini").write_text("", encoding="utf-8")
+    assert check(sdk, avd, 34, require_avd=True) == 0
+
+
+def test_create_avd_replaces_incomplete_config(tmp_path, monkeypatch):
+    sdk = tmp_path / "sdk"
+    avd = tmp_path / "avd"
+    name = "app-kai-api34"
+    avd.mkdir()
+    (avd / f"{name}.ini").write_text("target=android-34\n", encoding="utf-8")
+    (avd / f"{name}.avd").mkdir()
+    marker = avd / f"{name}.avd" / "old.txt"
+    marker.write_text("stale", encoding="utf-8")
+
+    monkeypatch.setattr(setup_android, "sdk_env", lambda *args: {})
+    monkeypatch.setattr(setup_android, "avdmanager_path", lambda root: tmp_path / "avdmanager")
+
+    def fake_run(*args, **kwargs):
+        target = avd / f"{name}.avd"
+        target.mkdir(exist_ok=True)
+        (target / "config.ini").write_text("abi.type=x86_64\n", encoding="utf-8")
+        (avd / f"{name}.ini").write_text("target=android-34\n", encoding="utf-8")
+
+    monkeypatch.setattr(setup_android, "run", fake_run)
+    setup_android.create_avd(
+        sdk,
+        tmp_path / "jdk",
+        avd,
+        name,
+        34,
+        force=False,
+        dry_run=False,
+    )
+    assert not marker.exists()
+    assert (avd / f"{name}.avd" / "config.ini").is_file()

@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -56,17 +57,52 @@ def configure_project_android_env() -> Dict[str, str]:
     return applied
 
 
-def emulator_serial_from_devices(devices) -> str:
-    """Return the first online ``emulator-*`` serial from Device-like objects."""
-    for device in devices or []:
-        if isinstance(device, dict):
-            serial = str(device.get("serial", ""))
-            state = str(device.get("state", ""))
-        else:
-            serial = str(getattr(device, "serial", ""))
-            state = str(getattr(device, "state", ""))
-        if serial.startswith("emulator-") and state == "device":
-            return serial
+def _port_is_free(port: int) -> bool:
+    """Best-effort check for an emulator console/adb port pair."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
+def choose_emulator_port(start: int = 5554, end: int = 5682) -> int:
+    """Pick a free even emulator port so its serial is known in advance."""
+    if start < 5554 or end > 5682 or start > end or start % 2:
+        raise EmulatorError("emulator 端口范围必须是 5554..5682 的偶数")
+    for port in range(start, end + 1, 2):
+        if _port_is_free(port) and _port_is_free(port + 1):
+            return port
+    raise EmulatorError("5554..5682 范围内没有空闲的 emulator 端口")
+
+
+def log_tail(path: str, lines: int = 20, max_bytes: int = 32768) -> str:
+    """Return the last few lines of an emulator log without loading it whole."""
+    if not path:
+        return ""
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - max_bytes))
+            data = handle.read()
+    except OSError:
+        return ""
+    text = data.decode("utf-8", errors="replace").strip()
+    return "\n".join(text.splitlines()[-lines:])
+
+
+def emulator_avd_name(adb) -> str:
+    """Ask a running emulator which AVD it is; empty when unavailable."""
+    output = adb.run("emu", "avd", "name", timeout=10)
+    for line in output.splitlines():
+        value = line.strip()
+        if not value or value.upper() == "OK":
+            continue
+        if value.startswith(("ERROR", "KO:", "unknown command")):
+            continue
+        return value
     return ""
 
 
@@ -176,15 +212,25 @@ def start_avd(
             "或填写 emulator.exe 的完整路径。"
         )
     name = validate_avd_name(avd)
-    args = [executable, "-avd", name, "-no-boot-anim", "-no-audio"]
-    if no_window:
-        args.append("-no-window")
-    if wipe_data:
-        args.append("-wipe-data")
     if port:
         if not 5554 <= int(port) <= 5682 or int(port) % 2:
             raise EmulatorError("emulator 端口必须是 5554 到 5682 之间的偶数")
-        args.extend(["-port", str(int(port))])
+        actual_port = int(port)
+    else:
+        actual_port = choose_emulator_port()
+    args = [
+        executable,
+        "-avd",
+        name,
+        "-no-boot-anim",
+        "-no-audio",
+        "-port",
+        str(actual_port),
+    ]
+    if no_window:
+        args.extend(["-no-window", "-gpu", "swiftshader_indirect"])
+    if wipe_data:
+        args.append("-wipe-data")
     output = subprocess.DEVNULL
     log_handle = None
     if log_path:
@@ -205,11 +251,12 @@ def start_avd(
         raise EmulatorError(f"启动 emulator 失败: {exc}") from exc
     if log_handle is not None:
         log_handle.close()
-    actual_port = int(port) if port else 0
     return {
         "process": proc,
         "avd": name,
-        "serial": f"emulator-{actual_port}" if actual_port else "自动分配",
+        "serial": f"emulator-{actual_port}",
+        "port": actual_port,
+        "booted": False,
         "command": " ".join(args),
         "log_path": log_path,
     }
@@ -231,21 +278,31 @@ def wait_for_boot(
     timeout: int = 180,
     cancel: Optional[object] = None,
     log: Callable[[str], None] = lambda message: None,
+    process: Optional[object] = None,
+    log_path: str = "",
 ) -> Dict[str, str]:
     """Poll the selected device until sys.boot_completed=1.
 
     `adb` is an Adb instance already bound to a serial.  Raises EmulatorError
-    on timeout or cancellation.
+    on timeout, cancellation, or an emulator process that exited early.
     """
     deadline = time.time() + max(10, int(timeout))
     last_error = ""
     while time.time() < deadline:
         if cancel is not None and getattr(cancel, "is_set", lambda: False)():
             raise EmulatorError("等待模拟器启动已取消")
+        poll = getattr(process, "poll", None) if process is not None else None
+        if callable(poll):
+            code = poll()
+            if code is not None:
+                tail = log_tail(log_path) if log_path else ""
+                detail = f"\n{tail}" if tail else ""
+                raise EmulatorError(f"emulator 进程已退出 (code {code}){detail}")
         try:
             if adb.getprop("sys.boot_completed").strip() == "1":
                 info = adb.device_summary()
                 info["serial"] = adb.serial
+                info["booted"] = True
                 log(f"模拟器已启动: {adb.serial}")
                 return info
         except Exception as exc:
@@ -276,7 +333,16 @@ def stop_emulator(adb, serial: str = "") -> str:
     """Ask an emulator to shut down through adb console."""
     if not serial.startswith("emulator-"):
         raise EmulatorError("只能停止 serial 以 emulator- 开头的本地 AVD")
-    return adb.run("emu", "kill", timeout=20).strip()
+    output = adb.run("emu", "kill", timeout=20).strip()
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        try:
+            if not any(device.serial == serial for device in adb.devices()):
+                break
+        except Exception:
+            break
+        time.sleep(0.5)
+    return output
 
 
 def boot_property(adb) -> Dict[str, str]:

@@ -32,9 +32,11 @@ from .apk_analysis import (
 )
 from .emulator import (
     EmulatorError,
+    emulator_avd_name,
     find_emulator,
     install_apk,
     list_avds,
+    log_tail,
     start_avd,
     stop_emulator,
     wait_for_boot,
@@ -215,6 +217,8 @@ class AutomationSession:
         self._logcat_filter: Dict[str, object] = {}
         self._emulator_proc = None
         self._emulator_avd = ""
+        self._emulator_serial = ""
+        self._emulator_log_path = ""
         self._last_frida_start: Dict[str, object] = {}
         os.makedirs(self.analysis_dir, exist_ok=True)
 
@@ -404,24 +408,54 @@ class AutomationSession:
         )
         self._emulator_proc = info["process"]
         self._emulator_avd = str(info["avd"])
-        self._log("info", f"已启动 AVD {avd}，等待 adb 注册", "Emulator")
+        self._emulator_log_path = str(info.get("log_path", ""))
+        serial = str(info.get("serial", ""))
+        self._emulator_serial = serial
+        self._log("info", f"已启动 AVD {avd} ({serial})，等待 adb 注册", "Emulator")
         result: Dict[str, object] = {
             "avd": info["avd"],
             "command": info["command"],
             "log_path": info["log_path"],
-            "serial": "",
+            "serial": serial,
             "booted": False,
         }
         if wait:
-            boot = self.wait_emulator(timeout=timeout)
-            result.update({"serial": boot.get("serial", ""), "booted": True, "boot": boot})
+            boot = self.wait_emulator(
+                timeout=timeout,
+                serial=serial,
+                avd=str(info["avd"]),
+            )
+            result.update({"serial": boot.get("serial", serial), "booted": True, "boot": boot})
         return result
 
-    def wait_emulator(self, timeout: int = 180, serial: str = "") -> Dict[str, object]:
+    def _emulator_exit_message(self) -> str:
+        proc = self._emulator_proc
+        poll = getattr(proc, "poll", None) if proc is not None else None
+        if not callable(poll):
+            return ""
+        code = poll()
+        if code is None:
+            return ""
+        tail = log_tail(self._emulator_log_path, 15)
+        message = f"emulator 进程已退出 (code {code})"
+        return f"{message}\n{tail}" if tail else message
+
+    def wait_emulator(
+        self,
+        timeout: int = 180,
+        serial: str = "",
+        avd: str = "",
+    ) -> Dict[str, object]:
         self._require_adb()
         deadline = time.time() + max(10, int(timeout))
         target = serial.strip()
+        expected_avd = avd.strip()
+        last_error = ""
         while time.time() < deadline:
+            if not target or target == self._emulator_serial:
+                exited = self._emulator_exit_message()
+                if exited:
+                    raise AutomationError(exited)
             devices = Adb(self.adb_path, "").devices()
             online = [device for device in devices if device.online]
             if not target:
@@ -430,17 +464,37 @@ class AutomationSession:
                     candidate = next((device for device in online if self._is_emulator(device.serial)), None)
                 target = candidate.serial if candidate else ""
             if target:
-                try:
-                    bound = Adb(self.adb_path, target)
-                    if bound.getprop("sys.boot_completed").strip() == "1":
-                        self.set_serial(target)
-                        summary = bound.device_summary()
-                        summary["serial"] = target
-                        return summary
-                except Exception:
-                    pass
+                selected = next((device for device in online if device.serial == target), None)
+                if selected is not None:
+                    try:
+                        bound = Adb(self.adb_path, target)
+                        if expected_avd:
+                            try:
+                                actual_avd = emulator_avd_name(bound)
+                            except Exception:
+                                actual_avd = ""
+                            if actual_avd and actual_avd != expected_avd:
+                                raise AutomationError(
+                                    f"设备 {target} 实际是 AVD {actual_avd}，"
+                                    f"不是请求的 {expected_avd}"
+                                )
+                        if bound.getprop("sys.boot_completed").strip() == "1":
+                            self.set_serial(target)
+                            summary = bound.device_summary()
+                            summary["serial"] = target
+                            summary["booted"] = True
+                            return summary
+                    except AutomationError:
+                        raise
+                    except Exception as exc:
+                        last_error = str(exc)
             time.sleep(2)
-        raise AutomationError(f"等待模拟器启动超时: {timeout}s")
+        suffix = f"（最后错误: {last_error}）" if last_error else ""
+        tail = log_tail(self._emulator_log_path, 15)
+        if tail:
+            suffix += f"\n{tail}"
+        target_text = target or "未发现模拟器"
+        raise AutomationError(f"等待模拟器启动超时 {timeout}s: {target_text}{suffix}")
 
     def _is_emulator(self, serial: str) -> bool:
         try:
@@ -462,6 +516,7 @@ class AutomationSession:
                 pass
         self._emulator_proc = None
         self._emulator_avd = ""
+        self._emulator_serial = ""
         if self.serial == target:
             self.serial = ""
             self.adb = Adb(self.adb_path, "")

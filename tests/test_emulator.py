@@ -64,19 +64,6 @@ def test_wait_for_boot_returns_summary(monkeypatch):
     assert fake.calls == 2
 
 
-def test_emulator_serial_from_devices_accepts_objects_and_dicts():
-    devices = [
-        SimpleNamespace(serial="e95f450b", state="offline"),
-        {"serial": "emulator-5554", "state": "device"},
-        SimpleNamespace(serial="emulator-5556", state="device"),
-    ]
-    assert emulator.emulator_serial_from_devices(devices) == "emulator-5554"
-    assert emulator.emulator_serial_from_devices(
-        [SimpleNamespace(serial="emulator-5558", state="device")]
-    ) == "emulator-5558"
-    assert emulator.emulator_serial_from_devices([SimpleNamespace(serial="phone", state="device")]) == ""
-
-
 def test_project_local_sdk_candidate(monkeypatch, tmp_path):
     exe = tmp_path / "android-sdk" / "emulator" / ("emulator.exe" if sys.platform == "win32" else "emulator")
     exe.parent.mkdir(parents=True)
@@ -92,3 +79,74 @@ def test_external_emulator_addresses_shape():
     assert values
     assert all(set(item) == {"name", "address", "kind"} for item in values)
     assert any(item["address"] == "127.0.0.1:7555" for item in values)
+
+
+def test_choose_emulator_port_skips_occupied_pairs(monkeypatch):
+    occupied = {5554, 5555, 5558}
+    monkeypatch.setattr(emulator, "_port_is_free", lambda port: port not in occupied)
+    assert emulator.choose_emulator_port() == 5556
+    monkeypatch.setattr(emulator, "_port_is_free", lambda port: False)
+    with pytest.raises(emulator.EmulatorError):
+        emulator.choose_emulator_port()
+
+
+def test_start_avd_pins_port_and_headless_gpu(monkeypatch):
+    calls = []
+
+    class FakeProc:
+        def poll(self):
+            return None
+
+    def fake_popen(args, **kwargs):
+        calls.append((args, kwargs))
+        return FakeProc()
+
+    monkeypatch.setattr(emulator, "find_emulator", lambda explicit="": "emulator.exe")
+    monkeypatch.setattr(emulator, "choose_emulator_port", lambda: 5556)
+    monkeypatch.setattr(emulator.subprocess, "Popen", fake_popen)
+    info = emulator.start_avd("app-kai-api34", no_window=True)
+    args = calls[0][0]
+    assert args[:4] == ["emulator.exe", "-avd", "app-kai-api34", "-no-boot-anim"]
+    assert args[args.index("-port") + 1] == "5556"
+    assert args[args.index("-gpu") + 1] == "swiftshader_indirect"
+    assert info["serial"] == "emulator-5556"
+    assert info["port"] == 5556
+    assert info["booted"] is False
+
+
+def test_wait_for_boot_fails_when_emulator_exits(tmp_path):
+    class DeadProc:
+        def poll(self):
+            return 3
+
+    log = tmp_path / "emulator.log"
+    log.write_text("fatal: cannot start AVD\n", encoding="utf-8")
+
+    class FakeAdb:
+        serial = "emulator-5554"
+
+        def getprop(self, name):
+            return "0"
+
+    with pytest.raises(emulator.EmulatorError) as exc:
+        emulator.wait_for_boot(
+            FakeAdb(), timeout=10, process=DeadProc(), log_path=str(log)
+        )
+    assert "code 3" in str(exc.value)
+    assert "cannot start AVD" in str(exc.value)
+
+
+def test_emulator_avd_name_parses_console_output():
+    class FakeAdb:
+        def run(self, *args, **kwargs):
+            assert args == ("emu", "avd", "name")
+            return "OK\napp-kai-api34\n"
+
+    assert emulator.emulator_avd_name(FakeAdb()) == "app-kai-api34"
+
+
+def test_log_tail_limits_lines(tmp_path):
+    log = tmp_path / "emulator.log"
+    log.write_text("\n".join(f"line {index}" for index in range(50)), encoding="utf-8")
+    tail = emulator.log_tail(str(log), lines=3)
+    assert tail == "line 47\nline 48\nline 49"

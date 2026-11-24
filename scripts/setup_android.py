@@ -79,6 +79,10 @@ def tool_command(path: Path, args: List[str]) -> List[str]:
     return [str(path)] + args
 
 
+def _archive_is_valid(path: Path) -> bool:
+    return zipfile.is_zipfile(path) or tarfile.is_tarfile(path)
+
+
 def download(
     url: str,
     destination: Path,
@@ -89,8 +93,11 @@ def download(
 ) -> Path:
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.is_file() and destination.stat().st_size > 0 and not force:
-        log(f"已存在，跳过下载: {destination}")
-        return destination
+        if _archive_is_valid(destination):
+            log(f"已存在，跳过下载: {destination}")
+            return destination
+        log(f"已有归档损坏，重新下载: {destination}")
+        destination.unlink(missing_ok=True)
     if dry_run:
         log(f"将下载: {url} -> {destination}")
         return destination
@@ -124,6 +131,10 @@ def download(
                             flush=True,
                         )
                 print("", flush=True)
+            if total and received != total:
+                raise OSError(f"下载不完整: {received}/{total} bytes")
+            if not _archive_is_valid(partial):
+                raise OSError("下载的归档校验失败")
             os.replace(partial, destination)
             return destination
         except (urllib.error.URLError, OSError, TimeoutError) as exc:
@@ -134,13 +145,34 @@ def download(
     raise SystemExit(f"下载失败: {url} ({last_error})")
 
 
+def _check_archive_member(target: Path, name: str) -> None:
+    root = target.resolve()
+    destination = (target / name).resolve()
+    try:
+        inside = os.path.commonpath([str(root), str(destination)]) == str(root)
+    except ValueError:
+        inside = False
+    if not inside:
+        raise SystemExit(f"归档包含越界路径，已拒绝解压: {name}")
+
+
 def extract_archive(archive: Path, target: Path) -> None:
     target.mkdir(parents=True, exist_ok=True)
     if zipfile.is_zipfile(archive):
         with zipfile.ZipFile(archive) as bundle:
+            for member in bundle.infolist():
+                _check_archive_member(target, member.filename)
             bundle.extractall(target)
     elif tarfile.is_tarfile(archive):
         with tarfile.open(archive) as bundle:
+            members = bundle.getmembers()
+            for member in members:
+                _check_archive_member(target, member.name)
+                if member.issym():
+                    link = target / os.path.dirname(member.name) / member.linkname
+                    _check_archive_member(target, os.path.relpath(link, target))
+                elif member.islnk():
+                    _check_archive_member(target, member.linkname)
             bundle.extractall(target)
     else:
         raise SystemExit(f"无法识别压缩格式: {archive}")
@@ -369,6 +401,23 @@ def install_packages(
     )
 
 
+def _avd_problem(avd_home: Path, name: str) -> str:
+    ini = avd_home / f"{name}.ini"
+    avd_dir = avd_home / f"{name}.avd"
+    if not ini.is_file():
+        return "缺少 .ini"
+    if not avd_dir.is_dir():
+        return "缺少 .avd 目录"
+    if not (avd_dir / "config.ini").is_file():
+        return "缺少 config.ini"
+    return ""
+
+
+def _system_image_dir(sdk_root: Path, api: int) -> Path:
+    parts = image_package(api).split(";")
+    return sdk_root.joinpath(*parts)
+
+
 def create_avd(
     sdk_root: Path,
     java_home: Path,
@@ -380,13 +429,21 @@ def create_avd(
     dry_run: bool,
 ) -> None:
     avd_home.mkdir(parents=True, exist_ok=True)
-    ini = avd_home / f"{name}.ini"
-    if ini.exists() and not force:
-        log(f"AVD 已存在，跳过创建: {name}")
+    avd_path = avd_home / f"{name}.avd"
+    problem = _avd_problem(avd_home, name)
+    if not problem and not force:
+        log(f"AVD 已存在且完整，跳过创建: {name}")
         return
+    if problem and not force:
+        log(f"AVD 配置不完整（{problem}），将重新创建: {name}")
+        if not dry_run:
+            if avd_path.is_dir():
+                shutil.rmtree(str(avd_path), ignore_errors=True)
+            ini = avd_home / f"{name}.ini"
+            if ini.is_file():
+                ini.unlink()
     env = sdk_env(sdk_root, java_home, avd_home)
     manager = avdmanager_path(sdk_root)
-    avd_path = avd_home / f"{name}.avd"
     base = [
         "create",
         "avd",
@@ -409,8 +466,10 @@ def create_avd(
                 timeout=300,
                 dry_run=dry_run,
             )
-            if not dry_run and not ini.is_file():
-                raise SystemExit(f"avdmanager 返回成功，但未在 {avd_home} 找到 {ini.name}")
+            if not dry_run:
+                problem = _avd_problem(avd_home, name)
+                if problem:
+                    raise SystemExit(f"avdmanager 返回成功，但 AVD 不完整: {problem}")
             log(f"AVD 就绪: {name} ({avd_home})")
             return
         except SystemExit as exc:
@@ -419,46 +478,95 @@ def create_avd(
     raise SystemExit(f"创建 AVD 失败: {last_error}")
 
 
+def _relative_path(path: Path, root: Path) -> str:
+    try:
+        return os.path.relpath(str(path), str(root))
+    except ValueError:
+        return str(path)
+
+
+def _write_text(path: Path, text: str, newline: str) -> None:
+    with open(str(path), "w", encoding="utf-8", newline=newline) as handle:
+        handle.write(text)
+
+
 def write_env_files(sdk_root: Path, avd_home: Path, java_home: Path) -> None:
     sdk_root.mkdir(parents=True, exist_ok=True)
+    avd_rel = _relative_path(avd_home, sdk_root)
+    java_rel = _relative_path(java_home, sdk_root)
+    avd_bat = avd_rel.replace("/", "\\")
+    java_bat = java_rel.replace("/", "\\")
+    avd_bat_value = avd_bat if os.path.isabs(avd_bat) else f"%~dp0{avd_bat}"
+    java_bat_value = java_bat if os.path.isabs(java_bat) else f"%~dp0{java_bat}"
+    java_bin = java_bat_value + "\\bin"
     env_bat = sdk_root / "env.bat"
-    env_bat.write_text(
+    _write_text(
+        env_bat,
         "@echo off\n"
-        f'set "ANDROID_SDK_ROOT={sdk_root}"\n'
-        f'set "ANDROID_HOME={sdk_root}"\n'
-        f'set "ANDROID_AVD_HOME={avd_home}"\n'
-        f'set "JAVA_HOME={java_home}"\n'
-        f'set "PATH={java_home}\\bin;{sdk_root}\\platform-tools;{sdk_root}\\emulator;%PATH%"\n',
-        encoding="utf-8",
+        'for %%I in ("%~dp0.") do set "ANDROID_SDK_ROOT=%%~fI"\n'
+        'set "ANDROID_HOME=%ANDROID_SDK_ROOT%"\n'
+        f'for %%I in ("{avd_bat_value}") do set "ANDROID_AVD_HOME=%%~fI"\n'
+        f'for %%I in ("{java_bat_value}") do set "JAVA_HOME=%%~fI"\n'
+        f'set "PATH={java_bin};%ANDROID_SDK_ROOT%\\platform-tools;'
+        '%ANDROID_SDK_ROOT%\\emulator;%PATH%"\n',
+        "\r\n",
     )
+    avd_sh = avd_rel.replace("\\", "/")
+    java_sh = java_rel.replace("\\", "/")
+    avd_sh_value = avd_sh if os.path.isabs(avd_sh) else f"$APPKAI_SDK_ROOT/{avd_sh}"
+    java_sh_value = java_sh if os.path.isabs(java_sh) else f"$APPKAI_SDK_ROOT/{java_sh}"
     env_sh = sdk_root / "env.sh"
-    env_sh.write_text(
+    _write_text(
+        env_sh,
         "#!/usr/bin/env bash\n"
-        f'export ANDROID_SDK_ROOT="{sdk_root}"\n'
-        f'export ANDROID_HOME="{sdk_root}"\n'
-        f'export ANDROID_AVD_HOME="{avd_home}"\n'
-        f'export JAVA_HOME="{java_home}"\n'
-        f'export PATH="{java_home}/bin:{sdk_root}/platform-tools:{sdk_root}/emulator:$PATH"\n',
-        encoding="utf-8",
+        'APPKAI_SDK_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\n'
+        'export ANDROID_SDK_ROOT="$APPKAI_SDK_ROOT"\n'
+        'export ANDROID_HOME="$APPKAI_SDK_ROOT"\n'
+        f'export ANDROID_AVD_HOME="{avd_sh_value}"\n'
+        f'export JAVA_HOME="{java_sh_value}"\n'
+        'export PATH="$JAVA_HOME/bin:$ANDROID_SDK_ROOT/platform-tools:$ANDROID_SDK_ROOT/emulator:$PATH"\n',
+        "\n",
     )
     if os.name != "nt":
         os.chmod(env_sh, 0o755)
 
 
-def check(sdk_root: Path, avd_home: Path) -> int:
+def check(
+    sdk_root: Path,
+    avd_home: Path,
+    api: int = DEFAULT_API,
+    require_avd: bool = False,
+) -> int:
     java_home, version = find_existing_java()
     local_java = java_binary(sdk_root / "jdk")
     if local_java.is_file() and java_major(local_java) >= 17:
         java_home, version = sdk_root / "jdk", java_major(local_java)
     emulator = sdk_root / "emulator" / ("emulator.exe" if os.name == "nt" else "emulator")
+    manager = sdkmanager_path(sdk_root)
+    image_dir = _system_image_dir(sdk_root, api)
+    image = image_dir / "system.img"
     avds = sorted(path.stem for path in avd_home.glob("*.ini")) if avd_home.is_dir() else []
+    avd_problems = {name: _avd_problem(avd_home, name) for name in avds}
+    avd_ok = bool(avds) and all(not problem for problem in avd_problems.values())
     log(f"项目: {PROJECT}")
     log(f"SDK: {sdk_root} ({'已存在' if sdk_root.exists() else '缺失'})")
     log(f"AVD: {avd_home} ({', '.join(avds) if avds else '无'})")
+    for name, problem in avd_problems.items():
+        log(f"  - {name}: {'可用' if not problem else problem}")
     log(f"Java: {java_home or '未找到'} (版本 {version}, 需要 >=17)")
     log(f"emulator: {emulator if emulator.is_file() else '缺失'}")
-    log(f"sdkmanager: {sdkmanager_path(sdk_root) if sdkmanager_path(sdk_root).is_file() else '缺失'}")
-    return 0 if version >= 17 and emulator.is_file() else 1
+    log(f"sdkmanager: {manager if manager.is_file() else '缺失'}")
+    log(f"system image: {image_dir} ({'已存在' if image.is_file() else '缺失'})")
+    sdk_ok = (
+        version >= 17
+        and emulator.is_file()
+        and manager.is_file()
+        and image.is_file()
+    )
+    if require_avd and not avd_ok:
+        log("AVD 检查失败；运行 install_android.bat --force 修复，或加 --no-avd 只检查 SDK。")
+        return 1
+    return 0 if sdk_ok else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -480,7 +588,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     sdk_root = Path(args.sdk_root).expanduser().resolve()
     avd_home = Path(args.avd_home).expanduser().resolve()
     if args.check:
-        return check(sdk_root, avd_home)
+        return check(sdk_root, avd_home, args.api, require_avd=args.with_avd)
 
     log(f"项目: {PROJECT}")
     log(f"SDK:  {sdk_root}")

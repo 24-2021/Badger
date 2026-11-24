@@ -3,6 +3,8 @@ setlocal
 cd /d "%~dp0"
 set "PATH=%~dp0platform-tools;%PATH%"
 
+if /I "%~1"=="--check" goto check
+
 if exist ".venv\Scripts\python.exe" goto deps
 where py >nul 2>&1
 if not errorlevel 1 (
@@ -21,4 +23,19 @@ if errorlevel 1 exit /b 1
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt
 if errorlevel 1 exit /b 1
 ".venv\Scripts\python.exe" "scripts\setup_android.py" %*
+exit /b %ERRORLEVEL%
+
+:check
+if exist ".venv\Scripts\python.exe" goto check_venv
+where py >nul 2>&1
+if errorlevel 1 goto check_python
+py -3 "scripts\setup_android.py" %*
+exit /b %ERRORLEVEL%
+
+:check_venv
+".venv\Scripts\python.exe" "scripts\setup_android.py" %*
+exit /b %ERRORLEVEL%
+
+:check_python
+python "scripts\setup_android.py" %*
 exit /b %ERRORLEVEL%

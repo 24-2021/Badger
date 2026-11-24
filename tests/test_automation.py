@@ -84,3 +84,92 @@ def test_invalid_package_rejected(tmp_path):
             session.pull_apks("")
     finally:
         session.close()
+
+
+class _FakeDevice:
+    def __init__(self, serial, state="device"):
+        self.serial = serial
+        self.state = state
+
+    @property
+    def online(self):
+        return self.state == "device"
+
+
+def _patch_devices(monkeypatch, devices):
+    import src.automation as automation
+
+    class FakeAdb:
+        def __init__(self, path, serial=""):
+            self.path = path
+            self.serial = serial
+
+        def devices(self):
+            return devices
+
+        def getprop(self, name):
+            return "1" if name == "sys.boot_completed" else ""
+
+        def device_summary(self):
+            return {"model": "Pixel", "android": "14", "abi": "x86_64"}
+
+    monkeypatch.setattr(automation, "Adb", FakeAdb)
+    return automation
+
+
+def test_wait_emulator_uses_requested_serial_not_first(monkeypatch, tmp_path):
+    automation = _patch_devices(
+        monkeypatch,
+        [_FakeDevice("emulator-5554"), _FakeDevice("emulator-5556")],
+    )
+    seen = []
+    monkeypatch.setattr(
+        automation,
+        "emulator_avd_name",
+        lambda adb: seen.append(adb.serial) or "app-kai-api34",
+    )
+    session = AutomationSession(adb_path="adb", analysis_dir=str(tmp_path))
+    try:
+        result = session.wait_emulator(
+            timeout=10, serial="emulator-5556", avd="app-kai-api34"
+        )
+        assert result["serial"] == "emulator-5556"
+        assert result["booted"] is True
+        assert seen == ["emulator-5556"]
+        assert session.serial == "emulator-5556"
+    finally:
+        session.close()
+
+
+def test_wait_emulator_rejects_wrong_avd(monkeypatch, tmp_path):
+    automation = _patch_devices(monkeypatch, [_FakeDevice("emulator-5556")])
+    monkeypatch.setattr(automation, "emulator_avd_name", lambda adb: "other-avd")
+    session = AutomationSession(adb_path="adb", analysis_dir=str(tmp_path))
+    try:
+        with pytest.raises(Exception) as exc:
+            session.wait_emulator(
+                timeout=10, serial="emulator-5556", avd="app-kai-api34"
+            )
+        assert "other-avd" in str(exc.value)
+        assert "app-kai-api34" in str(exc.value)
+    finally:
+        session.close()
+
+
+def test_wait_emulator_fails_when_started_process_exits(monkeypatch, tmp_path):
+    automation = _patch_devices(monkeypatch, [])
+
+    class DeadProc:
+        def poll(self):
+            return 2
+
+    session = AutomationSession(adb_path="adb", analysis_dir=str(tmp_path))
+    try:
+        session._emulator_proc = DeadProc()
+        session._emulator_serial = "emulator-5558"
+        session._emulator_log_path = str(tmp_path / "emulator.log")
+        with pytest.raises(Exception) as exc:
+            session.wait_emulator(timeout=10, serial="emulator-5558")
+        assert "code 2" in str(exc.value)
+    finally:
+        session.close()

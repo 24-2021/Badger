@@ -51,11 +51,12 @@ from src.apk_analysis import (
 from src.emulator import (
     EmulatorError,
     configure_project_android_env,
-    emulator_serial_from_devices,
+    emulator_avd_name,
     external_emulator_addresses,
     find_emulator,
     install_apk,
     list_avds,
+    log_tail,
     project_avd_home,
     project_sdk_root,
     start_avd,
@@ -287,6 +288,10 @@ class App(QMainWindow):
         self._last_frida_msg = ""
         self._packages: list[PackageInfo] = []
         self._serial = ""
+        self._emulator_process = None
+        self._emulator_avd = ""
+        self._emulator_serial = ""
+        self._emulator_log_path = os.path.join(ANALYSIS_DIR, "emulator.log")
         self._session_active = False
         self._session_info = {}
         self._stop_requested = False
@@ -1328,12 +1333,28 @@ class App(QMainWindow):
             self._avd_combo.addItem(avd)
         self._auto_emu_state.setText(f"{len(avds)} 个 AVD · {event.get('path') or '未找到 emulator'}")
         if not avds:
-            self._log_add(
-                "warn",
-                "没有 AVD；可点“安装本地 AVD”下载到项目内 android-sdk/android-avd，"
-                "或用 Android Studio Device Manager 创建。",
-                "模拟器",
-            )
+            project_home = project_avd_home()
+            project_avds = []
+            if os.path.isdir(project_home):
+                project_avds = sorted(
+                    name[:-4] for name in os.listdir(project_home) if name.endswith(".ini")
+                )
+            if project_avds:
+                active = os.environ.get("ANDROID_AVD_HOME", "")
+                detail = f"（当前 ANDROID_AVD_HOME={active}）" if active else ""
+                self._log_add(
+                    "warn",
+                    f"emulator 未列出项目内 AVD {', '.join(project_avds)}{detail}；"
+                    "请取消外部 ANDROID_AVD_HOME 或刷新 emulator 路径。",
+                    "模拟器",
+                )
+            else:
+                self._log_add(
+                    "warn",
+                    "没有 AVD；可点“安装本地 AVD”下载到项目内 android-sdk/android-avd，"
+                    "或用 Android Studio Device Manager 创建。",
+                    "模拟器",
+                )
 
     def _start_emulator(self) -> None:
         avd = self._avd_combo.currentText().strip()
@@ -1357,41 +1378,114 @@ class App(QMainWindow):
 
     def _on_emulator_started(self, event: dict) -> None:
         info = event.get("info", {})
-        self._auto_emu_log.setText(f"AVD {event.get('avd')} 已启动，等待 boot…")
+        self._emulator_process = info.get("process")
+        self._emulator_avd = str(event.get("avd") or info.get("avd") or "")
+        self._emulator_log_path = str(info.get("log_path") or os.path.join(ANALYSIS_DIR, "emulator.log"))
+        serial = str(info.get("serial") or "")
+        self._emulator_serial = serial
+        self._auto_emu_log.setText(f"AVD {self._emulator_avd} 已启动 ({serial or '等待 serial'})，等待 boot…")
         self._log_add("success", f"模拟器进程已启动: {info.get('command', '')}", "模拟器")
-        QTimer.singleShot(1500, self._wait_emulator)
+        QTimer.singleShot(
+            1200, lambda serial=serial, avd=self._emulator_avd: self._wait_emulator(serial, avd)
+        )
 
-    def _wait_emulator(self) -> None:
+    def _emulator_wait_failure(self, message: str, serial: str = "") -> None:
+        self._q.put(
+            {
+                "kind": "emulator_wait_failed",
+                "message": message,
+                "serial": serial,
+                "log_path": self._emulator_log_path,
+            }
+        )
+
+    def _wait_emulator(self, serial: str = "", avd: str = "") -> None:
         path = find_adb(self._adb_path_ent.text().strip())
         if not path:
+            self._emulator_wait_failure("未找到 adb，无法等待模拟器启动", serial)
+            return
+        if not serial:
+            self._emulator_wait_failure("启动结果没有返回 serial，无法安全绑定模拟器", serial)
             return
 
         def worker():
             deadline = time.time() + 180
-            serial = ""
+            proc = self._emulator_process
+            log_path = self._emulator_log_path
             while time.time() < deadline:
+                poll = getattr(proc, "poll", None) if proc is not None else None
+                if callable(poll):
+                    code = poll()
+                    if code is not None:
+                        tail = log_tail(log_path, 20)
+                        message = f"emulator 进程已退出 (code {code})"
+                        if tail:
+                            message += f"\n{tail}"
+                        self._emulator_wait_failure(message, serial)
+                        return
                 try:
                     devices = Adb(path).devices()
                 except Exception:
                     devices = []
-                serial = emulator_serial_from_devices(devices)
-                if serial:
-                    break
+                online = next(
+                    (
+                        device
+                        for device in devices
+                        if device.online and device.serial == serial
+                    ),
+                    None,
+                )
+                if online is not None:
+                    adb = Adb(path, serial)
+                    try:
+                        actual_avd = emulator_avd_name(adb)
+                    except Exception:
+                        actual_avd = ""
+                    if avd and actual_avd and actual_avd != avd:
+                        self._emulator_wait_failure(
+                            f"{serial} 实际是 AVD {actual_avd}，不是请求的 {avd}",
+                            serial,
+                        )
+                        return
+                    try:
+                        info = wait_for_boot(
+                            adb,
+                            max(1, int(deadline - time.time())),
+                            process=proc,
+                            log_path=log_path,
+                        )
+                    except EmulatorError as exc:
+                        self._emulator_wait_failure(str(exc), serial)
+                        return
+                    except Exception as exc:
+                        self._emulator_wait_failure(
+                            f"{type(exc).__name__}: {exc}",
+                            serial,
+                        )
+                        return
+                    self._q.put(
+                        {
+                            "kind": "emulator_ready",
+                            "serial": serial,
+                            "avd": avd,
+                            "booted": True,
+                            "info": info,
+                        }
+                    )
+                    return
                 time.sleep(2)
-            if not serial:
-                self._q.put({"kind": "emulator_wait_failed", "message": "180 秒内未发现在线模拟器"})
-                return
-            adb = Adb(path, serial)
-            try:
-                info = wait_for_boot(adb, max(1, int(deadline - time.time())))
-            except EmulatorError:
-                info = adb.device_summary()
-            self._q.put({"kind": "emulator_ready", "serial": serial, "info": info})
+            tail = log_tail(log_path, 20)
+            message = f"180 秒内 {serial} 未完成 boot"
+            if tail:
+                message += f"\n{tail}"
+            self._emulator_wait_failure(message, serial)
 
         self._submit("emulator_wait", worker)
 
     def _stop_emulator(self) -> None:
         serial = self._serial
+        if not serial.startswith("emulator-"):
+            serial = self._emulator_serial
         if not serial.startswith("emulator-"):
             self._log_add("error", "当前选中的不是本地 AVD，不能使用 emu kill。", "模拟器")
             return
@@ -3000,6 +3094,10 @@ class App(QMainWindow):
 
     def _on_emulator_ready(self, event: dict) -> None:
         serial = event.get("serial", "")
+        if not event.get("booted", False):
+            self._auto_emu_log.setText(f"ADB 已注册但 boot 未确认: {serial}")
+            self._log_add("error", f"模拟器 {serial} 尚未完成 boot，未切换设备", "模拟器")
+            return
         self._cfg["device_serial"] = serial
         self._save_cfg()
         self._auto_emu_log.setText(f"已启动并完成 boot: {serial}")
@@ -3074,9 +3172,15 @@ class App(QMainWindow):
         elif kind == "emulator_ready":
             self._on_emulator_ready(event)
         elif kind == "emulator_wait_failed":
-            self._auto_emu_log.setText(event.get("message", "等待失败"))
-            self._log_add("error", event.get("message", "等待模拟器失败"), "模拟器")
+            message = event.get("message", "等待失败")
+            first_line = message.splitlines()[0] if message else "等待失败"
+            self._auto_emu_log.setText(first_line)
+            self._log_add("error", message, "模拟器")
         elif kind == "emulator_stopped":
+            if event.get("serial") == self._emulator_serial:
+                self._emulator_process = None
+                self._emulator_avd = ""
+                self._emulator_serial = ""
             self._auto_emu_log.setText("模拟器已停止")
             self._log_add("info", f"{event.get('serial', '')} 已停止: {event.get('output', '')}", "模拟器")
             self._refresh_devices()

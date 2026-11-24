@@ -58,7 +58,7 @@ install.bat
 Linux / macOS：
 
 ```bash
-./install.sh
+bash ./install.sh
 ```
 
 默认会创建 `.venv`、安装依赖，并下载 **项目内** 的 JDK 17、Android SDK、emulator 与
@@ -68,7 +68,7 @@ Linux / macOS：
 常用参数：
 
 ```bat
-install.bat --check                 :: 只检查本地环境
+install.bat --check                 :: 只检查本地环境，不联网、不装依赖
 install.bat --no-avd                :: 只装 SDK，不建 AVD
 install.bat --api 34 --force        :: 指定 API / 强制重装
 install.bat --proxy http://127.0.0.1:7897
@@ -82,7 +82,9 @@ install_android.bat
 ```
 
 Linux / macOS 使用 `install_android.sh`。脚本生成的 `android-sdk/env.bat` /
-`env.sh` 可手动 `source`；正常启动 GUI 时会自动注入对应环境变量。
+`env.sh` 使用脚本自身位置推导 SDK/AVD/JDK 路径，项目整体移动后仍可继续使用；
+正常启动 GUI 时会自动注入对应环境变量。`--check` 会校验 AVD 的 `.avd/config.ini`
+与 system image 是否完整，不再只看 `.ini` 是否存在。
 
 ### 手动安装
 
@@ -155,6 +157,10 @@ adb shell su -c "/data/local/tmp/frida-server &"
 start_gui.bat
 ```
 
+```bash
+bash ./start_gui.sh
+```
+
 或：
 
 ```bash
@@ -193,6 +199,16 @@ android-avd/
 `ANDROID_AVD_HOME`；也可以在「AI 自动化」页点「安装本地 AVD」，安装完成后点
 「刷新 AVD」。
 
+启动时会在 `5554..5682` 中选一对空闲的偶数/奇数端口，并把 `-port` 固定传给
+emulator，因此返回的 `emulator-<port>` 在启动前就确定。等待阶段只认这个 serial，
+再用 `adb emu avd name` 校验 AVD 名称；进程提前退出或 180 秒内
+`sys.boot_completed` 仍不为 `1` 都会报失败，不会显示“已启动”。无窗口模式额外使用
+`-gpu swiftshader_indirect`，避免远程/无显卡环境因 GPU 后端不同而启动失败。日志写入
+`analysis/emulator.log`，失败时会附上日志尾部。
+
+> 如果外部设置了 `ANDROID_AVD_HOME`，emulator 可能看不到项目内 AVD；GUI 会在 AVD
+> 列表为空但项目内存在 `.ini` 时给出警告。可先 `unset ANDROID_AVD_HOME` 再刷新。
+
 > x86_64 模拟器需要 BIOS 开启虚拟化；Windows 可用 WHPX/Hyper-V，Linux 可用 KVM，
 > macOS Apple Silicon 会自动选择 `arm64-v8a` 镜像。
 
@@ -200,7 +216,7 @@ android-avd/
 
 ```text
 emulator 37.3.10 / platform-tools 37.0.3 / Android 14 (API 34)
-adb wait-for-device  → emulator-5556 device
+adb wait-for-device  → emulator-<port> device
 sys.boot_completed   → 1
 adb root             → uid=0(root)
 ```
@@ -256,6 +272,16 @@ GUI「AI 自动化」页提供：
 start_mcp.bat --version
 start_mcp.bat
 ```
+
+Linux / macOS：
+
+```bash
+bash ./start_mcp.sh --version
+bash ./start_mcp.sh
+```
+
+stdio 在代码层固定为 UTF-8，不依赖 Windows 代码页或 `PYTHONIOENCODING`；JSON-RPC
+响应中的中文工具说明和错误信息不会因系统区域设置变成乱码。
 
 ### Claude Desktop 配置
 
@@ -369,8 +395,8 @@ MCP 截图保存在 `analysis/screenshots/`，模拟器日志在 `analysis/emula
 app-kai/
 ├── main.py              # GUI 入口
 ├── mcp_server.py        # MCP stdio 入口
-├── start_gui.bat        # 优先使用 .venv 启动 GUI
-├── start_mcp.bat        # 优先使用 .venv 启动 MCP
+├── start_gui.bat/.sh    # 优先使用 .venv 启动 GUI
+├── start_mcp.bat/.sh    # 优先使用 .venv 启动 MCP
 ├── install.bat/.sh      # 一键安装依赖 + 项目内 SDK/AVD
 ├── install_android.*    # 只安装/修复项目内 Android 环境
 ├── adb.cmd              # 项目根目录 adb 包装器

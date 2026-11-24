@@ -90,7 +90,13 @@ TOOLS = [
     _tool(
         "emulator_wait",
         "Wait for a running emulator to finish booting and select it.",
-        _schema({"serial": _str("optional emulator serial"), "timeout": _int("timeout seconds", 180)}),
+        _schema(
+            {
+                "serial": _str("optional emulator serial"),
+                "avd": _str("optional expected AVD name"),
+                "timeout": _int("timeout seconds", 180),
+            }
+        ),
     ),
     _tool(
         "emulator_stop",
@@ -270,7 +276,9 @@ class Client:
                 int(args.get("timeout", 180)),
             ),
             "emulator_wait": lambda: self.session.wait_emulator(
-                int(args.get("timeout", 180)), str(args.get("serial", ""))
+                int(args.get("timeout", 180)),
+                str(args.get("serial", "")),
+                str(args.get("avd", "")),
             ),
             "emulator_stop": lambda: self.session.stop_emulator(str(args.get("serial", ""))),
             "app_list": lambda: self.session.list_apps(bool(args.get("include_system", False))),
@@ -509,8 +517,21 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _configure_stdio() -> None:
+    """MCP stdio is UTF-8 even when Windows inherits a legacy code page."""
+    for stream in (sys.stdin, sys.stdout):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if not callable(reconfigure):
+            continue
+        try:
+            reconfigure(encoding="utf-8")
+        except (OSError, ValueError):
+            pass
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
+    _configure_stdio()
     session = AutomationSession(adb_path=args.adb, serial=args.serial, on_event=lambda event: None)
     if args.emulator:
         session.emulator_path = args.emulator

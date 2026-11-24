@@ -94,3 +94,30 @@ def test_mcp_unknown_tool_returns_error():
     assert len(responses) == 1, (responses, stderr)
     assert responses[0]["result"]["isError"] is True
     assert "未知工具" in responses[0]["result"]["content"][0]["text"]
+
+
+def test_mcp_forces_utf8_stdio_on_windows():
+    payload = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "不存在", "arguments": {}},
+        },
+        ensure_ascii=False,
+    ) + "\n"
+    env = os.environ.copy()
+    env["PYTHONUTF8"] = "0"
+    env["PYTHONIOENCODING"] = "gbk"
+    proc = subprocess.run(
+        [sys.executable, os.path.join(ROOT, "mcp_server.py")],
+        input=payload.encode("utf-8"),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=60,
+        cwd=ROOT,
+        env=env,
+    )
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", errors="replace")
+    response = json.loads(proc.stdout.decode("utf-8"))
+    assert "未知工具" in response["result"]["content"][0]["text"]
