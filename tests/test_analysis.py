@@ -10,6 +10,7 @@ from src.apk_analysis import (
     Rule,
     analyze,
     compile_rules,
+    decompile,
     detect_jadx,
     export_html,
     export_json,
@@ -111,3 +112,42 @@ def test_detect_jadx_rejects_apk_file(tmp_path, monkeypatch):
     apk.write_bytes(b"PK\x03\x04")
     monkeypatch.setattr("src.apk_analysis.shutil.which", lambda _name: None)
     assert detect_jadx(str(apk)) == ""
+
+
+def test_decompile_accepts_partial_output(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+
+    class Result:
+        returncode = 3
+        stdout = b"ERROR - finished with errors, count: 1\n"
+
+    def fake_run(*_args, **_kwargs):
+        source = out / "sources" / "com" / "example"
+        source.mkdir(parents=True)
+        (source / "Main.java").write_text("class Main {}\n", encoding="utf-8")
+        return Result()
+
+    monkeypatch.setattr("src.apk_analysis.detect_jadx", lambda _path: "jadx")
+    monkeypatch.setattr("src.apk_analysis.subprocess.run", fake_run)
+    logs = []
+    assert decompile("base.apk", str(out), "", logs.append) is True
+    assert any("部分成功" in line for line in logs)
+
+
+def test_decompile_rejects_stale_output(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    source = out / "sources"
+    source.mkdir(parents=True)
+    stale = source / "Old.java"
+    stale.write_text("class Old {}\n", encoding="utf-8")
+    os.utime(stale, (1, 1))
+
+    class Result:
+        returncode = 3
+        stdout = b"ERROR - finished with errors, count: 1\n"
+
+    monkeypatch.setattr("src.apk_analysis.detect_jadx", lambda _path: "jadx")
+    monkeypatch.setattr("src.apk_analysis.subprocess.run", lambda *a, **k: Result())
+    logs = []
+    assert decompile("base.apk", str(out), "", logs.append) is False
+    assert not any("部分成功" in line for line in logs)

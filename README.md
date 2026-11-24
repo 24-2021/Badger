@@ -11,13 +11,15 @@
 - 新增 **AI 自动化 / MCP** 页面：复制 MCP 启动命令/客户端 JSON，真实启动 stdio 子进程做 `initialize` + `tools/list` 自检，查看项目内 adb、Frida 与 frida-server 状态。
 - 新增 `install.bat` / `install.sh` 一键安装（虚拟环境 + 项目内 Android SDK/AVD）与 `install_android.bat` / `install_android.sh` 只装模拟器环境。
 - 项目内新增 `android-sdk/`、`android-avd/` 本地环境；GUI 与 MCP 自动注入 `ANDROID_SDK_ROOT`、`ANDROID_HOME`、`ANDROID_AVD_HOME`。
-- 新增无第三方依赖的 MCP stdio 服务 `mcp_server.py`，向 Claude Desktop / Cursor / Cline 暴露 33 个工具。
+- 新增无第三方依赖的 MCP 服务 `mcp_server.py`，支持 stdio 与 HTTP/SSE，向 Claude Desktop / Cursor / Cline 暴露 33 个工具；GUI 可一键启动/停止本机 HTTP 服务。
+- 新增 MuMu 15 联动：通过 `mumu-cli info` 读取动态 ADB 端口，启动/连接并自动选中设备。
+- 新增本地 JADX：GUI「下载到项目」把 JADX 1.5.7 + JRE 17 安装到 `tools/`，不依赖系统 Java。
 - 新增 `src/automation.py`：设备选择、应用安装/启动、Frida 会话、HTTP 捕获游标、Logcat 游标、UI 自动化、截图、APK 分析统一封装。
 - 新增 `src/emulator.py`：查找 Android SDK emulator、列出/启动/等待/停止 AVD，以及 MuMu、LDPlayer、Nox、BlueStacks 的 `adb connect` 地址。
 - 项目内自带 Windows `adb`（`platform-tools/`）与 frida-server 16.5.6 资产（`tools/frida-server/`，x86_64 / arm64）；运行时按设备 ABI 解压并推送。
 - 新增 `start_gui.bat` / `start_mcp.bat`，优先使用项目内 `.venv`。
 - 新增项目根目录 `adb.cmd`，启动脚本会把 `platform-tools` 加入 `PATH`；项目内路径配置保存为相对路径。
-- 测试覆盖 MCP JSON-RPC、模拟器解析/本地 SDK 发现、自动化缓冲区、Frida 部署、应用启动回退、路径配置与 GUI 9 页构建（当前 68 个）。
+- 测试覆盖 MCP JSON-RPC（stdio/HTTP）、MuMu 动态端口、jadx 部分反编译、模拟器解析/本地 SDK 发现、自动化缓冲区、Frida 部署、应用启动回退、路径配置与 GUI 9 页构建（当前 74 个）。
 
 ![AI 自动化 / 模拟器](docs/screenshots/mcp-emulator.png)
 
@@ -42,7 +44,7 @@
 - Android 设备已开启 USB 调试
 - AVD：可用项目内一键安装（推荐），或复用 Android Studio 的 emulator + system image；仓库不提交镜像
 - JDK 17+：一键脚本会在系统 Java 低于 17 时下载便携 JDK 到 `android-sdk/jdk/`
-- 可选：[jadx](https://github.com/skylot/jadx)（反编译；未安装时直接扫描 APK）
+- APK 反编译：GUI 可一键把 [jadx](https://github.com/skylot/jadx) 1.5.7 与 JRE 17 下载到 `tools/jadx`、`tools/jre17`，无需系统 Java 11+；未安装时仍可直接扫描 APK
 - 可选：Node.js（仅开发时用于 `node --check` 校验 Hook 脚本）
 
 ## 安装
@@ -174,7 +176,30 @@ python main.py
 3. 选择 `Spawn`（启动时注入）或 `Attach`（附加运行中进程）。
 4. 在 Hook 页面勾选自动脚本（默认不勾选，避免改变目标行为），或在会话启动后单独注入。
 5. 点击“启动调试”。API 捕获、Logcat 页面同步可用。
-6. APK 分析页输入包名，选择输出目录与 jadx，点击“拉取并分析”。
+6. APK 分析页输入包名，选择输出目录；jadx 留空会自动使用 `tools/jadx`，也可点「下载到项目」安装，然后点击“拉取并分析”。
+
+## APK 反编译（本地 JADX）
+
+APK 分析页的「下载到项目」按钮会把以下内容安装到仓库目录，不修改系统 `JAVA_HOME`：
+
+```text
+tools/jadx/       # JADX 1.5.7（bin/jadx.bat、lib/jadx-1.5.7-all.jar）
+tools/jadx/jadx-appkai.cmd  # 固定使用 tools/jre17 的启动器
+tools/jre17/      # Temurin JRE 17
+```
+
+也可在命令行安装：
+
+```bash
+.venv/Scripts/python.exe -c "from src.jadx_setup import install; install(log=print)"
+```
+
+`src/apk_analysis.detect_jadx()` 的优先级是：显式填写的路径 → `tools/jadx/jadx-appkai.cmd`
+→ `PATH` 中的 `jadx`。jadx 在大 APK 上可能以退出码 3 结束并报告部分类失败；
+只要已生成 `.java` 文件，GUI 就按部分成功继续扫描，不会丢弃已有反编译结果。
+
+`tools/jadx/`、`tools/jre17/` 和下载缓存 `tools/jadx-download/` 已在 `.gitignore` 中，
+不会把约 200 MB 的二进制提交到仓库。
 
 ## 模拟器
 
@@ -246,36 +271,71 @@ adb root             → uid=0(root)
 
 ### 第三方模拟器
 
-在「AI 自动化」页面填写地址并点击 `adb connect`，或点「自动探测」一次尝试
-MuMu / LDPlayer / Nox / BlueStacks 的常见端口。手动连接和自动探测都只在设备
-真正进入 `device` 状态后才算成功，不会把 `adb connect` 打印的 “connected” 误报为可用。
-也可以直接执行：
+MuMu 15 的 ADB 端口是动态分配的（例如 `127.0.0.1:16384`），不要只依赖固定的
+`:7555`。点击「启动/连接 MuMu」会自动：
+
+1. 找到 `mumu-cli.exe`（常见路径或 `MUMU_CLI` 环境变量）；
+2. 执行 `mumu-cli info --vmindex all` 读取当前实例的真实 `adb_host_ip:adb_port`；
+3. 实例未运行时先 `control launch` 并等待 Android 启动；
+4. `adb connect` 到该动态端口，并轮询 `adb devices` 确认状态为 `device`；
+5. 自动刷新设备列表并选中该模拟器。
+
+手动填写地址后点 `adb connect`，或点「自动探测」尝试常见端口也可以。所有连接都
+只在设备真正进入 `device` 状态后才算成功，不会把 `adb connect` 打印的
+“connected” 误报为可用。命令行等价操作：
 
 ```bash
-adb connect 127.0.0.1:7555   # MuMu
-adb connect 127.0.0.1:5555   # LDPlayer / BlueStacks
-adb connect 127.0.0.1:62001  # Nox
+adb connect 127.0.0.1:16384    # MuMu 当前实例（以 mumu-cli info 为准）
+adb connect 127.0.0.1:7555     # MuMu 旧版/转发端口
+adb connect 127.0.0.1:5555     # LDPlayer / BlueStacks
+adb connect 127.0.0.1:62001    # Nox
 ```
 
 连接成功后设备列表会自动刷新并选中该模拟器。
 
 ## MCP（AI 自动化）
 
-`mcp_server.py` 是**无额外 MCP SDK 依赖**的 stdio JSON-RPC 服务，默认协议版本 `2024-11-05`。
+`mcp_server.py` 是**无额外 MCP SDK 依赖**的 JSON-RPC 服务，默认协议版本
+`2024-11-05`，同时支持 stdio 与 HTTP/SSE 两种传输。
 
-**为什么不能像 Web 服务一样从 GUI 常驻启动？** MCP stdio 的传输层就是子进程的
-stdin/stdout：必须由 Claude Desktop / Cursor / Cline 等客户端启动进程并持有管道。
-GUI 若自己启动一个 stdio 进程，外部客户端无法连接它的私有管道，所以 GUI 里的
-「MCP 自检」只做真实握手验证（启动子进程 → `initialize` → `tools/list` → 退出），
-不会伪装成常驻端口。
+- **stdio**：由 Claude Desktop / Cursor / Cline 等客户端启动并持有 stdin/stdout，
+  适合单客户端配置。此时 GUI 的「MCP 自检」只做真实握手验证（启动子进程 →
+  `initialize` → `tools/list` → 退出）。
+- **HTTP/SSE**：GUI 的「一键启动 MCP」在后台启动 `mcp_server.py --http`，
+  监听 `127.0.0.1:8765`（端口被占用时自动改用空闲端口）。服务可被多个客户端共享，
+  状态栏会显示实际端口和工具数量；点击「停止 MCP」或关闭 GUI 会结束该进程。
 
 GUI「AI 自动化」页提供：
 
+- **一键启动 MCP / 停止 MCP**：启动或停止本机 HTTP MCP 服务，显示 `HTTP 运行中 · 33 个工具`。
+- **复制 HTTP 配置**：生成指向当前实际端口的 MCP 客户端 JSON。
 - **MCP 自检**：启动真实的 `mcp_server.py` 子进程，校验协议版本和 33 个工具。
-- **复制客户端配置**：生成可直接粘贴到 MCP 客户端配置的 JSON。
-- **复制命令**：复制本机 Python + `mcp_server.py` 的完整命令。
+- **复制客户端配置 / 复制命令**：stdio 客户端配置与完整启动命令。
 
-服务从 stdin 读取 JSON-RPC，stdout 只输出协议响应（日志走 stderr），可以直接被 MCP 客户端托管。手动启动只用于调试：
+HTTP 端点：
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| `POST` | `/mcp` | JSON-RPC 请求/响应（适合一次性调用） |
+| `GET` | `/sse` | SSE 事件流，返回 `endpoint` 事件 |
+| `POST` | `/messages?session_id=...` | SSE 会话的 JSON-RPC 消息入口 |
+| `GET` | `/health` | 健康检查，返回版本、协议、传输方式和工具数 |
+| `DELETE` | `/mcp` | 结束会话 |
+
+GUI 启动的服务只监听 `127.0.0.1`；浏览器跨域请求仅接受 `localhost` / `127.0.0.1` 来源，
+其他 `Origin` 的 `POST`/`DELETE` 返回 403，避免任意网页借本机 MCP 执行 ADB 命令。
+
+手动启动 HTTP 服务：
+
+```bat
+start_mcp.bat --http 127.0.0.1:8765
+```
+
+```bash
+curl http://127.0.0.1:8765/health
+```
+
+stdio 手动启动只用于调试：
 
 ```bat
 start_mcp.bat --version
@@ -289,8 +349,8 @@ bash ./start_mcp.sh --version
 bash ./start_mcp.sh
 ```
 
-stdio 在代码层固定为 UTF-8，不依赖 Windows 代码页或 `PYTHONIOENCODING`；JSON-RPC
-响应中的中文工具说明和错误信息不会因系统区域设置变成乱码。
+stdio 与 HTTP 在代码层固定为 UTF-8，不依赖 Windows 代码页或 `PYTHONIOENCODING`；
+JSON-RPC 响应中的中文工具说明和错误信息不会因系统区域设置变成乱码。
 
 ### Claude Desktop 配置
 
@@ -417,15 +477,19 @@ app-kai/
 │   ├── adb.py           # ADB 封装与输出解析
 │   ├── automation.py    # GUI/MCP 共用自动化会话
 │   ├── emulator.py      # AVD 与第三方模拟器
-│   ├── mcp_server.py    # 33 个 MCP 工具与 JSON-RPC
+│   ├── mumu.py          # MuMu 15 CLI、动态 ADB 端口、连接
+│   ├── mcp_server.py    # 33 个 MCP 工具、stdio 与 HTTP/SSE
 │   ├── frida_manager.py # Frida 会话/脚本生命周期
 │   ├── hook_catalog.py  # Hook 脚本元数据
 │   ├── apk_analysis.py  # 拉取、jadx、规则扫描、报告
+│   ├── jadx_setup.py    # 本地 JADX/JRE 17 安装与启动器
 │   └── ui_theme.py      # 主题、QSS、通用控件
 ├── platform-tools/      # 项目内 adb
 ├── android-sdk/         # 一键安装生成，gitignore
 ├── android-avd/         # 一键安装生成，gitignore
 ├── tools/frida-server/  # frida-server 16.5.6 xz 资产
+├── tools/jadx/          # 本地 JADX（gitignore，可一键重下）
+├── tools/jre17/         # 本地 JRE 17（gitignore）
 ├── hook_scripts/        # Frida JavaScript
 ├── docs/screenshots/    # README 截图
 ├── tests/               # 单元、MCP 与 GUI 冒烟测试
@@ -447,7 +511,9 @@ app-kai/
 - `EventBuffer` 游标/上限、frida-server ABI 映射、无设备时 `status()`。
 - emulator 路径、本地 `android-sdk` 发现、Device/字典序列解析、AVD 列表解析、boot 轮询、第三方地址。
 - 一键安装脚本的镜像包、代理参数、sdkmanager 路径与 `--sdk_root=` 参数格式。
-- MCP 子进程 `initialize` / `tools/list` / `tools/call` 的真实 JSON-RPC 往返。
+- MCP 子进程 `initialize` / `tools/list` / `tools/call` 的真实 JSON-RPC 往返，以及 HTTP `/health`、`/mcp` 往返。
+- MuMu 动态端口解析与 Qt 环境隔离。
+- jadx 部分反编译（退出码非 0 但已生成 `.java`）不丢结果。
 - GUI 9 页构建、主题切换、MCP 命令与客户端 JSON 配置生成。
 
 GUI 冒烟测试使用 Qt offscreen 平台，无需显示器：
@@ -476,3 +542,4 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - [Model Context Protocol](https://modelcontextprotocol.io/)：MCP 工具协议参考。
 - [Frida CodeShare](https://codeshare.frida.re/)：Hook 脚本与思路参考。
 - [Spade-sec/First](https://github.com/Spade-sec/First)：参考项目。
+- [24-2021/24adbspy](https://github.com/24-2021/24adbspy)：ADB 调试与设备交互参考项目。

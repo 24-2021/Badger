@@ -16,3 +16,6 @@ android-sdk/
 android-avd/
 24adbspy-3.0/
 tools/jdk/
+tools/jre17/
+tools/jadx/
+tools/jadx-download/

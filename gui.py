@@ -5,11 +5,13 @@ import json
 import os
 import queue
 import shutil
+import socket
 import subprocess
 import sys
 import threading
 import time
 import traceback
+import urllib.request
 from datetime import datetime
 
 from PySide6.QtCore import QTimer, Qt, QUrl
@@ -72,6 +74,9 @@ from src.emulator import (
 )
 from src.frida_manager import FridaError, FridaManager
 from src.hook_catalog import HookInfo, discover_hooks, read_script
+from src.jadx_setup import install as install_local_jadx
+from src.jadx_setup import version as jadx_local_version
+from src.mumu import find_mumu_cli, prepare_instance
 from src.ui_theme import (
     AnimatedStackedWidget,
     LogView,
@@ -306,6 +311,10 @@ class App(QMainWindow):
         self._pending_emulator_serial = ""
         self._last_cleaned_emulators = ()
         self._emulator_log_path = os.path.join(ANALYSIS_DIR, "emulator.log")
+        self._mcp_proc = None
+        self._mcp_http_url = ""
+        self._mcp_log_path = os.path.join(ANALYSIS_DIR, "mcp_server.log")
+        self._mcp_start_generation = 0
         self._session_active = False
         self._session_info = {}
         self._stop_requested = False
@@ -1032,6 +1041,7 @@ class App(QMainWindow):
         self._jadx_path.textChanged.connect(self._jadx_changed)
         row3.addWidget(self._jadx_path, 1)
         row3.addWidget(make_button("检测", self._detect_jadx_clicked))
+        row3.addWidget(make_button("下载到项目", self._download_jadx))
         row3.addWidget(make_button("浏览", self._analysis_browse_jadx))
         self._jadx_cb = QCheckBox("反编译源码")
         self._jadx_cb.setChecked(True)
@@ -1155,10 +1165,20 @@ class App(QMainWindow):
         title.addWidget(self._auto_mcp_state)
         mcp_lay.addLayout(title)
         mcp_lay.addWidget(make_label(
-            "MCP 是 stdio 协议：必须由 Claude Desktop / Cursor / Cline 拉起并持有 stdin/stdout，"
-            "GUI 不能替外部客户端提供私有管道。下面的自检会在 GUI 内真实启动一次服务并完成握手。",
+            "stdio 客户端（Claude Desktop / Cline）仍由客户端拉起进程；"
+            "「一键启动」会常驻一个本机 HTTP MCP 服务，Cursor 等支持 URL 的客户端可直接连接。",
             cls="muted",
         ))
+        http_row = QHBoxLayout()
+        http_row.setSpacing(8)
+        self._btn_mcp_http = make_button("一键启动 MCP", self._toggle_mcp_http, cls="primary")
+        http_row.addWidget(self._btn_mcp_http)
+        self._mcp_url = make_entry("HTTP MCP 地址")
+        self._mcp_url.setReadOnly(True)
+        self._mcp_url.setPlaceholderText("启动后显示 http://127.0.0.1:8765/mcp")
+        http_row.addWidget(self._mcp_url, 1)
+        http_row.addWidget(make_button("复制 HTTP 配置", self._copy_mcp_http_config))
+        mcp_lay.addLayout(http_row)
         cmd_row = QHBoxLayout()
         cmd_row.setSpacing(8)
         self._mcp_cmd = make_entry("MCP 启动命令")
@@ -1236,9 +1256,10 @@ class App(QMainWindow):
         mumu = next((item.get("address", "") for item in common if "MuMu" in item.get("name", "")), "127.0.0.1:7555")
         self._connect_addr.setText(mumu)
         connect_row.addWidget(self._connect_addr, 1)
+        connect_row.addWidget(make_button("启动/连接 MuMu", self._mumu_connect, cls="primary"))
         connect_row.addWidget(make_button("adb connect", self._auto_connect))
         connect_row.addWidget(make_button("自动探测", self._probe_emulators))
-        self._connect_hint = make_label("MuMu :7555 · LDPlayer/BlueStacks :5555 · Nox :62001", cls="muted")
+        self._connect_hint = make_label("MuMu 动态端口 · LDPlayer/BlueStacks :5555 · Nox :62001", cls="muted")
         self._connect_hint.setMaximumWidth(380)
         self._connect_hint.setToolTip(
             "\n".join(f"{item.get('name', '')} {item.get('address', '')}" for item in common)
@@ -1289,6 +1310,8 @@ class App(QMainWindow):
     def _refresh_auto_status(self) -> None:
         if not hasattr(self, "_auto_tools"):
             return
+        if self._mcp_proc is not None and self._mcp_proc.poll() is not None:
+            self._on_mcp_http_exited(int(self._mcp_proc.returncode or 0))
         try:
             version = frida_module_version() or "未安装"
         except Exception:
@@ -1630,6 +1653,59 @@ class App(QMainWindow):
 
         self._submit("auto_connect", worker)
 
+    def _mumu_connect(self) -> None:
+        cli = find_mumu_cli()
+        if not cli:
+            self._log_add(
+                "error",
+                "未找到 MuMu 的 mumu-cli.exe。请确认已安装 MuMu 15，"
+                "或设置环境变量 MUMU_CLI 指向 nx_main\\mumu-cli.exe。",
+                "MuMu",
+            )
+            return
+        adb_path = self._adb_path_ent.text().strip()
+        self._log_add("info", f"正在通过 {cli} 检查/启动 MuMu…", "MuMu")
+
+        def worker():
+            try:
+                result = prepare_instance(cli, adb_path, timeout=120)
+                device = result["device"]
+                self._q.put(
+                    {
+                        "kind": "mumu_ready",
+                        "address": result["address"],
+                        "launched": result["launched"],
+                        "name": result["instance"].get("name", "MuMu"),
+                        "android": result["instance"].get("android_version", ""),
+                        "model": getattr(device, "model", ""),
+                    }
+                )
+            except Exception as exc:
+                self._q.put({"kind": "mumu_failed", "message": str(exc) or type(exc).__name__})
+
+        if self._submit("mumu_connect", worker):
+            self._log_add("info", "MuMu 已启动时会直接读取动态 ADB 端口并连接。", "MuMu")
+
+    def _on_mumu_ready(self, event: dict) -> None:
+        address = str(event.get("address", ""))
+        if not address:
+            return
+        self._connect_addr.setText(address)
+        self._cfg["device_serial"] = address
+        self._save_cfg()
+        name = event.get("name", "MuMu")
+        android = event.get("android", "")
+        model = event.get("model", "")
+        action = "已启动并连接" if event.get("launched") else "已连接运行中的实例"
+        self._log_add(
+            "success",
+            f"{name} {action}: {address}"
+            + (f" · Android {android}" if android else "")
+            + (f" · {model}" if model else ""),
+            "MuMu",
+        )
+        self._refresh_devices()
+
     def _probe_emulators(self) -> None:
         path = self._adb_path_ent.text().strip()
 
@@ -1704,7 +1780,185 @@ class App(QMainWindow):
 
     def _copy_mcp_config(self) -> None:
         QApplication.clipboard().setText(self._mcp_client_config())
-        self._log_add("success", "MCP 客户端 JSON 配置已复制到剪贴板（Claude Desktop / Cursor）", "MCP")
+        self._log_add("success", "MCP stdio JSON 配置已复制到剪贴板（Claude Desktop / Cline）", "MCP")
+
+    def _mcp_http_config(self) -> str:
+        url = self._mcp_http_url or "http://127.0.0.1:8765/mcp"
+        config = {"mcpServers": {"app-kai": {"url": url}}}
+        return json.dumps(config, ensure_ascii=False, indent=2)
+
+    def _copy_mcp_http_config(self) -> None:
+        QApplication.clipboard().setText(self._mcp_http_config())
+        self._log_add("success", "HTTP MCP 配置已复制（Cursor 等支持 URL 的客户端）", "MCP")
+
+    @staticmethod
+    def _find_free_port() -> int:
+        for port in range(8765, 8796):
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                try:
+                    sock.bind(("127.0.0.1", port))
+                except OSError:
+                    continue
+                return port
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            return int(sock.getsockname()[1])
+
+    def _mcp_log_tail(self, lines: int = 12) -> str:
+        try:
+            with open(self._mcp_log_path, "r", encoding="utf-8", errors="replace") as handle:
+                content = handle.read().splitlines()
+            return "\n".join(content[-lines:])
+        except OSError:
+            return ""
+
+    def _toggle_mcp_http(self) -> None:
+        if self._mcp_proc is not None and self._mcp_proc.poll() is None:
+            self._stop_mcp_http()
+        else:
+            self._start_mcp_http()
+
+    def _start_mcp_http(self) -> None:
+        if self._mcp_proc is not None and self._mcp_proc.poll() is None:
+            return
+        python = self._mcp_python()
+        server = os.path.join(BASE_DIR, "mcp_server.py")
+        port = self._find_free_port()
+        url = f"http://127.0.0.1:{port}/mcp"
+        os.makedirs(ANALYSIS_DIR, exist_ok=True)
+        self._mcp_log_path = os.path.join(ANALYSIS_DIR, "mcp_server.log")
+        self._mcp_start_generation += 1
+        generation = self._mcp_start_generation
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        try:
+            with open(self._mcp_log_path, "w", encoding="utf-8", errors="replace") as log:
+                proc = subprocess.Popen(
+                    [python, "-u", server, "--http", f"127.0.0.1:{port}"],
+                    cwd=BASE_DIR,
+                    stdin=subprocess.DEVNULL,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    creationflags=flags,
+                )
+        except OSError as exc:
+            self._log_add("error", f"启动 MCP HTTP 失败: {exc}", "MCP")
+            self._reset_mcp_http("启动失败")
+            return
+        self._mcp_proc = proc
+        self._mcp_http_url = url
+        self._btn_mcp_http.setEnabled(False)
+        self._btn_mcp_http.setText("启动中…")
+        self._auto_mcp_state.setText("HTTP 启动中…")
+        self._auto_mcp_hint.setText(f"等待 {url} 就绪…")
+        self._mcp_url.setText(url)
+        self._log_add("info", f"启动 MCP HTTP 服务: {url}（pid {proc.pid}）", "MCP")
+
+        def worker() -> None:
+            deadline = time.time() + 10.0
+            health = f"http://127.0.0.1:{port}/health"
+            while time.time() < deadline:
+                if proc.poll() is not None:
+                    self._q.put(
+                        {
+                            "kind": "mcp_http_failed",
+                            "generation": generation,
+                            "error": f"MCP 进程提前退出（{proc.returncode}）",
+                            "log": self._mcp_log_tail(),
+                        }
+                    )
+                    return
+                try:
+                    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                    with opener.open(health, timeout=0.5) as response:
+                        payload = json.load(response)
+                    self._q.put(
+                        {
+                            "kind": "mcp_http_started",
+                            "generation": generation,
+                            "pid": proc.pid,
+                            "url": url,
+                            "tools": int(payload.get("tools", 0)),
+                        }
+                    )
+                    return
+                except Exception:
+                    time.sleep(0.2)
+            self._q.put(
+                {
+                    "kind": "mcp_http_failed",
+                    "generation": generation,
+                    "error": "等待 HTTP 端口就绪超时",
+                    "log": self._mcp_log_tail(),
+                }
+            )
+
+        threading.Thread(target=worker, name="mcp-http-ready", daemon=True).start()
+
+    def _stop_mcp_http(self, silent: bool = False) -> None:
+        self._mcp_start_generation += 1
+        proc = self._mcp_proc
+        self._mcp_proc = None
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        if not silent:
+            self._log_add("info", "MCP HTTP 服务已停止", "MCP")
+        self._reset_mcp_http("已停止")
+
+    def _reset_mcp_http(self, state: str = "未启动") -> None:
+        self._mcp_http_url = ""
+        self._mcp_url.clear()
+        if hasattr(self, "_btn_mcp_http"):
+            self._btn_mcp_http.setEnabled(True)
+            self._btn_mcp_http.setText("一键启动 MCP")
+        if hasattr(self, "_auto_mcp_state"):
+            self._auto_mcp_state.setText("stdio · 33 个工具" if state == "未启动" else state)
+        if hasattr(self, "_auto_mcp_hint"):
+            self._auto_mcp_hint.setText("HTTP 未启动")
+
+    def _on_mcp_http_started(self, event: dict) -> None:
+        if int(event.get("generation", 0)) != self._mcp_start_generation:
+            return
+        count = int(event.get("tools", 0))
+        url = str(event.get("url", ""))
+        self._mcp_http_url = url
+        self._mcp_url.setText(url)
+        self._btn_mcp_http.setEnabled(True)
+        self._btn_mcp_http.setText("停止 MCP")
+        self._auto_mcp_state.setText(f"HTTP 运行中 · {count} 个工具")
+        self._auto_mcp_hint.setText(f"{url} · pid {event.get('pid', '')}")
+        self._log_add(
+            "success",
+            f"MCP HTTP 已就绪: {url}，{count} 个工具。Cursor 等客户端可直接使用该 URL。",
+            "MCP",
+        )
+
+    def _on_mcp_http_failed(self, event: dict) -> None:
+        if int(event.get("generation", 0)) != self._mcp_start_generation:
+            return
+        self._stop_mcp_http(silent=True)
+        self._auto_mcp_state.setText("HTTP 启动失败")
+        detail = str(event.get("error", "启动失败"))
+        log_tail = str(event.get("log", "")).strip()
+        self._log_add("error", f"{detail}\n{log_tail}" if log_tail else detail, "MCP")
+
+    def _on_mcp_http_exited(self, code: int) -> None:
+        if self._mcp_proc is None:
+            return
+        self._mcp_proc = None
+        self._mcp_start_generation += 1
+        self._reset_mcp_http("HTTP 已退出")
+        self._auto_mcp_hint.setText(f"进程退出码 {code} · 日志 {self._mcp_log_path}")
+        self._log_add("error", f"MCP HTTP 进程已退出（{code}），见 {self._mcp_log_path}", "MCP")
 
     def _mcp_selftest(self) -> None:
         python = self._mcp_python()
@@ -1726,11 +1980,15 @@ class App(QMainWindow):
         self._btn_mcp_test.setEnabled(True)
         result = event.get("result", {})
         count = int(result.get("tools", 0))
-        self._auto_mcp_state.setText(f"自检通过 · {count} 个工具")
-        self._auto_mcp_hint.setText(
-            f"{result.get('server', 'app-kai')} {result.get('version', '')} · "
-            f"协议 {result.get('protocol', '')} · 仅本次自检进程"
-        )
+        if self._mcp_proc is not None and self._mcp_proc.poll() is None and self._mcp_http_url:
+            self._auto_mcp_state.setText(f"HTTP 运行中 · {count} 个工具")
+            self._auto_mcp_hint.setText(f"{self._mcp_http_url} · pid {self._mcp_proc.pid}")
+        else:
+            self._auto_mcp_state.setText(f"自检通过 · {count} 个工具")
+            self._auto_mcp_hint.setText(
+                f"{result.get('server', 'app-kai')} {result.get('version', '')} · "
+                f"协议 {result.get('protocol', '')} · 仅本次自检进程"
+            )
         self._log_add(
             "success",
             f"MCP 握手成功：{count} 个工具，协议 {result.get('protocol', '')}，"
@@ -3012,9 +3270,28 @@ class App(QMainWindow):
         else:
             self._log_add(
                 "warning",
-                "未找到 jadx。请从 github.com/skylot/jadx 下载并填写路径，或取消反编译直接扫描 APK。",
+                "未找到 jadx。点击「下载到项目」把 JADX 和 JRE 17 放到 tools/，或填写已有路径。",
                 "APK",
             )
+
+    def _download_jadx(self) -> None:
+        self._log_add("info", "开始下载 JADX 到 tools/jadx（并准备 JRE 17）…", "APK")
+
+        def log(message: str) -> None:
+            self._q.put({"kind": "log", "level": "info", "msg": message, "tag": "jadx"})
+
+        def worker():
+            try:
+                path = install_local_jadx(log=log)
+                version = jadx_local_version(path)
+                self._q.put({"kind": "jadx_ready", "path": path, "version": version})
+            except Exception as exc:
+                self._q.put({"kind": "jadx_failed", "message": f"{type(exc).__name__}: {exc}"})
+
+        if self._submit("jadx_install", worker):
+            self._log_add("info", "下载期间可继续使用其他页面；完成后会自动填入 jadx 路径。", "APK")
+        else:
+            self._log_add("warning", "JADX 下载任务已在运行。", "APK")
 
     def _analysis_open_out(self) -> None:
         self._open_dir(self._analysis_out.text().strip() or ANALYSIS_DIR)
@@ -3518,8 +3795,24 @@ class App(QMainWindow):
             self._on_analysis_done(event)
         elif kind == "analysis_error":
             self._on_analysis_error(event)
+        elif kind == "jadx_ready":
+            path = str(event.get("path", ""))
+            self._jadx_path.setText(path)
+            self._cfg["jadx_path"] = path
+            self._save_cfg()
+            self._log_add(
+                "success",
+                f"本地 JADX 已就绪: {path} · {event.get('version', '')}",
+                "APK",
+            )
+        elif kind == "jadx_failed":
+            self._log_add("error", f"下载 JADX 失败: {event.get('message', '')}", "APK")
         elif kind == "mcp_selftest":
             self._on_mcp_selftest(event)
+        elif kind == "mcp_http_started":
+            self._on_mcp_http_started(event)
+        elif kind == "mcp_http_failed":
+            self._on_mcp_http_failed(event)
         elif kind == "avds":
             self._on_avds(event)
         elif kind == "emulator_started":
@@ -3540,6 +3833,10 @@ class App(QMainWindow):
             self._auto_emu_log.setText("模拟器已停止")
             self._log_add("info", f"{event.get('serial', '')} 已停止: {event.get('output', '')}", "模拟器")
             self._refresh_devices()
+        elif kind == "mumu_ready":
+            self._on_mumu_ready(event)
+        elif kind == "mumu_failed":
+            self._log_add("error", f"MuMu 启动/连接失败: {event.get('message', '')}", "MuMu")
         elif kind == "auto_connected":
             address = event.get("address", "")
             output = event.get("output", "")
@@ -3628,6 +3925,10 @@ class App(QMainWindow):
                 proc.terminate()
             except Exception:
                 pass
+        try:
+            self._stop_mcp_http(silent=True)
+        except Exception:
+            pass
         try:
             self._frida.stop()
         except Exception:

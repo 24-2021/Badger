@@ -12,9 +12,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import queue
 import sys
+import threading
 import traceback
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import parse_qs, urlparse
 
 from src.automation import AutomationError, AutomationSession, MAX_TOOL_TEXT
 from src.emulator import external_emulator_addresses
@@ -508,11 +513,274 @@ class McpServer:
                     self._error(request.get("id"), -32603, f"Internal error: {exc}")
 
 
+class _ResponseBuffer:
+    """Capture one JSON-RPC response without touching stdout."""
+
+    def __init__(self) -> None:
+        self.parts: List[str] = []
+
+    def write(self, text: str) -> None:
+        self.parts.append(text)
+
+    def flush(self) -> None:
+        pass
+
+
+def process_request(session: AutomationSession, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Run one JSON-RPC request against the shared lab session."""
+    buffer = _ResponseBuffer()
+    McpServer(session, output_stream=buffer)._handle(request)
+    for line in "".join(buffer.parts).splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            payload = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(payload, dict):
+            return payload
+    return None
+
+
+class _McpHttpHandler(BaseHTTPRequestHandler):
+    server_version = f"app-kai-mcp/{VERSION}"
+    protocol_version = "HTTP/1.1"
+
+    @property
+    def mcp(self):
+        return self.server.mcp
+
+    def log_message(self, format: str, *args) -> None:
+        return
+
+    def _cors_origin(self) -> str:
+        origin = self.headers.get("Origin", "")
+        if not origin:
+            return ""
+        host = urlparse(origin).hostname or ""
+        return origin if host in ("127.0.0.1", "localhost", "::1") else ""
+
+    def _origin_allowed(self) -> bool:
+        return not self.headers.get("Origin") or bool(self._cors_origin())
+
+    def _send_json(self, code: int, payload: Dict[str, Any]) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        origin = self._cors_origin()
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_empty(self, code: int) -> None:
+        self.send_response(code)
+        self.send_header("Content-Length", "0")
+        origin = self._cors_origin()
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+        self.end_headers()
+
+    def _read_json(self) -> Optional[Dict[str, Any]]:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        raw = self.rfile.read(max(0, length))
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            self._send_json(
+                400,
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}},
+            )
+            return None
+        if not isinstance(payload, dict):
+            self._send_json(
+                400,
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}},
+            )
+            return None
+        return payload
+
+    def do_OPTIONS(self) -> None:
+        origin = self._cors_origin()
+        if origin:
+            self.send_response(204)
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Mcp-Session-Id, MCP-Protocol-Version")
+        else:
+            self.send_response(403)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_DELETE(self) -> None:
+        if not self._origin_allowed():
+            self._send_json(403, {"error": "origin not allowed"})
+            return
+        if urlparse(self.path).path == "/mcp":
+            self._send_empty(204)
+            return
+        self._send_json(404, {"error": "not found"})
+
+    def do_GET(self) -> None:
+        parsed = urlparse(self.path)
+        if parsed.path in ("/health", "/healthz"):
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "server": "app-kai",
+                    "version": VERSION,
+                    "protocol": PROTOCOL_VERSION,
+                    "transport": "http",
+                    "tools": len(TOOLS),
+                },
+            )
+            return
+        if parsed.path in ("/sse", "/mcp"):
+            self._stream_sse()
+            return
+        self._send_json(404, {"error": "not found", "paths": ["/mcp", "/sse", "/messages", "/health"]})
+
+    def do_POST(self) -> None:
+        if not self._origin_allowed():
+            self._send_json(403, {"error": "origin not allowed"})
+            return
+        parsed = urlparse(self.path)
+        request = self._read_json()
+        if request is None:
+            return
+        if parsed.path == "/mcp":
+            response = self.mcp.handle(request)
+            if response is None:
+                self._send_empty(202)
+            else:
+                self._send_json(200, response)
+            return
+        if parsed.path == "/messages":
+            session_id = ""
+            values = parse_qs(parsed.query).get("session_id") or []
+            if values:
+                session_id = values[0]
+            channel = self.mcp.sse_sessions.get(session_id)
+            if channel is None:
+                self._send_json(404, {"error": "unknown SSE session"})
+                return
+            response = self.mcp.handle(request)
+            if response is not None:
+                try:
+                    channel.put_nowait(response)
+                except queue.Full:
+                    pass
+            self._send_empty(202)
+            return
+        self._send_json(404, {"error": "not found"})
+
+    def _stream_sse(self) -> None:
+        session_id = uuid.uuid4().hex
+        channel: "queue.Queue[Dict[str, Any]]" = queue.Queue(maxsize=200)
+        self.mcp.sse_sessions[session_id] = channel
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        origin = self._cors_origin()
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+        self.end_headers()
+        try:
+            endpoint = f"/messages?session_id={session_id}"
+            self.wfile.write(
+                f"event: endpoint\ndata: {endpoint}\n\n".encode("utf-8")
+            )
+            self.wfile.flush()
+            while True:
+                try:
+                    payload = channel.get(timeout=15)
+                except queue.Empty:
+                    self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+                    continue
+                data = json.dumps(payload, ensure_ascii=False)
+                self.wfile.write(f"event: message\ndata: {data}\n\n".encode("utf-8"))
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            self.mcp.sse_sessions.pop(session_id, None)
+
+
+class McpHttpServer:
+    """Local Streamable HTTP + legacy SSE transport for one lab session."""
+
+    def __init__(
+        self,
+        session: AutomationSession,
+        host: str = "127.0.0.1",
+        port: int = 8765,
+    ) -> None:
+        self.session = session
+        self._lock = threading.Lock()
+        self.sse_sessions: Dict[str, "queue.Queue[Dict[str, Any]]"] = {}
+        self.httpd = ThreadingHTTPServer((host, port), _McpHttpHandler)
+        self.httpd.daemon_threads = True
+        self.httpd.mcp = self
+
+    @property
+    def host(self) -> str:
+        return str(self.httpd.server_address[0])
+
+    @property
+    def port(self) -> int:
+        return int(self.httpd.server_address[1])
+
+    @property
+    def url(self) -> str:
+        return f"http://{self.host}:{self.port}/mcp"
+
+    def handle(self, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            return process_request(self.session, request)
+
+    def serve_forever(self) -> None:
+        self.httpd.serve_forever(poll_interval=0.2)
+
+    def shutdown(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def _parse_http_address(value: str) -> tuple:
+    text = str(value or "").strip()
+    if not text:
+        return "127.0.0.1", 8765
+    if ":" not in text:
+        return "127.0.0.1", int(text)
+    host, _, port_text = text.rpartition(":")
+    return host or "127.0.0.1", int(port_text)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="app-kai MCP stdio server")
+    parser = argparse.ArgumentParser(description="app-kai MCP server (stdio or HTTP)")
     parser.add_argument("--adb", default="", help="explicit adb path")
     parser.add_argument("--serial", default="", help="initial device serial")
     parser.add_argument("--emulator", default="", help="explicit emulator executable")
+    parser.add_argument(
+        "--http",
+        nargs="?",
+        const="127.0.0.1:8765",
+        default="",
+        metavar="HOST:PORT",
+        help="serve Streamable HTTP + SSE instead of stdio (default 127.0.0.1:8765)",
+    )
     parser.add_argument("--version", action="version", version=f"app-kai MCP {VERSION}")
     return parser
 
@@ -535,6 +803,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     session = AutomationSession(adb_path=args.adb, serial=args.serial, on_event=lambda event: None)
     if args.emulator:
         session.emulator_path = args.emulator
+    if args.http:
+        host, port = _parse_http_address(args.http)
+        http_server = McpHttpServer(session, host=host, port=port)
+        print(f"app-kai MCP HTTP listening on {http_server.url}", file=sys.stderr, flush=True)
+        try:
+            http_server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            http_server.shutdown()
+            session.close()
+        return 0
     server = McpServer(session)
     try:
         server.serve_forever()

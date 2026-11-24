@@ -2,8 +2,15 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import urllib.error
+import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from src.automation import AutomationSession
+from src.mcp_server import McpHttpServer
 
 
 def _run_mcp(requests):
@@ -121,3 +128,68 @@ def test_mcp_forces_utf8_stdio_on_windows():
     assert proc.returncode == 0, proc.stderr.decode("utf-8", errors="replace")
     response = json.loads(proc.stdout.decode("utf-8"))
     assert "未知工具" in response["result"]["content"][0]["text"]
+
+
+def test_mcp_http_roundtrip():
+    session = AutomationSession(on_event=lambda event: None)
+    server = McpHttpServer(session, "127.0.0.1", 0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def post(request):
+        body = json.dumps(request, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            server.url,
+            data=body,
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=20) as response:
+            assert response.status == 200
+            return json.load(response)
+
+    try:
+        with urllib.request.urlopen(server.url.replace("/mcp", "/health"), timeout=5) as response:
+            health = json.load(response)
+        assert health["ok"] is True
+        assert health["tools"] == 33
+
+        evil = urllib.request.Request(
+            server.url,
+            data=b"{}",
+            headers={"Content-Type": "application/json", "Origin": "http://evil.example"},
+        )
+        try:
+            urllib.request.urlopen(evil, timeout=5)
+            raise AssertionError("cross-origin POST should be rejected")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 403
+
+        init = post(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2024-11-05", "capabilities": {}},
+            }
+        )
+        assert init["result"]["serverInfo"]["name"] == "app-kai"
+        assert init["result"]["protocolVersion"] == "2024-11-05"
+
+        tools = post({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        assert len(tools["result"]["tools"]) == 33
+
+        hooks = post(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "hooks_list", "arguments": {}},
+            }
+        )
+        result = hooks["result"]
+        assert result["isError"] is False
+        assert json.loads(result["content"][0]["text"])["hooks"]
+    finally:
+        server.shutdown()
+        session.close()
+        thread.join(timeout=5)

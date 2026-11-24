@@ -343,10 +343,20 @@ def detect_jadx(explicit: str = "") -> str:
             candidate = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), explicit)
             if os.path.isfile(candidate):
                 explicit = candidate
-    if explicit and os.path.isfile(explicit) and not explicit.lower().endswith(
-        (".apk", ".zip", ".jar", ".dex")
-    ):
-        return os.path.abspath(explicit)
+    if explicit:
+        if os.path.isfile(explicit) and not explicit.lower().endswith(
+            (".apk", ".zip", ".jar", ".dex")
+        ):
+            return os.path.abspath(explicit)
+        return ""
+    try:
+        from src.jadx_setup import find_bundled_jadx
+
+        bundled = find_bundled_jadx()
+        if bundled:
+            return bundled
+    except Exception:
+        pass
     for name in ("jadx.bat", "jadx", "jadx.cmd"):
         path = shutil.which(name)
         if path:
@@ -372,6 +382,7 @@ def decompile(
     else:
         command = [executable, "-d", output_dir, "--show-bad-code", apk_path]
     log("执行: " + " ".join(command))
+    started_ns = time.time_ns()
     try:
         proc = subprocess.run(
             command,
@@ -389,10 +400,26 @@ def decompile(
     output = proc.stdout.decode("utf-8", errors="replace") if proc.stdout else ""
     for line in output.splitlines()[-30:]:
         log(line)
+    java_files = 0
+    for root, _dirs, names in os.walk(output_dir):
+        for name in names:
+            if not name.endswith(".java"):
+                continue
+            try:
+                if os.stat(os.path.join(root, name)).st_mtime_ns >= started_ns:
+                    java_files += 1
+            except OSError:
+                pass
     if proc.returncode != 0:
+        if java_files:
+            log(
+                f"jadx 退出码 {proc.returncode}（部分类反编译失败），"
+                f"已生成 {java_files} 个 .java，按部分成功处理"
+            )
+            return True
         log(f"jadx 退出码 {proc.returncode}")
         return False
-    log("jadx 反编译完成")
+    log(f"jadx 反编译完成，生成 {java_files} 个 .java")
     return True
 
 
