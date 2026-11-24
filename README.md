@@ -1,0 +1,318 @@
+# app-kai
+
+面向 Android App 的安全调试桌面工具。界面参考同目录下的 `First`（微信小程序调试工具），功能针对 Android 重写：ADB 设备/应用管理、Frida 会话、Hook 脚本、API 捕获、APK 反编译与敏感信息扫描、Logcat，以及 **MCP 自动化** 与 **AVD 模拟器** 支持。
+
+> 仅用于已获得明确授权的应用与设备。请勿用于未授权的渗透、破解或数据获取。
+
+![控制台](docs/screenshots/control.png)
+
+## v1.1.0 更新
+
+- 新增 **AI 自动化 / MCP** 页面：复制 MCP 启动命令，查看项目内 adb、Frida 与 frida-server 状态。
+- 新增无第三方依赖的 MCP stdio 服务 `mcp_server.py`，向 Claude Desktop / Cursor / Cline 暴露 33 个工具。
+- 新增 `src/automation.py`：设备选择、应用安装/启动、Frida 会话、HTTP 捕获游标、Logcat 游标、UI 自动化、截图、APK 分析统一封装。
+- 新增 `src/emulator.py`：查找 Android SDK emulator、列出/启动/等待/停止 AVD，以及 MuMu、LDPlayer、Nox、BlueStacks 的 `adb connect` 地址。
+- 项目内自带 Windows `adb`（`platform-tools/`）与 frida-server 16.5.6 资产（`tools/frida-server/`，x86_64 / arm64）；运行时按设备 ABI 解压并推送。
+- 新增 `start_gui.bat` / `start_mcp.bat`，优先使用项目内 `.venv`。
+- 测试从 14 个增加到 29 个，覆盖 MCP JSON-RPC、模拟器解析、自动化缓冲区与 GUI 9 页构建。
+
+![AI 自动化 / 模拟器](docs/screenshots/mcp-emulator.png)
+
+## 功能
+
+- **控制台**：ADB 路径自动检测/手填、设备列表、Frida 连接、Spawn/Attach 会话、PID 与前台 Activity、frida-server 状态。
+- **应用管理**：第三方/系统应用列表、版本、APK 路径、筛选、启动、强制停止、填入目标、复制包名。
+- **Hook 脚本**：11 个内置 Frida 脚本，按 TLS / 反检测 / 网络 / 数据 / 组件分类；支持自动注入勾选、即时注入、卸载、编辑。
+- **脚本编辑器**：内置与自定义脚本编辑、新建、保存、另存为、Ctrl+S、运行到当前会话。
+- **API 捕获**：OkHttp 请求/响应完整捕获；HttpURLConnection 记录 URL/状态；表格 + 详情、cURL 复制、JSON 导出。
+- **APK 分析**：按包名拉取 base/split APK，可选 jadx 反编译；内置规则扫描 AccessKey、私钥、JWT、数据库连接串、硬编码密码、Bearer、Firebase、身份证、URL/IP 等；自动生成 `findings.json` 与 `report.html`；支持自定义规则 `patterns.json`。
+- **AI 自动化**：MCP 工具服务、AVD 启动、第三方模拟器连接、APK 安装、应用启动/停止、MCP 工作流提示。
+- **Logcat**：按 PID、Tag、文本、级别过滤，彩色显示，清空/导出。
+- **运行日志**：统一记录 ADB/Frida/Hook/分析事件，支持级别过滤、复制、导出。
+- 深色/浅色主题，配置自动保存到 `gui_config.json`。
+
+## 环境要求
+
+- Windows 10/11（其他桌面平台理论可用，路径与 adb 自动探测以 Windows 为主）
+- Python 3.9+
+- 项目内 `platform-tools/adb.exe` 已附带；也可使用系统 adb
+- Android 设备已开启 USB 调试
+- 运行 AVD 需要 Android Studio 的 **emulator** 组件与至少一个 system image；本仓库不附带 system image
+- 可选：JDK 8+ 与 [jadx](https://github.com/skylot/jadx)（反编译；未安装时直接扫描 APK）
+- 可选：Node.js（仅开发时用于 `node --check` 校验 Hook 脚本）
+
+## 安装
+
+推荐在项目内创建虚拟环境，避免污染系统 Python：
+
+```bat
+cd app-kai
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+已验证的依赖组合：
+
+```text
+PySide6-Essentials 6.7.3
+frida 16.5.6
+frida-tools 13.x
+pytest 8.4.2（仅测试）
+```
+
+项目自带：
+
+```text
+platform-tools/adb.exe                         # 官方 platform-tools，Windows
+tools/frida-server/frida-server-16.5.6-android-x86_64.xz
+tools/frida-server/frida-server-16.5.6-android-arm64.xz
+```
+
+## 准备 adb 与 frida-server
+
+1. 运行 `platform-tools\adb.exe devices`，确认设备显示为 `device`。
+2. 也可在应用中填写其他 `adb.exe` 路径，或设置 `PATH` / `ANDROID_SDK_ROOT`；应用优先使用项目内 adb。
+3. 查询本机 Frida 版本：
+
+   ```bash
+   .venv\Scripts\python.exe -c "import frida; print(frida.__version__)"
+   ```
+
+4. 将 `tools/frida-server/` 中对应 ABI 的 `.xz` 保持原样即可。MCP 的 `frida_server_start`（或 `capture_start` 的 `auto_start_server=true`）会自动解压到 `.build/`、`adb push` 到 `/data/local/tmp/frida-server` 并尝试启动。
+5. 必须拥有 root：模拟器可先 `adb root`；真机需要 `su`。无 root 设备请改用 frida-gadget，本工具默认按 frida-server 连接。
+
+手动启动等价命令：
+
+```bash
+adb push frida-server /data/local/tmp/frida-server
+adb shell chmod 755 /data/local/tmp/frida-server
+adb shell su -c "/data/local/tmp/frida-server &"
+```
+
+## 启动 GUI
+
+```bat
+start_gui.bat
+```
+
+或：
+
+```bash
+python main.py
+```
+
+启动后：
+
+1. 刷新设备，选择在线设备。
+2. 加载应用列表，选择包名（或直接输入）。
+3. 选择 `Spawn`（启动时注入）或 `Attach`（附加运行中进程）。
+4. 在 Hook 页面勾选自动脚本（默认不勾选，避免改变目标行为），或在会话启动后单独注入。
+5. 点击“启动调试”。API 捕获、Logcat 页面同步可用。
+6. APK 分析页输入包名，选择输出目录与 jadx，点击“拉取并分析”。
+
+## 模拟器
+
+### Android Studio AVD
+
+1. 安装 Android Studio，在 SDK Manager 中安装 **Android Emulator** 和一个 system image。
+2. 在 Device Manager 创建 AVD，或使用已有 AVD。
+3. 在「AI 自动化」页面填写/检测 `emulator.exe`，点击「刷新 AVD」。
+4. 选择 AVD，点击「启动模拟器」；工具会等待 `sys.boot_completed=1` 并把设备设为当前目标。
+5. 安装 APK、启动应用，再回到 Hook/API 捕获页面进行调试。
+
+也可以用 MCP：
+
+```json
+{"name": "emulator_list", "arguments": {}}
+{"name": "emulator_start", "arguments": {"avd": "Pixel_7_API_34", "wait": true}}
+{"name": "app_install", "arguments": {"apk_path": "C:/work/target.apk", "reinstall": true}}
+{"name": "app_launch", "arguments": {"package": "com.example.target"}}
+```
+
+### 第三方模拟器
+
+在「AI 自动化」页面填写地址并点击 `adb connect`，或直接执行：
+
+```bash
+adb connect 127.0.0.1:7555   # MuMu
+adb connect 127.0.0.1:5555   # LDPlayer / BlueStacks
+adb connect 127.0.0.1:62001  # Nox
+```
+
+连接成功后刷新设备列表即可。
+
+## MCP（AI 自动化）
+
+`mcp_server.py` 是**无额外 MCP SDK 依赖**的 stdio JSON-RPC 服务，默认协议版本 `2024-11-05`。先启动一次确认可用：
+
+```bat
+start_mcp.bat --version
+start_mcp.bat
+```
+
+服务启动后从 stdin 读取 JSON-RPC，stdout 只输出协议响应（日志走 stderr），可以直接被 MCP 客户端托管。
+
+### Claude Desktop 配置
+
+编辑 `%APPDATA%\Claude\claude_desktop_config.json`：
+
+```json
+{
+  "mcpServers": {
+    "app-kai": {
+      "command": "C:/path/to/app-kai/.venv/Scripts/python.exe",
+      "args": ["C:/path/to/app-kai/mcp_server.py"]
+    }
+  }
+}
+```
+
+没有 `.venv` 时把 `command` 换成 `python`。Windows 路径建议使用正斜杠；GUI「AI 自动化」页可直接复制本机完整命令。
+
+### Cursor / Cline 配置
+
+`.cursor/mcp.json` 或 Cline 的 MCP 设置使用同样的 `command` + `args` 结构即可。
+
+### MCP 工具
+
+| 分组 | 工具 |
+|---|---|
+| 环境 | `system_status`、`adb_devices`、`select_device`、`adb_connect`、`adb_shell` |
+| 模拟器 | `emulator_list`、`emulator_start`、`emulator_wait`、`emulator_stop` |
+| 应用 | `app_list`、`app_details`、`app_install`、`app_launch`、`app_stop` |
+| Frida | `hooks_list`、`frida_server_start`、`frida_session_start`、`frida_script_load`、`frida_session_stop` |
+| 捕获 | `capture_start`、`capture_poll`、`capture_stop` |
+| 日志 | `logcat_start`、`logcat_poll`、`logcat_stop` |
+| APK | `apk_pull`、`apk_analyze` |
+| UI | `ui_dump`、`ui_tap`、`ui_text`、`ui_swipe`、`screen_capture` |
+| 提示 | `pentest_workflow` |
+
+`capture_poll` 与 `logcat_poll` 使用游标：把上次返回的 `cursor` 作为下一次 `after`，避免重复读取。
+
+### AI 渗透测试工作流
+
+```text
+system_status → adb_devices
+→ emulator_start(avd, wait=true) 或 adb_connect(127.0.0.1:7555)
+→ app_install(apk_path) → app_launch(package)
+→ capture_start(package, mode="spawn")
+→ 用户操作 App 触发 API；或 ui_dump / ui_tap / ui_text 驱动
+→ capture_poll(after=cursor) / logcat_poll(after=cursor)
+→ screen_capture / ui_dump 取证
+→ apk_pull(package) → apk_analyze(package, use_jadx=true)
+→ capture_stop / logcat_stop
+```
+
+MCP 调用示例：
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"system_status","arguments":{}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"capture_start","arguments":{"package":"com.example.target","mode":"spawn"}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"capture_poll","arguments":{"after":0,"limit":50}}}
+```
+
+## 内置 Hook 脚本
+
+| 脚本 | 作用 |
+|---|---|
+| `universal_ssl_bypass.js` | TrustManager / OkHttp CertificatePinner / HostnameVerifier / OpenSSL 校验绕过 |
+| `root_bypass.js` | su/Magisk 路径、Build 属性、root 包查询隐藏 |
+| `anti_debug.js` | `isDebuggerConnected` / `waitForDebugger` / 调试属性 |
+| `http_trace.js` | OkHttp 完整请求响应；HttpURLConnection 记录 |
+| `ssl_plaintext.js` | `SSL_read` / `SSL_write` 明文（Flutter/Cronet/BoringSSL） |
+| `native_io.js` | libc 文件打开与网络连接目标 |
+| `crypto_trace.js` | Cipher / MessageDigest / Mac / Base64 |
+| `sharedprefs_trace.js` | SharedPreferences 读写 |
+| `sqlite_trace.js` | SQLite 查询与写入 |
+| `webview_debug.js` | WebView 调试开关、URL、JS 接口 |
+| `intent_trace.js` | Activity/Service/Broadcast Intent |
+
+脚本的 `send({type: ...})` 消息会进入运行日志或 API 捕获。自定义脚本放入 `hook_scripts/` 即会自动出现在列表。
+
+## 自定义扫描规则
+
+在项目根目录创建 `patterns.json`：
+
+```json
+{
+  "内部 API 域名": {
+    "regex": "https://api\\.internal\\.example\\.com[^\\s\"']*",
+    "severity": "high",
+    "description": "内部 API 地址"
+  }
+}
+```
+
+键名为规则名，`regex` 为 Python 正则，`severity` 可取 critical/high/medium/low/info。
+
+## 输出结构
+
+```text
+analysis/<package>/
+├── apk/                 # 拉取的 base.apk / split APK
+├── jadx/                # jadx 反编译结果（启用且成功时）
+├── findings.json        # 结构化结果
+└── report.html          # 可浏览报告
+```
+
+MCP 截图保存在 `analysis/screenshots/`，模拟器日志在 `analysis/emulator.log`。
+
+## 项目结构
+
+```text
+app-kai/
+├── main.py              # GUI 入口
+├── mcp_server.py        # MCP stdio 入口
+├── start_gui.bat        # 优先使用 .venv 启动 GUI
+├── start_mcp.bat        # 优先使用 .venv 启动 MCP
+├── gui.py               # 主窗口与 9 个页面
+├── src/
+│   ├── adb.py           # ADB 封装与输出解析
+│   ├── automation.py    # GUI/MCP 共用自动化会话
+│   ├── emulator.py      # AVD 与第三方模拟器
+│   ├── mcp_server.py    # 33 个 MCP 工具与 JSON-RPC
+│   ├── frida_manager.py # Frida 会话/脚本生命周期
+│   ├── hook_catalog.py  # Hook 脚本元数据
+│   ├── apk_analysis.py  # 拉取、jadx、规则扫描、报告
+│   └── ui_theme.py      # 主题、QSS、通用控件
+├── platform-tools/      # 项目内 adb
+├── tools/frida-server/  # frida-server 16.5.6 xz 资产
+├── hook_scripts/        # Frida JavaScript
+├── docs/screenshots/    # README 截图
+├── tests/               # 单元、MCP 与 GUI 冒烟测试
+├── analysis/            # 默认输出目录
+└── gui_config.json      # 本地配置（设备序列号等，已 gitignore）
+```
+
+## 测试
+
+```bash
+.venv\Scripts\python.exe -m pytest -q
+```
+
+当前覆盖：
+
+- ADB 输出解析、应用列表/详情、端口与设备状态。
+- APK 拉取目录、规则扫描、JSON/HTML 报告、自定义规则。
+- Hook 脚本发现与 JavaScript 语法。
+- `EventBuffer` 游标/上限、frida-server ABI 映射、无设备时 `status()`。
+- emulator 路径、AVD 列表解析、boot 轮询、第三方地址。
+- MCP 子进程 `initialize` / `tools/list` / `tools/call` 的真实 JSON-RPC 往返。
+- GUI 9 页构建、主题切换、MCP 命令显示。
+
+GUI 冒烟测试使用 Qt offscreen 平台，无需显示器：
+
+```bash
+QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smoke.py -q
+```
+
+## 已知限制
+
+- **当前开发环境没有真机/AVD**：自动化测试覆盖 MCP 协议、解析与 GUI 构建；真实 frida-server 注入、模拟器引导和厂商加固 App 需在设备上复测。
+- SSL Pinning 绕过只覆盖常见 Java/OkHttp/OpenSSL 路径；证书固定写在 Native 自定义逻辑、双向认证或服务端校验时无效。
+- APK 分析是静态正则扫描，存在误报/漏报；混淆、加固、运行时解密的内容无法覆盖。
+- jadx 反编译大 APK 可能耗时较长，取消操作只在扫描阶段立即生效，无法中断 jadx 子进程。
+- `Attach` 依赖目标进程可见且允许 ptrace；部分应用的反调试会导致附加失败。
+- AVD 需要自行安装 emulator 与 system image；仓库只带 adb 与 frida-server 资产，不带 Android 系统镜像。
+- MCP 的 `adb_shell` 能力较强，请只在授权设备上使用；服务本身不做权限沙箱。

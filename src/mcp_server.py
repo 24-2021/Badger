@@ -1,0 +1,528 @@
+"""Minimal, dependency-free MCP stdio server for app-kai.
+
+Protocol: JSON-RPC 2.0 over newline-delimited stdio, compatible with MCP
+2024-11-05 / 2025-03-26 clients.  The server keeps one Android lab session
+alive so an AI can select a device, install and launch an app, attach Frida,
+poll captured HTTP traffic, inspect logcat, drive the UI and analyze APKs.
+
+Run: python mcp_server.py
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import traceback
+from typing import Any, Callable, Dict, List, Optional
+
+from src.automation import AutomationError, AutomationSession, MAX_TOOL_TEXT
+from src.emulator import external_emulator_addresses
+
+VERSION = "1.1.0"
+PROTOCOL_VERSION = "2024-11-05"
+
+
+def _schema(properties: Optional[Dict[str, Any]] = None, required: Optional[List[str]] = None) -> Dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": properties or {},
+        "required": required or [],
+        "additionalProperties": False,
+    }
+
+
+def _str(description: str) -> Dict[str, str]:
+    return {"type": "string", "description": description}
+
+
+def _int(description: str, default: Optional[int] = None) -> Dict[str, Any]:
+    item: Dict[str, Any] = {"type": "integer", "description": description}
+    if default is not None:
+        item["default"] = default
+    return item
+
+
+def _bool(description: str, default: bool = False) -> Dict[str, Any]:
+    return {"type": "boolean", "description": description, "default": default}
+
+
+def _tool(name: str, description: str, schema: Dict[str, Any]) -> Dict[str, Any]:
+    return {"name": name, "description": description, "inputSchema": schema}
+
+
+TOOLS = [
+    _tool(
+        "system_status",
+        "Show bundled adb/frida paths, versions, connected devices and current session state. Call this first.",
+        _schema(),
+    ),
+    _tool("adb_devices", "List adb devices and their authorization state.", _schema()),
+    _tool(
+        "select_device",
+        "Select an online device by serial for all following tools.",
+        _schema({"serial": _str("adb serial, e.g. emulator-5554")}, ["serial"]),
+    ),
+    _tool(
+        "adb_connect",
+        "Connect adb to a TCP emulator/device, e.g. MuMu 127.0.0.1:7555, LDPlayer 127.0.0.1:5555.",
+        _schema({"address": _str("host:port")}, ["address"]),
+    ),
+    _tool(
+        "emulator_list",
+        "List local Android AVDs and common third-party emulator adb addresses.",
+        _schema(),
+    ),
+    _tool(
+        "emulator_start",
+        "Start an Android AVD. Set wait=true to block until sys.boot_completed=1.",
+        _schema(
+            {
+                "avd": _str("AVD name from emulator_list"),
+                "no_window": _bool("Run headless (no emulator window)", False),
+                "wipe_data": _bool("Wipe AVD user data before boot", False),
+                "wait": _bool("Wait for boot before returning", False),
+                "timeout": _int("Boot timeout in seconds", 180),
+            },
+            ["avd"],
+        ),
+    ),
+    _tool(
+        "emulator_wait",
+        "Wait for a running emulator to finish booting and select it.",
+        _schema({"serial": _str("optional emulator serial"), "timeout": _int("timeout seconds", 180)}),
+    ),
+    _tool(
+        "emulator_stop",
+        "Shut down a local AVD (`adb emu kill`).",
+        _schema({"serial": _str("emulator serial; defaults to selected")}),
+    ),
+    _tool(
+        "app_list",
+        "List installed packages on the selected device. System apps are hidden by default.",
+        _schema({"include_system": _bool("include system packages", False)}),
+    ),
+    _tool(
+        "app_details",
+        "Return version, code path, install times, PID and foreground state for one package.",
+        _schema({"package": _str("Android package name")}, ["package"]),
+    ),
+    _tool(
+        "app_install",
+        "Install a local APK (or .apks) on the selected emulator/device with -r.",
+        _schema(
+            {"apk_path": _str("absolute or project-relative path"), "reinstall": _bool("replace existing", True)},
+            ["apk_path"],
+        ),
+    ),
+    _tool(
+        "app_launch",
+        "Launch an installed package and return its PID.",
+        _schema({"package": _str("Android package name")}, ["package"]),
+    ),
+    _tool(
+        "app_stop",
+        "Force-stop an installed package.",
+        _schema({"package": _str("Android package name")}, ["package"]),
+    ),
+    _tool("hooks_list", "List Frida hook scripts available to the AI.", _schema()),
+    _tool(
+        "frida_server_start",
+        "Deploy and start the bundled frida-server matching the device ABI (may require adb root/su).",
+        _schema({"auto_root": _bool("try adb root first", True)}),
+    ),
+    _tool(
+        "frida_session_start",
+        "Spawn or attach Frida, optionally loading hook scripts by filename.",
+        _schema(
+            {
+                "package": _str("target package"),
+                "mode": {"type": "string", "enum": ["spawn", "attach"], "default": "spawn"},
+                "scripts": {"type": "array", "items": {"type": "string"}, "description": "hook filenames"},
+                "auto_start_server": _bool("deploy/start bundled frida-server if needed", True),
+            },
+            ["package"],
+        ),
+    ),
+    _tool(
+        "frida_script_load",
+        "Load another hook script, or inline JavaScript source, into the active Frida session.",
+        _schema({"name": _str("hook filename or inline name"), "source": _str("optional inline JavaScript")}, ["name"]),
+    ),
+    _tool("frida_session_stop", "Detach the Frida session and unload all scripts.", _schema()),
+    _tool(
+        "capture_start",
+        "Start a Frida session with http_trace.js and SSL bypass, clearing the capture buffer.",
+        _schema(
+            {
+                "package": _str("target package"),
+                "mode": {"type": "string", "enum": ["spawn", "attach"], "default": "spawn"},
+                "scripts": {"type": "array", "items": {"type": "string"}, "description": "override hook list"},
+                "auto_start_server": _bool("deploy/start frida-server", True),
+            },
+            ["package"],
+        ),
+    ),
+    _tool(
+        "capture_poll",
+        "Read captured HTTP events incrementally. Pass the previous cursor as `after`.",
+        _schema({"after": _int("last cursor", 0), "limit": _int("max events", 100)}),
+    ),
+    _tool("capture_stop", "Stop the Frida capture session (buffered events are kept).", _schema()),
+    _tool(
+        "logcat_start",
+        "Start streaming logcat with optional package/PID/level/tag/text filters.",
+        _schema(
+            {
+                "package": _str("resolve PID for this package"),
+                "pid": _int("PID filter"),
+                "min_level": {"type": "string", "enum": ["V", "D", "I", "W", "E", "F"], "default": "V"},
+                "tag": _str("tag substring"),
+                "text": _str("message substring"),
+            }
+        ),
+    ),
+    _tool(
+        "logcat_poll",
+        "Read logcat events incrementally; pass the last cursor as `after`.",
+        _schema({"after": _int("last cursor", 0), "limit": _int("max lines", 200)}),
+    ),
+    _tool("logcat_stop", "Stop the background logcat stream.", _schema()),
+    _tool(
+        "apk_pull",
+        "Pull every base/split APK of an installed package into analysis/<package>/apk.",
+        _schema({"package": _str("Android package name"), "output_dir": _str("optional output directory")}, ["package"]),
+    ),
+    _tool(
+        "apk_analyze",
+        "Pull (optional), optionally jadx-decompile, scan secrets and write findings.json/report.html.",
+        _schema(
+            {
+                "package": _str("package to pull, optional if apk_path is set"),
+                "apk_path": _str("local APK file or directory"),
+                "output_dir": _str("output directory"),
+                "use_jadx": _bool("use jadx when available", True),
+                "jadx_path": _str("explicit jadx executable"),
+                "top": _int("number of findings to return", 40),
+            }
+        ),
+    ),
+    _tool(
+        "ui_dump",
+        "Dump the current Android UI hierarchy to XML and return it (uiautomator).",
+        _schema(),
+    ),
+    _tool(
+        "ui_tap",
+        "Tap screen coordinates.",
+        _schema({"x": _int("x"), "y": _int("y")}, ["x", "y"]),
+    ),
+    _tool("ui_text", "Type text into the focused input field.", _schema({"text": _str("text to type")}, ["text"])),
+    _tool(
+        "ui_swipe",
+        "Swipe between two screen coordinates.",
+        _schema(
+            {
+                "x1": _int("start x"),
+                "y1": _int("start y"),
+                "x2": _int("end x"),
+                "y2": _int("end y"),
+                "duration_ms": _int("duration", 300),
+            },
+            ["x1", "y1", "x2", "y2"],
+        ),
+    ),
+    _tool(
+        "screen_capture",
+        "Capture a PNG screenshot. Returned as an MCP image plus a saved path.",
+        _schema(),
+    ),
+    _tool(
+        "adb_shell",
+        "Run an adb shell command on the selected device (advanced/authorized testing only).",
+        _schema({"command": _str("shell command"), "timeout": _int("seconds", 60)}, ["command"]),
+    ),
+    _tool(
+        "pentest_workflow",
+        "Return the recommended authorized workflow for emulator + Frida + AI API capture.",
+        _schema(),
+    ),
+]
+
+
+class Client:
+    def __init__(self, session: AutomationSession):
+        self.session = session
+
+    def dispatch(self, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Return an MCP tool result payload."""
+        handlers: Dict[str, Callable[[], Dict[str, Any]]] = {
+            "system_status": lambda: self.session.status(),
+            "adb_devices": lambda: self.session.list_devices(),
+            "select_device": lambda: self._select(args),
+            "adb_connect": lambda: self.session.connect_device(str(args.get("address", ""))),
+            "emulator_list": lambda: self._emulators(),
+            "emulator_start": lambda: self.session.start_emulator(
+                str(args.get("avd", "")),
+                bool(args.get("no_window", False)),
+                bool(args.get("wipe_data", False)),
+                bool(args.get("wait", False)),
+                int(args.get("timeout", 180)),
+            ),
+            "emulator_wait": lambda: self.session.wait_emulator(
+                int(args.get("timeout", 180)), str(args.get("serial", ""))
+            ),
+            "emulator_stop": lambda: self.session.stop_emulator(str(args.get("serial", ""))),
+            "app_list": lambda: self.session.list_apps(bool(args.get("include_system", False))),
+            "app_details": lambda: self.session.app_details(str(args.get("package", ""))),
+            "app_install": lambda: self.session.install_app(
+                str(args.get("apk_path", "")), bool(args.get("reinstall", True))
+            ),
+            "app_launch": lambda: self.session.launch_app(str(args.get("package", ""))),
+            "app_stop": lambda: self.session.stop_app(str(args.get("package", ""))),
+            "hooks_list": lambda: self.session.hooks(),
+            "frida_server_start": lambda: self.session.ensure_frida_server(bool(args.get("auto_root", True))),
+            "frida_session_start": lambda: self.session.start_session(
+                str(args.get("package", "")),
+                str(args.get("mode", "spawn")),
+                args.get("scripts") or [],
+                bool(args.get("auto_start_server", True)),
+            ),
+            "frida_script_load": lambda: self.session.inject_script(
+                str(args.get("name", "")), str(args.get("source", ""))
+            ),
+            "frida_session_stop": lambda: self.session.stop_session(),
+            "capture_start": lambda: self.session.start_capture(
+                str(args.get("package", "")),
+                str(args.get("mode", "spawn")),
+                args.get("scripts") or None,
+                bool(args.get("auto_start_server", True)),
+            ),
+            "capture_poll": lambda: self.session.capture_poll(
+                int(args.get("after", 0)), int(args.get("limit", 100))
+            ),
+            "capture_stop": lambda: self.session.stop_capture(),
+            "logcat_start": lambda: self.session.start_logcat(
+                str(args.get("package", "")),
+                args.get("pid"),
+                str(args.get("min_level", "V")),
+                str(args.get("tag", "")),
+                str(args.get("text", "")),
+            ),
+            "logcat_poll": lambda: self.session.poll_logcat(
+                int(args.get("after", 0)), int(args.get("limit", 200))
+            ),
+            "logcat_stop": lambda: self.session.stop_logcat(),
+            "apk_pull": lambda: self.session.pull_apks(
+                str(args.get("package", "")), str(args.get("output_dir", ""))
+            ),
+            "apk_analyze": lambda: self.session.analyze_apk(
+                str(args.get("package", "")),
+                str(args.get("apk_path", "")),
+                str(args.get("output_dir", "")),
+                bool(args.get("use_jadx", True)),
+                str(args.get("jadx_path", "")),
+                int(args.get("top", 40)),
+            ),
+            "ui_dump": lambda: self.session.ui_dump(),
+            "ui_tap": lambda: self.session.ui_tap(int(args.get("x", 0)), int(args.get("y", 0))),
+            "ui_text": lambda: self.session.ui_text(str(args.get("text", ""))),
+            "ui_swipe": lambda: self.session.ui_swipe(
+                int(args.get("x1", 0)),
+                int(args.get("y1", 0)),
+                int(args.get("x2", 0)),
+                int(args.get("y2", 0)),
+                int(args.get("duration_ms", 300)),
+            ),
+            "adb_shell": lambda: self.session.shell(
+                str(args.get("command", "")), int(args.get("timeout", 60))
+            ),
+            "pentest_workflow": lambda: self._workflow(),
+        }
+        handler = handlers.get(name)
+        if handler is None:
+            raise AutomationError(f"未知工具: {name}")
+        return handler()
+
+    def _select(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        serial = self.session.set_serial(str(args.get("serial", "")))
+        devices = self.session.list_devices()
+        return {"selected_serial": serial, "devices": devices.get("devices", [])}
+
+    def _emulators(self) -> Dict[str, Any]:
+        info = self.session.list_emulators()
+        info["common_addresses"] = external_emulator_addresses()
+        return info
+
+    def _workflow(self) -> Dict[str, Any]:
+        return {
+            "authorization": "Only test apps you own or have written permission to assess.",
+            "steps": [
+                "system_status → adb_devices",
+                "emulator_list → emulator_start(avd, wait=true) 或 adb_connect(127.0.0.1:7555)",
+                "app_install(apk_path) → app_launch(package)",
+                "capture_start(package, mode='spawn') — 等待 Frida 注入",
+                "用户操作 App 触发 API；或 ui_dump/ui_tap/ui_text 驱动界面",
+                "capture_poll(after=cursor) 读取 HTTP 请求/响应",
+                "logcat_start(package) → 复现后再 logcat_poll(after=cursor)",
+                "screen_capture / ui_dump 获取视觉与控件证据",
+                "apk_pull(package) → apk_analyze(package, use_jadx=true)",
+                "capture_stop / logcat_stop → 生成 findings.json/report.html",
+            ],
+            "notes": [
+                "capture_start 默认加载 http_trace.js 与 universal_ssl_bypass.js。",
+                "Frida 需要设备 root；模拟器可 adb root，真机需要 su 或已授权 frida-server。",
+                "服务端证书固定、Native 校验与不可绕过的反调试不在通用脚本保证范围内。",
+            ],
+        }
+
+
+class McpServer:
+    def __init__(self, session: AutomationSession, input_stream=None, output_stream=None):
+        self.session = session
+        self.client = Client(session)
+        self.input = input_stream or sys.stdin
+        self.output = output_stream or sys.stdout
+        self._initialized = False
+
+    def _write(self, payload: Dict[str, Any]) -> None:
+        self.output.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        self.output.flush()
+
+    def _error(self, msg_id: Any, code: int, message: str) -> None:
+        self._write({"jsonrpc": "2.0", "id": msg_id, "error": {"code": code, "message": message}})
+
+    def _tool_result(self, msg_id: Any, payload: Dict[str, Any], is_error: bool = False) -> None:
+        text = json.dumps(payload, ensure_ascii=False, indent=2, default=str)
+        if len(text) > MAX_TOOL_TEXT:
+            text = text[:MAX_TOOL_TEXT] + "\n...[truncated]"
+        content: List[Dict[str, Any]] = [{"type": "text", "text": text}]
+        self._write(
+            {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "result": {
+                    "content": content,
+                    "structuredContent": payload,
+                    "isError": bool(is_error),
+                },
+            }
+        )
+
+    def _handle(self, request: Dict[str, Any]) -> None:
+        msg_id = request.get("id")
+        method = str(request.get("method", ""))
+        params = request.get("params") or {}
+        if method == "initialize":
+            self._initialized = True
+            self._write(
+                {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "result": {
+                        "protocolVersion": PROTOCOL_VERSION,
+                        "capabilities": {"tools": {"listChanged": False}},
+                        "serverInfo": {"name": "app-kai", "version": VERSION},
+                        "instructions": "Android app security lab. Authorized testing only. Call system_status, then pentest_workflow.",
+                    },
+                }
+            )
+            return
+        if method == "notifications/initialized":
+            return
+        if method == "ping":
+            self._write({"jsonrpc": "2.0", "id": msg_id, "result": {}})
+            return
+        if method == "tools/list":
+            self._write({"jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOLS}})
+            return
+        if method == "resources/list":
+            self._write({"jsonrpc": "2.0", "id": msg_id, "result": {"resources": []}})
+            return
+        if method == "prompts/list":
+            self._write({"jsonrpc": "2.0", "id": msg_id, "result": {"prompts": []}})
+            return
+        if method == "tools/call":
+            name = str(params.get("name", ""))
+            args = params.get("arguments") or {}
+            if not isinstance(args, dict):
+                self._tool_result(msg_id, {"error": "arguments 必须是对象"}, True)
+                return
+            try:
+                payload = self.client.dispatch(name, args)
+                if name == "screen_capture" and isinstance(payload, dict):
+                    path = str(payload.get("path", ""))
+                    data = ""
+                    try:
+                        import base64
+
+                        with open(path, "rb") as handle:
+                            data = base64.b64encode(handle.read()).decode("ascii")
+                    except OSError:
+                        pass
+                    content = [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]
+                    if data:
+                        content.append({"type": "image", "data": data, "mimeType": "image/png"})
+                    self._write(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": msg_id,
+                            "result": {"content": content, "structuredContent": payload, "isError": False},
+                        }
+                    )
+                    return
+                self._tool_result(msg_id, payload)
+            except Exception as exc:
+                message = str(exc) or type(exc).__name__
+                self._tool_result(msg_id, {"error": message, "tool": name}, True)
+            return
+        if msg_id is None:
+            return
+        self._error(msg_id, -32601, f"Method not found: {method}")
+
+    def serve_forever(self) -> None:
+        for raw in self.input:
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                request = json.loads(line)
+            except ValueError:
+                self._error(None, -32700, "Parse error")
+                continue
+            if not isinstance(request, dict):
+                self._error(None, -32600, "Invalid Request")
+                continue
+            try:
+                self._handle(request)
+            except Exception as exc:
+                if request.get("id") is not None:
+                    self._error(request.get("id"), -32603, f"Internal error: {exc}")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="app-kai MCP stdio server")
+    parser.add_argument("--adb", default="", help="explicit adb path")
+    parser.add_argument("--serial", default="", help="initial device serial")
+    parser.add_argument("--emulator", default="", help="explicit emulator executable")
+    parser.add_argument("--version", action="version", version=f"app-kai MCP {VERSION}")
+    return parser
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    args = build_parser().parse_args(argv)
+    session = AutomationSession(adb_path=args.adb, serial=args.serial, on_event=lambda event: None)
+    if args.emulator:
+        session.emulator_path = args.emulator
+    server = McpServer(session)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        session.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

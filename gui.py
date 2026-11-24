@@ -1,0 +1,2913 @@
+"""app-kai — Android application security debugging GUI."""
+from __future__ import annotations
+
+import json
+import os
+import queue
+import sys
+import threading
+import time
+import traceback
+from datetime import datetime
+
+from PySide6.QtCore import QTimer, Qt, QUrl
+from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QHeaderView,
+    QInputDialog,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QPlainTextEdit,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from src.adb import Adb, AdbError, PackageInfo, find_adb, valid_package
+from src.automation import frida_module_version, frida_server_assets
+from src.apk_analysis import (
+    AnalysisResult,
+    Finding,
+    analyze,
+    detect_jadx,
+    export_html,
+    export_json,
+    load_custom_rules,
+)
+from src.emulator import (
+    EmulatorError,
+    external_emulator_addresses,
+    find_emulator,
+    install_apk,
+    list_avds,
+    start_avd,
+    stop_emulator,
+    wait_for_boot,
+)
+from src.frida_manager import FridaError, FridaManager
+from src.hook_catalog import HookInfo, discover_hooks, read_script
+from src.ui_theme import (
+    AnimatedStackedWidget,
+    LogView,
+    StatusDot,
+    THEMES,
+    build_qss,
+    configure_fonts,
+    make_button,
+    make_card,
+    make_entry,
+    make_label,
+    mono_font,
+    ui_font,
+)
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if getattr(sys, "frozen", False):
+    BASE_DIR = os.path.dirname(sys.executable)
+HOOK_DIR = os.path.join(BASE_DIR, "hook_scripts")
+ANALYSIS_DIR = os.path.join(BASE_DIR, "analysis")
+CUSTOM_RULES_FILE = os.path.join(BASE_DIR, "patterns.json")
+CONFIG_FILE = os.path.join(BASE_DIR, "gui_config.json")
+
+os.makedirs(HOOK_DIR, exist_ok=True)
+os.makedirs(ANALYSIS_DIR, exist_ok=True)
+
+DEFAULT_CONFIG = {
+    "theme": "dark",
+    "adb_path": "",
+    "jadx_path": "",
+    "emulator_path": "",
+    "output_dir": ANALYSIS_DIR,
+    "device_serial": "",
+    "last_package": "",
+    "spawn_mode": True,
+    "auto_hooks": [],
+    "logcat_level": "V",
+    "font_ui": "Microsoft YaHei UI" if sys.platform != "darwin" else "PingFang SC",
+    "font_ui_size": 9,
+    "font_mono": "Consolas" if sys.platform != "darwin" else "Menlo",
+    "font_mono_size": 9,
+}
+
+MENU = [
+    ("control", "◉", "控制台"),
+    ("apps", "▦", "应用管理"),
+    ("hook", "◈", "Hook 脚本"),
+    ("editor", "✎", "脚本编辑器"),
+    ("capture", "⇄", "API 捕获"),
+    ("analysis", "◆", "APK 分析"),
+    ("auto", "⌘", "AI 自动化"),
+    ("logcat", "≣", "Logcat"),
+    ("logs", "≡", "运行日志"),
+]
+
+
+def load_config() -> dict:
+    config = dict(DEFAULT_CONFIG)
+    try:
+        with open(CONFIG_FILE, "r", encoding="utf-8") as handle:
+            stored = json.load(handle)
+        if isinstance(stored, dict):
+            config.update(stored)
+    except (OSError, ValueError):
+        pass
+    return config
+
+
+def save_config(config: dict) -> None:
+    try:
+        with open(CONFIG_FILE, "w", encoding="utf-8") as handle:
+            json.dump(config, handle, ensure_ascii=False, indent=2)
+    except OSError:
+        pass
+
+
+class App(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self._cfg = load_config()
+        configure_fonts(
+            self._cfg.get("font_ui", ""),
+            self._cfg.get("font_mono", ""),
+            self._cfg.get("font_ui_size", 9),
+            self._cfg.get("font_mono_size", 9),
+        )
+        self._theme_name = self._cfg.get("theme", "dark")
+        if self._theme_name not in THEMES:
+            self._theme_name = "dark"
+
+        self.setWindowTitle("app-kai · Android 安全调试")
+        icon_path = os.path.join(BASE_DIR, "icon.svg")
+        if os.path.exists(icon_path):
+            self.setWindowIcon(QIcon(icon_path))
+        self.resize(1220, 780)
+        self.setMinimumSize(1000, 620)
+
+        self._q: "queue.Queue[dict]" = queue.Queue()
+        self._frida = FridaManager(self._q.put)
+        self._adb = Adb(self._cfg.get("adb_path", ""), self._cfg.get("device_serial", ""))
+        self._devices = []
+        self._last_device_sig = None
+        self._last_frida_msg = ""
+        self._packages: list[PackageInfo] = []
+        self._serial = ""
+        self._session_active = False
+        self._session_info = {}
+        self._stop_requested = False
+        self._current_pid = None
+        self._foreground = ""
+
+        self._busy: set[str] = set()
+        self._hooks: list[HookInfo] = []
+        self._auto_hooks = set(self._cfg.get("auto_hooks", []))
+        self._injected: set[str] = set()
+        self._hook_rows = {}
+        self._hooks_loading = False
+
+        self._captures: list[dict] = []
+        self._capture_selected = -1
+        self._analysis_result: AnalysisResult | None = None
+        self._analysis_cancel = threading.Event()
+        self._analysis_target = ""
+        self._analysis_apks: list[str] = []
+        self._findings: list[Finding] = []
+
+        self._logcat_stop = threading.Event()
+        self._logcat_thread = None
+        self._logcat_proc = {}
+
+        self._editor_path = ""
+        self._editor_dirty = False
+        self._rebuilding_hooks = False
+
+        os.makedirs(ANALYSIS_DIR, exist_ok=True)
+        os.makedirs(HOOK_DIR, exist_ok=True)
+        self._build()
+        self.setStyleSheet(build_qss(self._theme_name))
+        self._show("control")
+        self._refresh_hooks()
+        self._refresh_editor_files()
+        self._update_theme_label()
+
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start(80)
+
+        if self._cfg.get("adb_path"):
+            self._adb_path_ent.setText(self._cfg["adb_path"])
+        self._refresh_devices()
+
+    # ──────────────────────────────────────────────────────────────
+    # Layout
+    # ──────────────────────────────────────────────────────────────
+
+    def _build(self) -> None:
+        self._page_map = {}
+        central = QWidget()
+        central.setObjectName("central")
+        self.setCentralWidget(central)
+        root = QHBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        root.addWidget(self._build_sidebar())
+
+        divider = QFrame()
+        divider.setObjectName("vline")
+        divider.setFixedWidth(1)
+        divider.setStyleSheet(f"background:{THEMES[self._theme_name]['border']};")
+        root.addWidget(divider)
+
+        right = QWidget()
+        right_lay = QVBoxLayout(right)
+        right_lay.setContentsMargins(0, 0, 0, 0)
+        right_lay.setSpacing(0)
+
+        header = QWidget()
+        header.setObjectName("header")
+        header.setFixedHeight(66)
+        header_lay = QHBoxLayout(header)
+        header_lay.setContentsMargins(26, 0, 26, 0)
+        header_lay.setSpacing(10)
+        title_box = QVBoxLayout()
+        title_box.setSpacing(0)
+        self._page_title = QLabel("")
+        self._page_title.setObjectName("page_title")
+        self._page_sub = QLabel("")
+        self._page_sub.setObjectName("page_sub")
+        title_box.addWidget(self._page_title)
+        title_box.addWidget(self._page_sub)
+        header_lay.addLayout(title_box)
+        header_lay.addStretch()
+        self._header_badge = QLabel("Frida + ADB")
+        self._header_badge.setProperty("class", "badge")
+        header_lay.addWidget(self._header_badge)
+        right_lay.addWidget(header)
+
+        line = QFrame()
+        line.setObjectName("hline")
+        line.setFixedHeight(1)
+        right_lay.addWidget(line)
+
+        self._stack = AnimatedStackedWidget()
+        right_lay.addWidget(self._stack, 1)
+        root.addWidget(right, 1)
+
+        self._build_control()
+        self._build_apps()
+        self._build_hooks()
+        self._build_editor()
+        self._build_capture()
+        self._build_analysis()
+        self._build_auto()
+        self._build_logcat()
+        self._build_logs()
+
+    def _build_sidebar(self) -> QFrame:
+        c = THEMES[self._theme_name]
+        sidebar = QFrame()
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(188)
+        lay = QVBoxLayout(sidebar)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+
+        head = QWidget()
+        head_lay = QVBoxLayout(head)
+        head_lay.setContentsMargins(18, 22, 18, 16)
+        head_lay.setSpacing(2)
+        logo_row = QHBoxLayout()
+        logo_row.setSpacing(8)
+        logo = QLabel("AK")
+        logo.setFixedSize(28, 28)
+        logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        logo.setStyleSheet(
+            f"background:{c['accent']}; color:#0b1a10; border-radius:7px; "
+            f"font-weight:800; font-size:{max(9, self._cfg.get('font_ui_size', 9))}pt;"
+        )
+        logo_row.addWidget(logo)
+        name = QLabel("app-kai")
+        name.setObjectName("sb_logo")
+        logo_row.addWidget(name)
+        logo_row.addStretch()
+        head_lay.addLayout(logo_row)
+        sub = QLabel("Android App Security Lab")
+        sub.setProperty("class", "sb_sub")
+        head_lay.addWidget(sub)
+        lay.addWidget(head)
+
+        nav = QWidget()
+        nav_lay = QVBoxLayout(nav)
+        nav_lay.setContentsMargins(8, 6, 8, 6)
+        nav_lay.setSpacing(2)
+        self._nav_rows = {}
+        for page_id, symbol, text in MENU:
+            row = QFrame()
+            row.setProperty("class", "sb_item")
+            row.setCursor(Qt.CursorShape.PointingHandCursor)
+            row_lay = QHBoxLayout(row)
+            row_lay.setContentsMargins(11, 0, 8, 0)
+            row_lay.setSpacing(9)
+            icon = QLabel(symbol)
+            icon.setProperty("class", "sb_icon")
+            icon.setFont(ui_font(3))
+            name = QLabel(text)
+            name.setProperty("class", "sb_name")
+            name.setFont(ui_font(0))
+            row_lay.addWidget(icon)
+            row_lay.addWidget(name, 1)
+            row.setFixedHeight(38)
+            row.mousePressEvent = lambda event, pid=page_id: self._show(pid)
+            nav_lay.addWidget(row)
+            self._nav_rows[page_id] = row
+        nav_lay.addStretch()
+        lay.addWidget(nav, 1)
+
+        foot = QWidget()
+        foot_lay = QVBoxLayout(foot)
+        foot_lay.setContentsMargins(14, 6, 14, 14)
+        foot_lay.setSpacing(4)
+        self._sb_device = QLabel("未连接设备")
+        self._sb_device.setProperty("class", "sb_foot")
+        self._sb_device.setWordWrap(True)
+        foot_lay.addWidget(self._sb_device)
+        self._sb_package = QLabel("未选择应用")
+        self._sb_package.setProperty("class", "sb_foot")
+        self._sb_package.setWordWrap(True)
+        foot_lay.addWidget(self._sb_package)
+        self._sb_status = QLabel("● 空闲")
+        self._sb_status.setProperty("class", "sb_foot")
+        foot_lay.addWidget(self._sb_status)
+
+        self._theme_label = QLabel("")
+        self._theme_label.setProperty("class", "sb_foot")
+        self._theme_label.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        self._theme_label.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._theme_label.mousePressEvent = lambda event: self._toggle_theme()
+        foot_lay.addWidget(self._theme_label)
+
+        version = QLabel("v1.0.0 · 仅限授权测试")
+        version.setProperty("class", "sb_foot")
+        foot_lay.addWidget(version)
+        lay.addWidget(foot)
+        return sidebar
+
+    def _show(self, page_id: str) -> None:
+        index = self._page_map.get(page_id)
+        if index is None:
+            return
+        self._stack.setCurrentIndexAnimated(index)
+        for pid, row in self._nav_rows.items():
+            row.setProperty("active", "true" if pid == page_id else "false")
+            row.style().unpolish(row)
+            row.style().polish(row)
+        titles = {
+            "control": ("控制台", "连接设备、启动 Frida、管理调试会话"),
+            "apps": ("应用管理", "列出已安装应用，启动/停止并定位 APK"),
+            "hook": ("Hook 脚本", "选择脚本注入，或设置启动时自动注入"),
+            "editor": ("脚本编辑器", "编写并即时运行自定义 Frida JavaScript"),
+            "capture": ("API 捕获", "查看 OkHttp / HttpURLConnection 请求与响应"),
+            "analysis": ("APK 分析", "拉取 APK、jadx 反编译、敏感信息扫描"),
+            "auto": ("AI 自动化", "MCP 工具服务、AVD 模拟器与应用安装"),
+            "logcat": ("Logcat", "按 PID / Tag / 级别过滤系统日志"),
+            "logs": ("运行日志", "app-kai 运行日志与脚本输出"),
+        }
+        title, subtitle = titles.get(page_id, ("", ""))
+        self._page_title.setText(title)
+        self._page_sub.setText(subtitle)
+        self._page_id = page_id
+
+    # ──────────────────────────────────────────────────────────────
+    # Control
+    # ──────────────────────────────────────────────────────────────
+
+    def _build_control(self) -> None:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(24, 16, 24, 16)
+        lay.setSpacing(10)
+
+        card = make_card()
+        card_lay = QVBoxLayout(card)
+        card_lay.setContentsMargins(16, 12, 16, 12)
+        card_lay.setSpacing(8)
+        card_lay.addWidget(make_label("设备与工具", bold=True))
+
+        row1 = QHBoxLayout()
+        row1.setSpacing(8)
+        row1.addWidget(make_label("ADB", cls="muted"))
+        self._adb_path_ent = make_entry("adb 可执行文件路径（留空自动检测）")
+        self._adb_path_ent.setText(self._cfg.get("adb_path", ""))
+        self._adb_path_ent.textChanged.connect(self._config_dirty)
+        row1.addWidget(self._adb_path_ent, 1)
+        row1.addWidget(make_button("自动检测", self._detect_adb))
+        row1.addWidget(make_button("刷新设备", self._refresh_devices, cls="primary"))
+        card_lay.addLayout(row1)
+
+        row2 = QHBoxLayout()
+        row2.setSpacing(8)
+        row2.addWidget(make_label("设备", cls="muted"))
+        self._device_combo = QComboBox()
+        self._device_combo.setMinimumWidth(280)
+        self._device_combo.currentIndexChanged.connect(self._device_changed)
+        row2.addWidget(self._device_combo, 1)
+        self._device_info_lbl = make_label("尚未检测设备", cls="muted")
+        row2.addWidget(self._device_info_lbl, 2)
+        card_lay.addLayout(row2)
+        lay.addWidget(card)
+
+        target = make_card()
+        target_lay = QVBoxLayout(target)
+        target_lay.setContentsMargins(16, 12, 16, 12)
+        target_lay.setSpacing(8)
+        target_lay.addWidget(make_label("调试目标", bold=True))
+
+        row3 = QHBoxLayout()
+        row3.setSpacing(8)
+        row3.addWidget(make_label("包名", cls="muted"))
+        self._package_combo = QComboBox()
+        self._package_combo.setEditable(True)
+        self._package_combo.setMinimumWidth(320)
+        self._package_combo.setCurrentText(self._cfg.get("last_package", ""))
+        self._package_combo.currentTextChanged.connect(self._package_changed)
+        row3.addWidget(self._package_combo, 1)
+        row3.addWidget(make_button("从设备加载", self._load_packages))
+        row3.addWidget(make_button("选择应用", lambda: self._show("apps")))
+        target_lay.addLayout(row3)
+
+        row4 = QHBoxLayout()
+        row4.setSpacing(8)
+        row4.addWidget(make_label("模式", cls="muted"))
+        self._mode_combo = QComboBox()
+        self._mode_combo.addItems(["Spawn（启动并注入）", "Attach（附加运行中进程）"])
+        self._mode_combo.setCurrentIndex(0 if self._cfg.get("spawn_mode", True) else 1)
+        self._mode_combo.currentIndexChanged.connect(self._mode_changed)
+        row4.addWidget(self._mode_combo)
+        row4.addSpacing(12)
+        self._auto_hint = make_label("自动注入: 0 个脚本", cls="muted")
+        row4.addWidget(self._auto_hint)
+        row4.addStretch()
+        self._btn_start = make_button("▶  启动调试", self._start_session, cls="primary")
+        self._btn_start.setFont(ui_font(1, QFont.Weight.DemiBold))
+        row4.addWidget(self._btn_start)
+        self._btn_stop = make_button("■  停止会话", self._stop_session, cls="danger")
+        self._btn_stop.setEnabled(False)
+        row4.addWidget(self._btn_stop)
+        target_lay.addLayout(row4)
+        lay.addWidget(target)
+
+        status = make_card()
+        status_lay = QVBoxLayout(status)
+        status_lay.setContentsMargins(16, 12, 16, 12)
+        status_lay.setSpacing(6)
+        status_lay.addWidget(make_label("会话状态", bold=True))
+        self._dots = {}
+        self._status_rows = {}
+        for key, title in [("adb", "ADB 设备"), ("frida", "Frida 连接"), ("app", "应用会话")]:
+            row = QHBoxLayout()
+            dot = StatusDot(self._theme_name)
+            row.addWidget(dot)
+            label = make_label(f"{title}: 未连接", cls="muted")
+            row.addWidget(label)
+            row.addStretch()
+            status_lay.addLayout(row)
+            self._dots[key] = dot
+            self._status_rows[key] = label
+        self._session_detail = make_label("", cls="muted", mono=True)
+        status_lay.addWidget(self._session_detail)
+        lay.addWidget(status)
+
+        tips = make_card()
+        tips_lay = QVBoxLayout(tips)
+        tips_lay.setContentsMargins(16, 12, 16, 12)
+        tips_lay.setSpacing(6)
+        tips_lay.addWidget(make_label("Android 调试提示", bold=True))
+        for text in [
+            "1. 设备需开启 USB 调试，并运行与 Python frida 版本一致的 frida-server。",
+            "2. Spawn 模式会先挂起应用、注入脚本、再恢复，适合绕过启动时的检测。",
+            "3. Attach 模式要求目标应用已在运行；部分应用会主动阻止 ptrace。",
+            "4. SSL 绕过仅对本地校验有效，服务端证书校验无法绕过。",
+        ]:
+            label = make_label("• " + text, cls="muted")
+            label.setWordWrap(True)
+            tips_lay.addWidget(label)
+        lay.addWidget(tips)
+        lay.addStretch()
+
+        self._stack.addWidget(page)
+        self._page_map = getattr(self, "_page_map", {})
+        self._page_map["control"] = self._stack.count() - 1
+
+    # ── small controls used by control page ─────────────────────────
+
+    def _detect_adb(self) -> None:
+        path = find_adb()
+        if path:
+            self._adb_path_ent.setText(path)
+            self._log_add("success", f"已找到 adb: {path}", "ADB")
+            self._refresh_devices()
+        else:
+            self._log_add(
+                "error",
+                "未找到 adb。请安装 Android platform-tools，并填写 adb.exe/adb 的完整路径。",
+                "ADB",
+            )
+
+    def _mode_changed(self, index: int = -1) -> None:
+        self._cfg["spawn_mode"] = self._mode_combo.currentIndex() == 0
+        self._save_cfg()
+
+    def _package_changed(self, text: str) -> None:
+        self._cfg["last_package"] = text.strip()
+        self._save_cfg()
+        self._sb_package.setText(text.strip() or "未选择应用")
+        if hasattr(self, "_analysis_package"):
+            self._analysis_package.setCurrentText(text.strip())
+        if hasattr(self, "_auto_package"):
+            self._auto_package.setText(text.strip())
+
+    def _config_dirty(self) -> None:
+        self._cfg["adb_path"] = self._adb_path_ent.text().strip()
+        self._save_cfg()
+
+    def _save_cfg(self) -> None:
+        self._cfg["theme"] = self._theme_name
+        self._cfg["auto_hooks"] = sorted(self._auto_hooks)
+        save_config(self._cfg)
+
+    def _toggle_theme(self) -> None:
+        self._theme_name = "light" if self._theme_name == "dark" else "dark"
+        self._cfg["theme"] = self._theme_name
+        self.setStyleSheet(build_qss(self._theme_name))
+        for view in self._log_views():
+            view.set_theme(self._theme_name)
+        self._update_theme_label()
+        self._update_status_colors()
+        self._update_sidebar_colors()
+        self._save_cfg()
+
+    def _update_theme_label(self) -> None:
+        self._theme_label.setText("◐  切换到浅色" if self._theme_name == "dark" else "◑  切换到深色")
+
+    def _update_sidebar_colors(self) -> None:
+        self._theme_label.setStyleSheet(f"color:{THEMES[self._theme_name]['text3']};")
+
+    def _log_views(self):
+        views = []
+        for name in ("_log_view", "_logcat_view", "_analysis_log"):
+            view = getattr(self, name, None)
+            if isinstance(view, LogView):
+                views.append(view)
+        return views
+
+    def _update_status_colors(self) -> None:
+        c = THEMES[self._theme_name]
+        states = getattr(self, "_status_states", {})
+        for key, dot in self._dots.items():
+            ok = states.get(key)
+            dot.set_color(c["success"] if ok else (c["text4"] if ok is None else c["error"]))
+
+    # ──────────────────────────────────────────────────────────────
+    # Applications
+    # ──────────────────────────────────────────────────────────────
+
+    def _build_apps(self) -> None:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(24, 16, 24, 16)
+        lay.setSpacing(10)
+
+        card = make_card()
+        card_lay = QVBoxLayout(card)
+        card_lay.setContentsMargins(16, 12, 16, 12)
+        card_lay.setSpacing(8)
+
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        top.addWidget(make_label("筛选", cls="muted"))
+        self._app_filter = make_entry("包名关键字")
+        self._app_filter.setMaximumWidth(260)
+        self._app_filter.textChanged.connect(lambda _: self._render_apps())
+        top.addWidget(self._app_filter)
+        self._app_system_cb = QCheckBox("包含系统应用")
+        self._app_system_cb.toggled.connect(lambda _: self._load_packages(force=True))
+        top.addWidget(self._app_system_cb)
+        self._app_count = make_label("0 个应用", cls="muted")
+        top.addWidget(self._app_count)
+        top.addStretch()
+        top.addWidget(make_button("刷新列表", lambda: self._load_packages(force=True), cls="primary"))
+        card_lay.addLayout(top)
+
+        self._app_table = QTableWidget(0, 4)
+        self._app_table.setHorizontalHeaderLabels(["包名", "版本", "类型", "APK 路径"])
+        self._app_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._app_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self._app_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._app_table.setShowGrid(False)
+        self._app_table.setAlternatingRowColors(True)
+        self._app_table.verticalHeader().setVisible(False)
+        self._app_table.verticalHeader().setDefaultSectionSize(28)
+        header = self._app_table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self._app_table.itemSelectionChanged.connect(self._app_selection_changed)
+        self._app_table.itemDoubleClicked.connect(lambda item: self._use_app_row(item.row()))
+        card_lay.addWidget(self._app_table, 1)
+
+        bottom = QHBoxLayout()
+        bottom.setSpacing(8)
+        self._btn_app_launch = make_button("▶ 启动", self._launch_app)
+        bottom.addWidget(self._btn_app_launch)
+        self._btn_app_stop = make_button("■ 强制停止", self._force_stop_app)
+        bottom.addWidget(self._btn_app_stop)
+        bottom.addWidget(make_button("◈ 填入调试目标", self._use_app_row_current, cls="primary"))
+        bottom.addWidget(make_button("◆ 拉取 APK", self._app_to_analysis))
+        bottom.addWidget(make_button("⧉ 复制包名", self._copy_package))
+        bottom.addStretch()
+        self._app_hint = make_label("双击应用可直接填入调试目标", cls="muted")
+        bottom.addWidget(self._app_hint)
+        card_lay.addLayout(bottom)
+        lay.addWidget(card, 1)
+
+        self._stack.addWidget(page)
+        self._page_map["apps"] = self._stack.count() - 1
+
+    # ──────────────────────────────────────────────────────────────
+    # Hook scripts
+    # ──────────────────────────────────────────────────────────────
+
+    def _build_hooks(self) -> None:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(24, 16, 24, 16)
+        lay.setSpacing(10)
+
+        card = make_card()
+        card_lay = QVBoxLayout(card)
+        card_lay.setContentsMargins(16, 12, 16, 12)
+        card_lay.setSpacing(8)
+        head = QHBoxLayout()
+        head.addWidget(make_label("内置与自定义脚本", bold=True))
+        head.addSpacing(8)
+        self._hook_summary = make_label("0 个脚本", cls="muted")
+        head.addWidget(self._hook_summary)
+        head.addStretch()
+        head.addWidget(make_button("刷新", self._refresh_hooks))
+        head.addWidget(make_button("打开脚本目录", lambda: self._open_dir(HOOK_DIR)))
+        card_lay.addLayout(head)
+
+        self._hook_table = QTableWidget(0, 5)
+        self._hook_table.setHorizontalHeaderLabels(["自动", "脚本", "分类", "说明", "状态"])
+        self._hook_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._hook_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self._hook_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._hook_table.setShowGrid(False)
+        self._hook_table.setAlternatingRowColors(True)
+        self._hook_table.verticalHeader().setVisible(False)
+        self._hook_table.verticalHeader().setDefaultSectionSize(30)
+        header = self._hook_table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        self._hook_table.setColumnWidth(0, 46)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        self._hook_table.itemChanged.connect(self._hook_item_changed)
+        self._hook_table.itemDoubleClicked.connect(self._edit_hook_row)
+        card_lay.addWidget(self._hook_table, 1)
+
+        bottom = QHBoxLayout()
+        bottom.setSpacing(8)
+        bottom.addWidget(make_button("注入选中", self._inject_selected, cls="primary"))
+        bottom.addWidget(make_button("卸载选中", self._unload_selected))
+        bottom.addWidget(make_button("全部注入", self._inject_all))
+        bottom.addWidget(make_button("编辑脚本", self._edit_selected_hook))
+        bottom.addStretch()
+        hint = make_label("勾选“自动”后，在控制台启动会话时会自动加载", cls="muted")
+        bottom.addWidget(hint)
+        card_lay.addLayout(bottom)
+        lay.addWidget(card, 1)
+
+        self._stack.addWidget(page)
+        self._page_map["hook"] = self._stack.count() - 1
+
+    # ──────────────────────────────────────────────────────────────
+    # Script editor
+    # ──────────────────────────────────────────────────────────────
+
+    def _build_editor(self) -> None:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(24, 16, 24, 16)
+        lay.setSpacing(10)
+
+        bar = make_card()
+        bar_lay = QHBoxLayout(bar)
+        bar_lay.setContentsMargins(14, 10, 14, 10)
+        bar_lay.setSpacing(8)
+        bar_lay.addWidget(make_label("脚本", cls="muted"))
+        self._editor_combo = QComboBox()
+        self._editor_combo.setMinimumWidth(260)
+        self._editor_combo.currentIndexChanged.connect(self._editor_changed)
+        bar_lay.addWidget(self._editor_combo)
+        self._editor_state = make_label("", cls="muted")
+        bar_lay.addWidget(self._editor_state)
+        bar_lay.addStretch()
+        bar_lay.addWidget(make_button("新建", self._editor_new))
+        bar_lay.addWidget(make_button("保存", self._editor_save, cls="primary"))
+        bar_lay.addWidget(make_button("另存为", self._editor_save_as))
+        bar_lay.addWidget(make_button("▶ 运行", self._editor_run))
+        bar_lay.addWidget(make_button("打开目录", lambda: self._open_dir(HOOK_DIR)))
+        lay.addWidget(bar)
+
+        self._editor = QPlainTextEdit()
+        self._editor.setFont(mono_font(1))
+        self._editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self._editor.setTabStopDistance(self._editor.fontMetrics().horizontalAdvance(" ") * 4)
+        self._editor.textChanged.connect(self._editor_text_changed)
+        self._save_shortcut = QShortcut(QKeySequence(QKeySequence.StandardKey.Save), self._editor)
+        self._save_shortcut.activated.connect(self._editor_save)
+        lay.addWidget(self._editor, 1)
+
+        foot = QHBoxLayout()
+        self._editor_hint = make_label("", cls="muted")
+        foot.addWidget(self._editor_hint)
+        foot.addStretch()
+        foot.addWidget(make_label("Ctrl+S 保存到当前文件", cls="muted"))
+        lay.addLayout(foot)
+
+        self._stack.addWidget(page)
+        self._page_map["editor"] = self._stack.count() - 1
+
+    # ──────────────────────────────────────────────────────────────
+    # HTTP / API capture
+    # ──────────────────────────────────────────────────────────────
+
+    def _build_capture(self) -> None:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(24, 16, 24, 16)
+        lay.setSpacing(10)
+
+        bar = make_card()
+        bar_lay = QHBoxLayout(bar)
+        bar_lay.setContentsMargins(14, 10, 14, 10)
+        bar_lay.setSpacing(8)
+        bar_lay.addWidget(make_label("筛选", cls="muted"))
+        self._capture_filter = make_entry("URL / 方法 / 来源")
+        self._capture_filter.setMaximumWidth(280)
+        self._capture_filter.textChanged.connect(lambda _: self._render_captures())
+        bar_lay.addWidget(self._capture_filter)
+        self._capture_count = make_label("0 条", cls="muted")
+        bar_lay.addWidget(self._capture_count)
+        bar_lay.addStretch()
+        bar_lay.addWidget(make_button("复制 cURL", self._copy_curl))
+        bar_lay.addWidget(make_button("复制详情", self._copy_capture_detail))
+        bar_lay.addWidget(make_button("导出 JSON", self._export_captures))
+        bar_lay.addWidget(make_button("清空", self._clear_captures, cls="danger"))
+        lay.addWidget(bar)
+
+        split = QSplitter(Qt.Orientation.Vertical)
+        self._capture_table = QTableWidget(0, 6)
+        self._capture_table.setHorizontalHeaderLabels(["时间", "方法", "URL", "状态", "耗时", "来源"])
+        self._capture_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._capture_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self._capture_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._capture_table.setShowGrid(False)
+        self._capture_table.setAlternatingRowColors(True)
+        self._capture_table.verticalHeader().setVisible(False)
+        self._capture_table.verticalHeader().setDefaultSectionSize(26)
+        header = self._capture_table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        self._capture_table.itemSelectionChanged.connect(self._capture_selection_changed)
+        split.addWidget(self._capture_table)
+
+        self._capture_detail = QPlainTextEdit()
+        self._capture_detail.setReadOnly(True)
+        self._capture_detail.setFont(mono_font())
+        self._capture_detail.setPlaceholderText("选择一条请求查看完整头部与 Body")
+        split.addWidget(self._capture_detail)
+        split.setSizes([300, 260])
+        lay.addWidget(split, 1)
+
+        hint = make_label(
+            "提示：OkHttp 请求由 http_trace.js 捕获；URLConnection 只捕获响应流。",
+            cls="muted",
+        )
+        lay.addWidget(hint)
+
+        self._stack.addWidget(page)
+        self._page_map["capture"] = self._stack.count() - 1
+
+    # ──────────────────────────────────────────────────────────────
+    # APK analysis
+    # ──────────────────────────────────────────────────────────────
+
+    def _build_analysis(self) -> None:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(24, 16, 24, 16)
+        lay.setSpacing(10)
+
+        cfg = make_card()
+        cfg_lay = QVBoxLayout(cfg)
+        cfg_lay.setContentsMargins(16, 12, 16, 12)
+        cfg_lay.setSpacing(8)
+
+        row1 = QHBoxLayout()
+        row1.setSpacing(8)
+        row1.addWidget(make_label("包名", cls="muted"))
+        self._analysis_package = QComboBox()
+        self._analysis_package.setEditable(True)
+        self._analysis_package.setMinimumWidth(300)
+        self._analysis_package.setCurrentText(self._cfg.get("last_package", ""))
+        self._analysis_package.currentTextChanged.connect(self._analysis_package_changed)
+        row1.addWidget(self._analysis_package, 1)
+        row1.addWidget(make_button("使用当前目标", self._analysis_use_target))
+        cfg_lay.addLayout(row1)
+
+        row2 = QHBoxLayout()
+        row2.setSpacing(8)
+        row2.addWidget(make_label("输出目录", cls="muted"))
+        self._analysis_out = make_entry("分析输出目录")
+        self._analysis_out.setText(self._cfg.get("output_dir", ANALYSIS_DIR))
+        self._analysis_out.textChanged.connect(self._analysis_out_changed)
+        row2.addWidget(self._analysis_out, 1)
+        row2.addWidget(make_button("浏览", self._analysis_browse_out))
+        row2.addWidget(make_button("打开", self._analysis_open_out))
+        cfg_lay.addLayout(row2)
+
+        row3 = QHBoxLayout()
+        row3.setSpacing(8)
+        row3.addWidget(make_label("jadx", cls="muted"))
+        self._jadx_path = make_entry("jadx / jadx.bat 路径（留空自动检测）")
+        self._jadx_path.setText(self._cfg.get("jadx_path", ""))
+        self._jadx_path.textChanged.connect(self._jadx_changed)
+        row3.addWidget(self._jadx_path, 1)
+        row3.addWidget(make_button("检测", self._detect_jadx_clicked))
+        row3.addWidget(make_button("浏览", self._analysis_browse_jadx))
+        self._jadx_cb = QCheckBox("反编译源码")
+        self._jadx_cb.setChecked(True)
+        row3.addWidget(self._jadx_cb)
+        cfg_lay.addLayout(row3)
+
+        row4 = QHBoxLayout()
+        row4.setSpacing(8)
+        self._btn_analyze = make_button("◆ 拉取并分析", self._run_analysis, cls="primary")
+        row4.addWidget(self._btn_analyze)
+        row4.addWidget(make_button("仅拉取 APK", self._pull_apks_only))
+        row4.addWidget(make_button("重新扫描已拉取 APK", self._rescan_apks))
+        self._btn_cancel_analysis = make_button("取消", self._cancel_analysis, cls="danger")
+        self._btn_cancel_analysis.setEnabled(False)
+        row4.addWidget(self._btn_cancel_analysis)
+        row4.addWidget(make_button("导出 JSON", lambda: self._export_analysis("json")))
+        row4.addWidget(make_button("导出 HTML", lambda: self._export_analysis("html")))
+        row4.addStretch()
+        self._analysis_summary = make_label("尚未分析", cls="muted")
+        row4.addWidget(self._analysis_summary)
+        cfg_lay.addLayout(row4)
+        lay.addWidget(cfg)
+
+        body = QSplitter(Qt.Orientation.Vertical)
+        result_box = QWidget()
+        result_lay = QVBoxLayout(result_box)
+        result_lay.setContentsMargins(0, 0, 0, 0)
+        result_lay.setSpacing(6)
+        filter_row = QHBoxLayout()
+        filter_row.setSpacing(8)
+        filter_row.addWidget(make_label("结果筛选", cls="muted"))
+        self._finding_filter = make_entry("规则 / 文件 / 匹配内容")
+        self._finding_filter.textChanged.connect(lambda _: self._render_findings())
+        filter_row.addWidget(self._finding_filter, 1)
+        result_lay.addLayout(filter_row)
+
+        self._finding_tree = QTreeWidget()
+        self._finding_tree.setHeaderLabels(["级别", "规则", "文件", "行", "匹配"])
+        self._finding_tree.setRootIsDecorated(False)
+        self._finding_tree.setAlternatingRowColors(True)
+        self._finding_tree.setUniformRowHeights(True)
+        header = self._finding_tree.header()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        self._finding_tree.itemSelectionChanged.connect(self._finding_selection_changed)
+        result_lay.addWidget(self._finding_tree, 1)
+        body.addWidget(result_box)
+
+        self._analysis_detail = QPlainTextEdit()
+        self._analysis_detail.setReadOnly(True)
+        self._analysis_detail.setFont(mono_font())
+        self._analysis_detail.setPlaceholderText("选择一条结果查看上下文")
+        body.addWidget(self._analysis_detail)
+
+        log_box = QWidget()
+        log_lay = QVBoxLayout(log_box)
+        log_lay.setContentsMargins(0, 0, 0, 0)
+        log_lay.setSpacing(4)
+        log_head = QHBoxLayout()
+        log_head.addWidget(make_label("分析日志", cls="muted"))
+        log_head.addStretch()
+        log_lay.addLayout(log_head)
+        self._analysis_log = LogView(self._theme_name)
+        log_lay.addWidget(self._analysis_log, 1)
+        body.addWidget(log_box)
+        body.setSizes([300, 180, 120])
+        lay.addWidget(body, 1)
+
+        self._stack.addWidget(page)
+        self._page_map["analysis"] = self._stack.count() - 1
+
+    # ──────────────────────────────────────────────────────────────
+    # AI 自动化 / MCP
+    # ──────────────────────────────────────────────────────────────
+
+    def _mcp_command(self) -> str:
+        bundled = os.path.join(BASE_DIR, ".venv", "Scripts", "python.exe")
+        python = bundled if os.path.isfile(bundled) else sys.executable
+        server = os.path.join(BASE_DIR, "mcp_server.py")
+        return f'"{python}" "{server}"'
+
+    def _build_auto(self) -> None:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(24, 16, 24, 16)
+        lay.setSpacing(10)
+
+        mcp = make_card()
+        mcp_lay = QVBoxLayout(mcp)
+        mcp_lay.setContentsMargins(16, 12, 16, 12)
+        mcp_lay.setSpacing(8)
+        title = QHBoxLayout()
+        title.setSpacing(8)
+        title.addWidget(make_label("MCP 工具服务", cls="cardTitle"))
+        title.addStretch()
+        self._auto_mcp_state = make_label("stdio · 33 个工具", cls="badge")
+        title.addWidget(self._auto_mcp_state)
+        mcp_lay.addLayout(title)
+        mcp_lay.addWidget(make_label(
+            "Claude Desktop / Cursor / Cline 通过下面的命令启动 MCP；AI 可自动操作 adb、模拟器、Frida 与 APK 分析。",
+            cls="muted",
+        ))
+        cmd_row = QHBoxLayout()
+        cmd_row.setSpacing(8)
+        self._mcp_cmd = make_entry("MCP 启动命令")
+        self._mcp_cmd.setReadOnly(True)
+        self._mcp_cmd.setText(self._mcp_command())
+        cmd_row.addWidget(self._mcp_cmd, 1)
+        cmd_row.addWidget(make_button("复制命令", self._copy_mcp_command, cls="primary"))
+        mcp_lay.addLayout(cmd_row)
+        self._auto_tools = make_label("", cls="muted")
+        mcp_lay.addWidget(self._auto_tools)
+        lay.addWidget(mcp)
+
+        emu = make_card()
+        emu_lay = QVBoxLayout(emu)
+        emu_lay.setContentsMargins(16, 12, 16, 12)
+        emu_lay.setSpacing(8)
+        emu_title = QHBoxLayout()
+        emu_title.setSpacing(8)
+        emu_title.addWidget(make_label("模拟器 / 设备准备", cls="cardTitle"))
+        emu_title.addStretch()
+        self._auto_emu_state = make_label("未检测", cls="muted")
+        emu_title.addWidget(self._auto_emu_state)
+        emu_lay.addLayout(emu_title)
+
+        path_row = QHBoxLayout()
+        path_row.setSpacing(8)
+        path_row.addWidget(make_label("emulator", cls="muted"))
+        self._emulator_path = make_entry("Android SDK emulator 可执行文件（留空自动检测）")
+        self._emulator_path.setText(self._cfg.get("emulator_path", ""))
+        self._emulator_path.textChanged.connect(self._emulator_path_changed)
+        path_row.addWidget(self._emulator_path, 1)
+        path_row.addWidget(make_button("检测", self._detect_emulator))
+        path_row.addWidget(make_button("浏览", self._browse_emulator))
+        emu_lay.addLayout(path_row)
+
+        avd_row = QHBoxLayout()
+        avd_row.setSpacing(8)
+        avd_row.addWidget(make_label("AVD", cls="muted"))
+        self._avd_combo = QComboBox()
+        self._avd_combo.setMinimumWidth(220)
+        avd_row.addWidget(self._avd_combo, 1)
+        avd_row.addWidget(make_button("刷新 AVD", self._refresh_avds))
+        self._btn_emulator_start = make_button("启动模拟器", self._start_emulator, cls="primary")
+        avd_row.addWidget(self._btn_emulator_start)
+        self._btn_emulator_stop = make_button("停止模拟器", self._stop_emulator, cls="danger")
+        avd_row.addWidget(self._btn_emulator_stop)
+        emu_lay.addLayout(avd_row)
+
+        opt_row = QHBoxLayout()
+        opt_row.setSpacing(8)
+        self._emu_no_window = QCheckBox("无窗口启动")
+        opt_row.addWidget(self._emu_no_window)
+        self._emu_wipe = QCheckBox("清空 AVD 数据")
+        opt_row.addWidget(self._emu_wipe)
+        opt_row.addStretch()
+        self._auto_emu_log = make_label("启动后会自动等待 sys.boot_completed=1", cls="muted")
+        opt_row.addWidget(self._auto_emu_log)
+        emu_lay.addLayout(opt_row)
+
+        connect_row = QHBoxLayout()
+        connect_row.setSpacing(8)
+        connect_row.addWidget(make_label("第三方模拟器", cls="muted"))
+        self._connect_addr = make_entry("adb connect 地址，例如 127.0.0.1:7555")
+        common = external_emulator_addresses()
+        mumu = next((item.get("address", "") for item in common if "MuMu" in item.get("name", "")), "127.0.0.1:7555")
+        self._connect_addr.setText(mumu)
+        connect_row.addWidget(self._connect_addr, 1)
+        connect_row.addWidget(make_button("adb connect", self._auto_connect))
+        self._connect_hint = make_label(
+            " / ".join(f"{item.get('name', '')} {item.get('address', '')}" for item in common)
+            or "MuMu / LDPlayer / Nox",
+            cls="muted",
+        )
+        connect_row.addWidget(self._connect_hint)
+        emu_lay.addLayout(connect_row)
+
+        app_row = QHBoxLayout()
+        app_row.setSpacing(8)
+        app_row.addWidget(make_label("包名", cls="muted"))
+        self._auto_package = make_entry("Android 包名")
+        self._auto_package.setText(self._cfg.get("last_package", ""))
+        app_row.addWidget(self._auto_package, 1)
+        app_row.addWidget(make_button("安装 APK", self._auto_install))
+        app_row.addWidget(make_button("启动应用", self._auto_launch))
+        app_row.addWidget(make_button("停止应用", self._auto_stop))
+        emu_lay.addLayout(app_row)
+        lay.addWidget(emu)
+
+        wf = make_card()
+        wf_lay = QVBoxLayout(wf)
+        wf_lay.setContentsMargins(16, 12, 16, 12)
+        wf_lay.setSpacing(6)
+        wf_lay.addWidget(make_label("MCP 渗透测试工作流", cls="cardTitle"))
+        steps = [
+            "① system_status → adb_devices：确认 adb、Frida、设备状态",
+            "② emulator_start(avd, wait=true) 或 adb_connect(127.0.0.1:7555)",
+            "③ app_install(apk_path) → app_launch(package)",
+            "④ capture_start(package)：spawn + http_trace.js + SSL bypass",
+            "⑤ 用户操作 App 触发 API；或 ui_dump / ui_tap / ui_text 驱动",
+            "⑥ capture_poll(after=cursor) / logcat_poll(after=cursor) 增量取证",
+            "⑦ apk_pull(package) → apk_analyze：源码、密钥、证书与导出组件",
+        ]
+        for step in steps:
+            wf_lay.addWidget(make_label(step, cls="muted"))
+        wf_lay.addWidget(make_label(
+            "仅限自有应用或已获得书面授权的测试；服务端证书固定、Native 校验与强反调试需人工分析。",
+            cls="muted",
+        ))
+        lay.addWidget(wf)
+        lay.addStretch()
+
+        self._stack.addWidget(page)
+        self._page_map["auto"] = self._stack.count() - 1
+        self._refresh_auto_status()
+        QTimer.singleShot(300, self._refresh_auto_status)
+
+    def _refresh_auto_status(self) -> None:
+        if not hasattr(self, "_auto_tools"):
+            return
+        try:
+            version = frida_module_version() or "未安装"
+        except Exception:
+            version = "未安装"
+        assets = frida_server_assets()
+        asset_text = ", ".join(f"{item.get('abi', '?')} {item.get('version', '?')}" for item in assets) or "缺失"
+        self._auto_tools.setText(
+            f"Python Frida {version} · frida-server {asset_text} · 项目 adb: {find_adb() or '未找到'}"
+        )
+        emu = find_emulator(self._cfg.get("emulator_path", ""))
+        self._auto_emu_state.setText(f"emulator: {emu}" if emu else "未找到 Android SDK emulator")
+
+    def _emulator_path_changed(self, text: str) -> None:
+        self._cfg["emulator_path"] = text.strip()
+        self._save_cfg()
+
+    def _browse_emulator(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "选择 emulator 可执行文件", "", "emulator (*emulator*);;所有文件 (*)")
+        if path:
+            self._emulator_path.setText(path)
+            self._refresh_avds()
+
+    def _detect_emulator(self) -> None:
+        path = find_emulator(self._emulator_path.text().strip())
+        if not path:
+            self._log_add("error", "未找到 emulator；请安装 Android SDK emulator 或填写路径。", "模拟器")
+            return
+        self._emulator_path.setText(path)
+        self._log_add("success", f"emulator: {path}", "模拟器")
+        self._refresh_avds()
+
+    def _refresh_avds(self) -> None:
+        path = self._emulator_path.text().strip()
+        self._cfg["emulator_path"] = path
+        self._save_cfg()
+
+        def worker():
+            exe = find_emulator(path)
+            avds = list_avds(exe) if exe else []
+            self._q.put({"kind": "avds", "avds": avds, "path": exe})
+
+        self._submit("avds", worker)
+
+    def _on_avds(self, event: dict) -> None:
+        avds = event.get("avds", [])
+        self._avd_combo.clear()
+        for avd in avds:
+            self._avd_combo.addItem(avd)
+        self._auto_emu_state.setText(f"{len(avds)} 个 AVD · {event.get('path') or '未找到 emulator'}")
+        if not avds:
+            self._log_add("warn", "没有 AVD；请先用 Android Studio Device Manager 创建，或连接第三方模拟器。", "模拟器")
+
+    def _start_emulator(self) -> None:
+        avd = self._avd_combo.currentText().strip()
+        if not avd:
+            self._log_add("error", "请先刷新并选择 AVD。", "模拟器")
+            return
+        exe = find_emulator(self._emulator_path.text().strip())
+        if not exe:
+            self._log_add("error", "未找到 emulator 可执行文件。", "模拟器")
+            return
+        no_window = self._emu_no_window.isChecked()
+        wipe = self._emu_wipe.isChecked()
+
+        def worker():
+            info = start_avd(avd, exe, no_window, wipe, 0, os.path.join(ANALYSIS_DIR, "emulator.log"))
+            self._q.put({"kind": "emulator_started", "info": info, "avd": avd})
+
+        if self._submit("emulator_start", worker):
+            self._auto_emu_log.setText(f"正在启动 {avd}…")
+            self._log_add("info", f"启动 AVD {avd}", "模拟器")
+
+    def _on_emulator_started(self, event: dict) -> None:
+        info = event.get("info", {})
+        self._auto_emu_log.setText(f"AVD {event.get('avd')} 已启动，等待 boot…")
+        self._log_add("success", f"模拟器进程已启动: {info.get('command', '')}", "模拟器")
+        QTimer.singleShot(1500, self._wait_emulator)
+
+    def _wait_emulator(self) -> None:
+        path = find_adb(self._adb_path_ent.text().strip())
+        if not path:
+            return
+
+        def worker():
+            deadline = time.time() + 180
+            serial = ""
+            while time.time() < deadline:
+                try:
+                    devices = Adb(path).devices()
+                except Exception:
+                    devices = []
+                for device in devices:
+                    if str(device.get("serial", "")).startswith("emulator-") and device.get("state") == "device":
+                        serial = str(device.get("serial"))
+                        break
+                if serial:
+                    break
+                time.sleep(2)
+            if not serial:
+                self._q.put({"kind": "emulator_wait_failed", "message": "180 秒内未发现在线模拟器"})
+                return
+            adb = Adb(path, serial)
+            try:
+                info = wait_for_boot(adb, max(1, int(deadline - time.time())))
+            except EmulatorError:
+                info = adb.device_summary()
+            self._q.put({"kind": "emulator_ready", "serial": serial, "info": info})
+
+        self._submit("emulator_wait", worker)
+
+    def _stop_emulator(self) -> None:
+        serial = self._serial
+        if not serial.startswith("emulator-"):
+            self._log_add("error", "当前选中的不是本地 AVD，不能使用 emu kill。", "模拟器")
+            return
+
+        def worker():
+            output = stop_emulator(Adb(self._adb_path_ent.text().strip()), serial)
+            self._q.put({"kind": "emulator_stopped", "serial": serial, "output": output})
+
+        self._submit("emulator_stop", worker)
+
+    def _auto_connect(self) -> None:
+        address = self._connect_addr.text().strip()
+        if not address:
+            return
+        adb = Adb(self._adb_path_ent.text().strip())
+
+        def worker():
+            output = adb.run("connect", address)
+            self._q.put({"kind": "auto_connected", "address": address, "output": output})
+
+        self._submit("auto_connect", worker)
+
+    def _auto_install(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "选择 APK", "", "Android 包 (*.apk *.apks);;所有文件 (*)")
+        if not path:
+            return
+        if not self._serial:
+            self._log_add("error", "请先选择 adb 设备。", "模拟器")
+            return
+        adb = Adb(self._adb_path_ent.text().strip(), self._serial)
+
+        def worker():
+            output = install_apk(adb, path)
+            self._q.put({"kind": "auto_installed", "apk": path, "output": output})
+
+        self._submit("auto_install", worker)
+
+    def _auto_launch(self) -> None:
+        package = self._auto_package.text().strip()
+        if not valid_package(package):
+            self._log_add("error", "请输入有效包名。", "模拟器")
+            return
+        adb = Adb(self._adb_path_ent.text().strip(), self._serial)
+
+        def worker():
+            output = adb.start_app(package)
+            pid = adb.pidof(package)
+            foreground = adb.foreground_package()
+            self._q.put({"kind": "app_launched", "package": package, "output": output,
+                         "pid": pid, "foreground": foreground})
+
+        self._submit("auto_launch", worker)
+
+    def _auto_stop(self) -> None:
+        package = self._auto_package.text().strip()
+        if not valid_package(package):
+            return
+        adb = Adb(self._adb_path_ent.text().strip(), self._serial)
+
+        def worker():
+            adb.force_stop(package)
+            self._q.put({"kind": "app_stopped", "package": package})
+
+        self._submit("auto_stop", worker)
+
+    def _copy_mcp_command(self) -> None:
+        QApplication.clipboard().setText(self._mcp_command())
+        self._log_add("success", "MCP 启动命令已复制到剪贴板", "MCP")
+
+    # ──────────────────────────────────────────────────────────────
+    # Logcat
+    # ──────────────────────────────────────────────────────────────
+
+    def _build_logcat(self) -> None:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(24, 16, 24, 16)
+        lay.setSpacing(10)
+
+        bar = make_card()
+        bar_lay = QVBoxLayout(bar)
+        bar_lay.setContentsMargins(14, 10, 14, 10)
+        bar_lay.setSpacing(8)
+
+        row1 = QHBoxLayout()
+        row1.setSpacing(8)
+        row1.addWidget(make_label("Tag", cls="muted"))
+        self._logcat_tag = make_entry("精确 Tag（可留空）")
+        self._logcat_tag.setMaximumWidth(190)
+        row1.addWidget(self._logcat_tag)
+        row1.addWidget(make_label("文本", cls="muted"))
+        self._logcat_text = make_entry("包含文本（可留空）")
+        self._logcat_text.setMaximumWidth(220)
+        row1.addWidget(self._logcat_text)
+        row1.addWidget(make_label("级别", cls="muted"))
+        self._logcat_level = QComboBox()
+        self._logcat_level.addItems(["V", "D", "I", "W", "E", "F"])
+        self._logcat_level.setCurrentText(self._cfg.get("logcat_level", "V"))
+        row1.addWidget(self._logcat_level)
+        self._logcat_pid_cb = QCheckBox("仅当前目标 PID")
+        self._logcat_pid_cb.setChecked(True)
+        row1.addWidget(self._logcat_pid_cb)
+        row1.addStretch()
+        self._btn_logcat_start = make_button("▶ 开始", self._start_logcat, cls="primary")
+        row1.addWidget(self._btn_logcat_start)
+        self._btn_logcat_stop = make_button("■ 停止", self._stop_logcat, cls="danger")
+        self._btn_logcat_stop.setEnabled(False)
+        row1.addWidget(self._btn_logcat_stop)
+        row1.addWidget(make_button("清空", self._clear_logcat))
+        row1.addWidget(make_button("导出", self._export_logcat))
+        bar_lay.addLayout(row1)
+
+        row2 = QHBoxLayout()
+        self._logcat_status = make_label("未启动", cls="muted")
+        row2.addWidget(self._logcat_status)
+        row2.addStretch()
+        row2.addWidget(make_label("格式: time pid tid level tag: message", cls="muted"))
+        bar_lay.addLayout(row2)
+        lay.addWidget(bar)
+
+        self._logcat_view = LogView(self._theme_name)
+        self._logcat_view.setPlaceholderText("Logcat 输出会显示在这里")
+        lay.addWidget(self._logcat_view, 1)
+
+        self._stack.addWidget(page)
+        self._page_map["logcat"] = self._stack.count() - 1
+
+    # ──────────────────────────────────────────────────────────────
+    # Runtime logs
+    # ──────────────────────────────────────────────────────────────
+
+    def _build_logs(self) -> None:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(24, 16, 24, 16)
+        lay.setSpacing(10)
+
+        bar = make_card()
+        bar_lay = QHBoxLayout(bar)
+        bar_lay.setContentsMargins(14, 10, 14, 10)
+        bar_lay.setSpacing(8)
+        bar_lay.addWidget(make_label("最低级别", cls="muted"))
+        self._log_level_combo = QComboBox()
+        self._log_level_combo.addItems(["全部", "信息", "警告", "错误"])
+        self._log_level_combo.currentTextChanged.connect(self._log_level_changed)
+        bar_lay.addWidget(self._log_level_combo)
+        bar_lay.addStretch()
+        bar_lay.addWidget(make_button("复制全部", self._copy_logs))
+        bar_lay.addWidget(make_button("导出", self._export_logs))
+        bar_lay.addWidget(make_button("清空", self._clear_logs, cls="danger"))
+        lay.addWidget(bar)
+
+        self._log_view = LogView(self._theme_name)
+        lay.addWidget(self._log_view, 1)
+
+        self._stack.addWidget(page)
+        self._page_map["logs"] = self._stack.count() - 1
+
+    # ──────────────────────────────────────────────────────────────
+    # Device / package actions
+    # ──────────────────────────────────────────────────────────────
+
+    def _submit(self, name: str, fn) -> bool:
+        if name in self._busy:
+            return False
+        self._busy.add(name)
+        self._update_buttons()
+
+        def runner():
+            try:
+                fn()
+            except AdbError as exc:
+                self._q.put({"kind": "error", "scope": name, "message": str(exc)})
+            except FridaError as exc:
+                self._q.put({"kind": "error", "scope": name, "message": str(exc)})
+            except Exception as exc:
+                self._q.put({
+                    "kind": "error",
+                    "scope": name,
+                    "message": f"{type(exc).__name__}: {exc}",
+                    "traceback": traceback.format_exc(),
+                })
+            finally:
+                self._q.put({"kind": "busy", "name": name, "active": False})
+
+        threading.Thread(target=runner, name=f"appkai-{name}", daemon=True).start()
+        return True
+
+    def _refresh_devices(self) -> None:
+        path = self._adb_path_ent.text().strip()
+        self._cfg["adb_path"] = path
+        self._save_cfg()
+
+        def worker():
+            adb = Adb(path)
+            devices = adb.devices()
+            self._q.put({"kind": "devices", "devices": devices})
+
+        self._submit("devices", worker)
+
+    def _device_changed(self, index: int = -1) -> None:
+        data = self._device_combo.currentData()
+        self._serial = data.get("serial", "") if isinstance(data, dict) else ""
+        self._cfg["device_serial"] = self._serial
+        self._save_cfg()
+        self._adb = Adb(self._adb_path_ent.text().strip(), self._serial)
+        self._current_pid = None
+        self._foreground = ""
+        if self._session_active:
+            return
+        if isinstance(data, dict) and data.get("state") != "device":
+            self._set_status("adb", False, f"ADB 设备: {data.get('state', 'offline')}")
+            return
+        self._sb_device.setText(
+            f"{data.get('label', '')}" if isinstance(data, dict) and data else "未连接设备"
+        )
+        self._refresh_device_info()
+
+    def _refresh_device_info(self) -> None:
+        if not self._serial:
+            return
+        adb = Adb(self._adb_path_ent.text().strip(), self._serial)
+        serial = self._serial
+        package = self._package_value()
+
+        def worker():
+            summary = adb.device_summary()
+            frida_ok, frida_msg = adb.frida_server()
+            pid = adb.pidof(package)
+            foreground = adb.foreground_package()
+            self._q.put({
+                "kind": "device_info",
+                "serial": serial,
+                "package": package,
+                "summary": summary,
+                "frida_ok": frida_ok,
+                "frida_msg": frida_msg,
+                "pid": pid,
+                "foreground": foreground,
+            })
+
+        self._submit("device_info", worker)
+
+    def _load_packages(self, force: bool = False) -> None:
+        if self._packages and not force:
+            self._fill_package_choices()
+            return
+        if not self._serial:
+            self._log_add("warning", "请先选择在线设备，再加载应用列表。", "ADB")
+            return
+        adb = Adb(self._adb_path_ent.text().strip(), self._serial)
+        include_system = self._app_system_cb.isChecked()
+
+        def worker():
+            packages = adb.list_packages(include_system=include_system)
+            foreground = adb.foreground_package()
+            self._q.put({"kind": "apps", "apps": packages, "foreground": foreground})
+
+        self._submit("apps", worker)
+
+    def _on_devices(self, event: dict) -> None:
+        devices = event.get("devices", [])
+        self._devices = devices
+        online = [d for d in devices if d.online]
+        signature = tuple((d.serial, d.state) for d in devices)
+        changed = signature != self._last_device_sig
+        self._last_device_sig = signature
+        self._device_combo.blockSignals(True)
+        self._device_combo.clear()
+        for device in devices:
+            label = device.label if hasattr(device, "label") else f"{device.serial} ({device.state})"
+            self._device_combo.addItem(label, {
+                "serial": device.serial,
+                "state": device.state,
+                "label": device.label,
+                "model": device.model,
+            })
+        target = self._cfg.get("device_serial", "")
+        selected = -1
+        for index in range(self._device_combo.count()):
+            data = self._device_combo.itemData(index)
+            if data and data.get("serial") == target and data.get("state") == "device":
+                selected = index
+                break
+        if selected < 0:
+            for index in range(self._device_combo.count()):
+                data = self._device_combo.itemData(index)
+                if data and data.get("state") == "device":
+                    selected = index
+                    break
+        if selected >= 0:
+            self._device_combo.setCurrentIndex(selected)
+        self._device_combo.blockSignals(False)
+
+        if not devices:
+            self._serial = ""
+            self._sb_device.setText("未连接设备")
+            self._set_status("adb", False, "ADB 设备: 未发现设备")
+            if changed:
+                self._log_add("warning", "未发现 ADB 设备。请确认 USB 调试已开启、驱动已安装。", "ADB")
+            return
+        if not online:
+            self._serial = ""
+            self._set_status("adb", False, "ADB 设备: 无在线设备")
+            if changed:
+                self._log_add("warning", "检测到设备但状态不是 device，请检查授权弹窗。", "ADB")
+            return
+        self._device_changed()
+        first = online[0]
+        selected_serial = self._serial or first.serial
+        if changed:
+            self._log_add("success", f"发现 {len(online)} 台在线设备，已选择 {selected_serial}", "ADB")
+        self._set_status("adb", True, f"ADB 设备: {selected_serial}")
+
+    def _on_device_info(self, event: dict) -> None:
+        if event.get("serial") != self._serial:
+            return
+        summary = event.get("summary", {})
+        model = summary.get("model", "") or "Android"
+        android = summary.get("android", "")
+        abi = summary.get("abi", "")
+        text = f"{model} · Android {android} · {abi}".strip(" ·")
+        self._device_info_lbl.setText(text)
+        self._sb_device.setText(f"{model}\n{self._serial}")
+        self._device_summary = summary
+        frida_ok = event.get("frida_ok")
+        frida_msg = event.get("frida_msg", "")
+        self._frida_server_label = frida_msg
+        if frida_msg != self._last_frida_msg:
+            self._last_frida_msg = frida_msg
+            if frida_ok:
+                self._log_add("success", f"frida-server: {frida_msg}", "Frida")
+            else:
+                self._log_add("warning", f"frida-server: {frida_msg}", "Frida")
+        if event.get("package") == self._package_value():
+            self._current_pid = event.get("pid")
+        self._foreground = event.get("foreground", "")
+        self._update_session_detail()
+
+    def _fill_package_choices(self) -> None:
+        packages = sorted({p.package for p in self._packages})
+        for combo in (self._package_combo, self._analysis_package):
+            current = combo.currentText().strip()
+            combo.blockSignals(True)
+            combo.clear()
+            combo.addItems(packages)
+            if current:
+                combo.setCurrentText(current)
+            combo.blockSignals(False)
+
+    def _on_apps(self, event: dict) -> None:
+        self._packages = event.get("apps", [])
+        self._foreground = event.get("foreground", "")
+        self._fill_package_choices()
+        self._render_apps()
+        self._log_add("info", f"已加载 {len(self._packages)} 个应用", "ADB")
+
+    def _render_apps(self) -> None:
+        if not hasattr(self, "_app_table"):
+            return
+        needle = self._app_filter.text().strip().lower() if hasattr(self, "_app_filter") else ""
+        rows = []
+        for package in self._packages:
+            haystack = f"{package.package} {package.version_name} {package.apk_path}".lower()
+            if needle and needle not in haystack:
+                continue
+            rows.append(package)
+        self._app_table.setRowCount(0)
+        for package in rows:
+            row = self._app_table.rowCount()
+            self._app_table.insertRow(row)
+            version = package.version_name or (str(package.version_code) if package.version_code else "-")
+            if package.version_name and package.version_code:
+                version += f" ({package.version_code})"
+            type_text = "系统" if package.system else "第三方"
+            path = package.apk_path or "-"
+            for col, value in enumerate((package.package, version, type_text, path)):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                if col == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, package.package)
+                self._app_table.setItem(row, col, item)
+            if package.package == self._foreground:
+                self._app_table.item(row, 2).setText(f"前台 · {type_text}")
+        self._app_count.setText(f"{len(rows)} / {len(self._packages)} 个应用")
+
+    def _selected_app_package(self) -> str:
+        row = self._app_table.currentRow()
+        if row < 0:
+            return ""
+        item = self._app_table.item(row, 0)
+        return item.data(Qt.ItemDataRole.UserRole) if item else ""
+
+    def _app_selection_changed(self) -> None:
+        package = self._selected_app_package()
+        self._update_buttons()
+        if package:
+            self._app_hint.setText(package)
+
+    def _use_app_row_current(self) -> None:
+        row = self._app_table.currentRow()
+        if row >= 0:
+            self._use_app_row(row)
+
+    def _use_app_row(self, row: int) -> None:
+        item = self._app_table.item(row, 0)
+        if not item:
+            return
+        package = item.data(Qt.ItemDataRole.UserRole)
+        self._package_combo.setCurrentText(package)
+        self._analysis_package.setCurrentText(package)
+        self._log_add("info", f"调试目标已设为 {package}", "目标")
+        self._show("control")
+
+    def _launch_app(self) -> None:
+        package = self._selected_app_package() or self._package_value()
+        if not valid_package(package):
+            self._log_add("error", "请先选择一个有效包名。", "ADB")
+            return
+        adb = Adb(self._adb_path_ent.text().strip(), self._serial)
+
+        def worker():
+            output = adb.start_app(package)
+            pid = adb.pidof(package)
+            foreground = adb.foreground_package()
+            self._q.put({"kind": "app_launched", "package": package, "output": output,
+                         "pid": pid, "foreground": foreground})
+
+        self._submit("launch", worker)
+
+    def _force_stop_app(self) -> None:
+        package = self._selected_app_package() or self._package_value()
+        if not valid_package(package):
+            self._log_add("error", "请先选择一个有效包名。", "ADB")
+            return
+        if QMessageBox.question(self, "强制停止", f"确定强制停止 {package}？") != QMessageBox.StandardButton.Yes:
+            return
+        adb = Adb(self._adb_path_ent.text().strip(), self._serial)
+
+        def worker():
+            adb.force_stop(package)
+            self._q.put({"kind": "app_stopped", "package": package})
+
+        self._submit("force_stop", worker)
+
+    def _app_to_analysis(self) -> None:
+        package = self._selected_app_package() or self._package_value()
+        if package:
+            self._analysis_package.setCurrentText(package)
+            self._show("analysis")
+
+    def _copy_package(self) -> None:
+        package = self._selected_app_package() or self._package_value()
+        if package:
+            QApplication.clipboard().setText(package)
+            self._log_add("info", f"已复制 {package}", "剪贴板")
+
+    # ──────────────────────────────────────────────────────────────
+    # Frida session
+    # ──────────────────────────────────────────────────────────────
+
+    def _package_value(self) -> str:
+        if not hasattr(self, "_package_combo"):
+            return ""
+        return self._package_combo.currentText().strip()
+
+    def _start_session(self) -> None:
+        if self._session_active:
+            self._log_add("warning", "已有会话在运行，请先停止。", "Frida")
+            return
+        package = self._package_value()
+        if not valid_package(package):
+            self._log_add("error", "请输入有效包名，例如 com.example.app。", "Frida")
+            return
+        if not self._serial:
+            self._log_add("error", "请先选择在线设备。", "ADB")
+            return
+        spawn = self._mode_combo.currentIndex() == 0
+        serial = self._serial
+        adb_path = self._adb_path_ent.text().strip()
+        scripts = []
+        for hook in self._hooks:
+            if hook.filename in self._auto_hooks:
+                try:
+                    scripts.append((hook.filename, read_script(hook.path)))
+                except (OSError, UnicodeError) as exc:
+                    self._log_add("error", f"读取 {hook.filename} 失败: {exc}", "Hook")
+        self._cfg["last_package"] = package
+        self._cfg["spawn_mode"] = spawn
+        self._save_cfg()
+        self._log_add(
+            "info",
+            f"启动 {package} · {'Spawn' if spawn else 'Attach'} · 自动脚本 {len(scripts)} 个",
+            "Frida",
+        )
+
+        def worker():
+            if spawn:
+                Adb(adb_path, serial).force_stop(package)
+            info = self._frida.start(package, spawn, scripts, serial)
+            self._q.put({"kind": "start_result", "info": info})
+
+        self._submit("start", worker)
+
+    def _on_start_result(self, event: dict) -> None:
+        info = event.get("info", {})
+        self._session_active = True
+        self._session_info = info
+        self._current_pid = info.get("pid")
+        loaded = set(info.get("loaded", []))
+        self._injected = loaded
+        failures = info.get("failures", [])
+        self._log_add(
+            "success",
+            f"会话已建立 · PID {info.get('pid')} · 已注入 {len(loaded)} 个脚本",
+            "Frida",
+        )
+        for failure in failures:
+            self._log_add("error", f"脚本加载失败: {failure}", "Hook")
+        self._set_status("frida", True, "Frida 连接: 已连接")
+        self._set_status("app", True, f"应用会话: {info.get('package', '')}")
+        self._set_session_ui(True)
+        self._update_hook_status_rows()
+        self._update_session_detail()
+        self._refresh_device_info()
+        if self._stop_requested:
+            self._stop_requested = False
+            self._log_add("info", "会话已建立，按请求立即停止。", "Frida")
+            self._stop_session()
+
+    def _stop_session(self) -> None:
+        if not self._session_active:
+            if "start" in self._busy:
+                self._stop_requested = True
+                self._log_add("info", "已请求停止，会话建立后将立即关闭。", "Frida")
+            return
+        self._log_add("info", "正在停止 Frida 会话…", "Frida")
+
+        def worker():
+            self._frida.stop()
+            self._q.put({"kind": "stop_result"})
+
+        self._submit("stop", worker)
+        self._set_session_ui(False)
+
+    def _on_stop_result(self) -> None:
+        self._stop_requested = False
+        self._session_active = False
+        self._session_info = {}
+        self._injected = set()
+        self._current_pid = None
+        self._set_status("frida", None, "Frida 连接: 未连接")
+        self._set_status("app", None, "应用会话: 未启动")
+        self._session_detail.setText("")
+        self._set_session_ui(False)
+        self._update_hook_status_rows()
+        self._log_add("info", "Frida 会话已停止", "Frida")
+
+    def _on_session_lost(self, event: dict) -> None:
+        if not self._session_active:
+            return
+        reason = event.get("reason", "")
+        try:
+            self._frida.stop()
+        except Exception:
+            pass
+        self._session_active = False
+        self._session_info = {}
+        self._injected = set()
+        self._current_pid = None
+        self._set_status("frida", False, "Frida 连接: 已断开")
+        self._set_status("app", None, "应用会话: 已断开")
+        self._set_session_ui(False)
+        self._update_hook_status_rows()
+        self._log_add("warning", f"Frida 会话断开 {reason}".strip(), "Frida")
+
+    def _set_session_ui(self, active: bool) -> None:
+        self._btn_start.setEnabled(not active and "start" not in self._busy and "stop" not in self._busy)
+        self._btn_stop.setEnabled((active or "start" in self._busy) and "stop" not in self._busy)
+        self._device_combo.setEnabled(not active)
+        self._package_combo.setEnabled(not active)
+        self._mode_combo.setEnabled(not active)
+        self._update_buttons()
+        if not active:
+            self._session_detail.setText("")
+
+    def _set_status(self, key: str, ok, text: str) -> None:
+        if key not in self._dots:
+            return
+        if not hasattr(self, "_status_states"):
+            self._status_states = {}
+        self._status_states[key] = ok
+        c = THEMES[self._theme_name]
+        color = c["success"] if ok else (c["text4"] if ok is None else c["error"])
+        self._dots[key].set_color(color)
+        self._status_rows[key].setText(text)
+        if key == "app":
+            self._sb_status.setText("● 调试中" if ok else "● 空闲")
+            self._sb_status.setStyleSheet(f"color:{color};")
+
+    def _update_session_detail(self) -> None:
+        if not hasattr(self, "_session_detail"):
+            return
+        parts = []
+        if self._session_active:
+            parts.append(f"PID {self._current_pid}")
+            parts.append(self._session_info.get("mode", ""))
+            parts.append(f"脚本 {len(self._injected)}")
+        if self._foreground:
+            parts.append(f"前台 {self._foreground}")
+        frida_msg = getattr(self, "_frida_server_label", "")
+        if frida_msg:
+            parts.append(frida_msg)
+        self._session_detail.setText(" · ".join(part for part in parts if part))
+
+    def _update_buttons(self) -> None:
+        if not hasattr(self, "_btn_start"):
+            return
+        active = self._session_active
+        busy = self._busy
+        self._btn_start.setEnabled(not active and "start" not in busy and "stop" not in busy)
+        self._btn_stop.setEnabled((active or "start" in busy) and "stop" not in busy)
+        if hasattr(self, "_app_table"):
+            has_selection = bool(self._selected_app_package())
+            for name in ("_btn_app_launch", "_btn_app_stop"):
+                button = getattr(self, name, None)
+                if button:
+                    button.setEnabled(has_selection)
+        if hasattr(self, "_btn_analyze"):
+            analysis_busy = "analysis" in busy
+            self._btn_analyze.setEnabled(not analysis_busy)
+            self._btn_cancel_analysis.setEnabled(analysis_busy)
+        if hasattr(self, "_btn_logcat_start"):
+            running = self._logcat_thread is not None and self._logcat_thread.is_alive()
+            self._btn_logcat_start.setEnabled(not running)
+            self._btn_logcat_stop.setEnabled(running)
+
+    # ──────────────────────────────────────────────────────────────
+    # Hook actions
+    # ──────────────────────────────────────────────────────────────
+
+    def _refresh_hooks(self) -> None:
+        self._hooks = discover_hooks(HOOK_DIR)
+        self._render_hooks()
+        self._update_auto_hint()
+        self._refresh_editor_files()
+
+    def _render_hooks(self) -> None:
+        if not hasattr(self, "_hook_table"):
+            return
+        self._rebuilding_hooks = True
+        self._hook_table.setRowCount(0)
+        self._hook_rows = {}
+        for hook in self._hooks:
+            row = self._hook_table.rowCount()
+            self._hook_table.insertRow(row)
+            auto_item = QTableWidgetItem()
+            auto_item.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+            auto_item.setCheckState(
+                Qt.CheckState.Checked if hook.filename in self._auto_hooks else Qt.CheckState.Unchecked
+            )
+            auto_item.setData(Qt.ItemDataRole.UserRole, hook.filename)
+            self._hook_table.setItem(row, 0, auto_item)
+            name_item = QTableWidgetItem(hook.filename)
+            name_item.setData(Qt.ItemDataRole.UserRole, hook.filename)
+            self._hook_table.setItem(row, 1, name_item)
+            self._hook_table.setItem(row, 2, QTableWidgetItem(hook.category))
+            desc_item = QTableWidgetItem(hook.description)
+            desc_item.setToolTip(hook.description)
+            self._hook_table.setItem(row, 3, desc_item)
+            status = "已注入" if hook.filename in self._injected else ("等待注入" if self._session_active else "未注入")
+            status_item = QTableWidgetItem(status)
+            self._hook_table.setItem(row, 4, status_item)
+            if hook.filename in self._injected:
+                status_item.setForeground(QBrush(QColor(THEMES[self._theme_name]["success"])))
+            self._hook_rows[hook.filename] = (auto_item, status_item)
+        self._hook_summary.setText(f"{len(self._hooks)} 个脚本 · 自动 {len(self._auto_hooks)} 个")
+        self._rebuilding_hooks = False
+
+    def _hook_item_changed(self, item: QTableWidgetItem) -> None:
+        if self._rebuilding_hooks or item.column() != 0:
+            return
+        name = item.data(Qt.ItemDataRole.UserRole)
+        if not name:
+            return
+        if item.checkState() == Qt.CheckState.Checked:
+            self._auto_hooks.add(name)
+        else:
+            self._auto_hooks.discard(name)
+        self._save_cfg()
+        self._update_auto_hint()
+        self._hook_summary.setText(f"{len(self._hooks)} 个脚本 · 自动 {len(self._auto_hooks)} 个")
+
+    def _update_auto_hint(self) -> None:
+        if hasattr(self, "_auto_hint"):
+            self._auto_hint.setText(f"自动注入: {len(self._auto_hooks)} 个脚本")
+
+    def _selected_hook(self) -> str:
+        row = self._hook_table.currentRow()
+        if row < 0:
+            return ""
+        item = self._hook_table.item(row, 1)
+        return item.data(Qt.ItemDataRole.UserRole) if item else ""
+
+    def _find_hook(self, name: str):
+        for hook in self._hooks:
+            if hook.filename == name:
+                return hook
+        return None
+
+    def _inject_selected(self) -> None:
+        name = self._selected_hook()
+        if not name:
+            self._log_add("warning", "请先在表格中选择脚本。", "Hook")
+            return
+        self._inject_hook(name)
+
+    def _inject_all(self) -> None:
+        for hook in self._hooks:
+            if hook.filename not in self._injected:
+                self._inject_hook(hook.filename)
+
+    def _inject_hook(self, name: str) -> None:
+        if not self._session_active:
+            self._log_add("error", "请先启动 Frida 会话，再注入脚本。", "Hook")
+            return
+        hook = self._find_hook(name)
+        if not hook:
+            return
+        try:
+            source = read_script(hook.path)
+        except (OSError, UnicodeError) as exc:
+            self._log_add("error", f"读取 {name} 失败: {exc}", "Hook")
+            return
+
+        def worker():
+            self._frida.load_script(name, source)
+
+        self._submit(f"hook:{name}", worker)
+
+    def _unload_selected(self) -> None:
+        name = self._selected_hook()
+        if not name:
+            self._log_add("warning", "请先选择脚本。", "Hook")
+            return
+        if not self._session_active:
+            self._log_add("error", "没有活动会话。", "Hook")
+            return
+
+        def worker():
+            self._frida.unload_script(name)
+
+        self._submit(f"unhook:{name}", worker)
+
+    def _on_script_loaded(self, event: dict) -> None:
+        name = event.get("script", "")
+        if not name:
+            return
+        self._injected.add(name)
+        self._update_hook_status_rows()
+        self._update_session_detail()
+        self._log_add("success", f"脚本已注入: {name}", "Hook")
+
+    def _on_script_unloaded(self, event: dict) -> None:
+        name = event.get("script", "")
+        self._injected.discard(name)
+        self._update_hook_status_rows()
+        self._update_session_detail()
+        if name:
+            self._log_add("info", f"脚本已卸载: {name}", "Hook")
+
+    def _update_hook_status_rows(self) -> None:
+        c = THEMES[self._theme_name]
+        for name, (auto_item, status_item) in self._hook_rows.items():
+            if name in self._injected:
+                status_item.setText("已注入")
+                status_item.setForeground(QBrush(QColor(c["success"])))
+            elif self._session_active:
+                status_item.setText("等待注入")
+                status_item.setForeground(QBrush(QColor(c["text3"])))
+            else:
+                status_item.setText("未注入")
+                status_item.setForeground(QBrush(QColor(c["text3"])))
+
+    def _edit_selected_hook(self) -> None:
+        row = self._hook_table.currentRow()
+        if row < 0:
+            return
+        item = self._hook_table.item(row, 1)
+        if item:
+            self._open_in_editor(item.data(Qt.ItemDataRole.UserRole))
+
+    def _edit_hook_row(self, item: QTableWidgetItem) -> None:
+        row_item = self._hook_table.item(item.row(), 1)
+        if row_item:
+            self._open_in_editor(row_item.data(Qt.ItemDataRole.UserRole))
+
+    # ──────────────────────────────────────────────────────────────
+    # Editor actions
+    # ──────────────────────────────────────────────────────────────
+
+    def _refresh_editor_files(self) -> None:
+        if not hasattr(self, "_editor_combo"):
+            return
+        current = self._editor_path
+        self._editor_combo.blockSignals(True)
+        self._editor_combo.clear()
+        for hook in discover_hooks(HOOK_DIR):
+            self._editor_combo.addItem(hook.filename, hook.path)
+        self._editor_combo.blockSignals(False)
+        if current:
+            index = self._editor_combo.findData(current)
+            if index >= 0:
+                self._editor_combo.setCurrentIndex(index)
+
+    def _editor_changed(self, index: int) -> None:
+        if not hasattr(self, "_editor"):
+            return
+        if self._editor_dirty:
+            answer = QMessageBox.question(
+                self,
+                "未保存的修改",
+                "当前脚本有未保存的修改，切换会丢失。是否继续？",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                old_index = self._editor_combo.findData(self._editor_path)
+                if old_index >= 0:
+                    self._editor_combo.blockSignals(True)
+                    self._editor_combo.setCurrentIndex(old_index)
+                    self._editor_combo.blockSignals(False)
+                return
+        path = self._editor_combo.itemData(index)
+        if path:
+            self._load_editor_file(path)
+
+    def _load_editor_file(self, path: str) -> None:
+        if not path or not os.path.exists(path):
+            return
+        try:
+            source = read_script(path)
+        except (OSError, UnicodeError) as exc:
+            self._log_add("error", f"读取脚本失败: {exc}", "编辑器")
+            return
+        self._editor_path = path
+        self._editor.blockSignals(True)
+        self._editor.setPlainText(source)
+        self._editor.blockSignals(False)
+        self._editor_dirty = False
+        self._editor_state.setText("")
+        self._editor_hint.setText(path)
+        index = self._editor_combo.findData(path)
+        if index >= 0 and index != self._editor_combo.currentIndex():
+            self._editor_combo.blockSignals(True)
+            self._editor_combo.setCurrentIndex(index)
+            self._editor_combo.blockSignals(False)
+
+    def _open_in_editor(self, name: str) -> None:
+        hook = self._find_hook(name)
+        if not hook:
+            return
+        self._show("editor")
+        self._load_editor_file(hook.path)
+
+    def _editor_text_changed(self) -> None:
+        if not self._editor_path and not self._editor.toPlainText().strip():
+            return
+        self._editor_dirty = True
+        self._editor_state.setText("● 未保存")
+        self._editor_state.setStyleSheet(f"color:{THEMES[self._theme_name]['warning']};")
+
+    def _editor_new(self) -> None:
+        name, ok = QInputDialog.getText(self, "新建脚本", "文件名（.js）:", text="custom_hook.js")
+        if not ok or not name.strip():
+            return
+        name = name.strip()
+        if not name.endswith(".js"):
+            name += ".js"
+        path = os.path.join(HOOK_DIR, os.path.basename(name))
+        if os.path.exists(path):
+            QMessageBox.warning(self, "已存在", f"{name} 已存在。")
+            return
+        template = (
+            "/**\n"
+            " * app-kai custom script\n"
+            " * Loaded by Frida; use send() to report structured events.\n"
+            " */\n"
+            "Java.perform(function () {\n"
+            "    send({ type: 'log', level: 'info', tag: 'Custom', msg: 'script loaded' });\n"
+            "});\n"
+        )
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(template)
+        except (OSError, UnicodeError) as exc:
+            self._log_add("error", f"创建失败: {exc}", "编辑器")
+            return
+        self._refresh_hooks()
+        self._load_editor_file(path)
+        self._log_add("success", f"已创建 {name}", "编辑器")
+
+    def _editor_save(self) -> bool:
+        if not self._editor_path:
+            return self._editor_save_as()
+        try:
+            with open(self._editor_path, "w", encoding="utf-8") as handle:
+                handle.write(self._editor.toPlainText())
+        except (OSError, UnicodeError) as exc:
+            self._log_add("error", f"保存失败: {exc}", "编辑器")
+            return False
+        self._editor_dirty = False
+        self._editor_state.setText("已保存")
+        self._editor_state.setStyleSheet(f"color:{THEMES[self._theme_name]['success']};")
+        self._log_add("success", f"已保存 {os.path.basename(self._editor_path)}", "编辑器")
+        self._refresh_hooks()
+        return True
+
+    def _editor_save_as(self) -> bool:
+        path, _ = QFileDialog.getSaveFileName(
+            self, "另存为 Frida 脚本", os.path.join(HOOK_DIR, "custom_hook.js"), "JavaScript (*.js)"
+        )
+        if not path:
+            return False
+        if not path.lower().endswith(".js"):
+            path += ".js"
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(self._editor.toPlainText())
+        except (OSError, UnicodeError) as exc:
+            self._log_add("error", f"保存失败: {exc}", "编辑器")
+            return False
+        self._editor_path = path
+        self._editor_dirty = False
+        self._editor_state.setText("已保存")
+        self._editor_state.setStyleSheet(f"color:{THEMES[self._theme_name]['success']};")
+        self._editor_hint.setText(path)
+        self._refresh_hooks()
+        self._refresh_editor_files()
+        self._log_add("success", f"已另存为 {os.path.basename(path)}", "编辑器")
+        return True
+
+    def _editor_run(self) -> None:
+        if not self._session_active:
+            self._log_add("error", "请先在控制台启动 Frida 会话。", "编辑器")
+            return
+        if self._editor_dirty or not self._editor_path:
+            if not self._editor_save():
+                return
+        source = self._editor.toPlainText()
+        name = os.path.basename(self._editor_path)
+        if not source.strip():
+            self._log_add("warning", "脚本为空。", "编辑器")
+            return
+
+        def worker():
+            self._frida.load_script(name, source)
+
+        self._submit(f"editor:{name}", worker)
+        self._log_add("info", f"正在运行 {name}", "编辑器")
+
+    # ──────────────────────────────────────────────────────────────
+    # Capture actions
+    # ──────────────────────────────────────────────────────────────
+
+    def _on_http(self, event: dict) -> None:
+        record = {
+            "time": datetime.now().strftime("%H:%M:%S"),
+            "method": str(event.get("method", "GET")),
+            "url": str(event.get("url", "")),
+            "status": event.get("status", ""),
+            "ms": event.get("ms", 0),
+            "source": str(event.get("source", "okhttp")),
+            "req_headers": str(event.get("req_headers", "")),
+            "req_body": str(event.get("req_body", "")),
+            "resp_headers": str(event.get("resp_headers", "")),
+            "resp_body": str(event.get("resp_body", "")),
+        }
+        self._captures.insert(0, record)
+        if len(self._captures) > 500:
+            self._captures.pop()
+            if self._capture_table.rowCount() > 500:
+                self._capture_table.removeRow(self._capture_table.rowCount() - 1)
+        needle = self._capture_filter.text().strip().lower()
+        haystack = f"{record['method']} {record['url']} {record['source']}".lower()
+        if not needle or needle in haystack:
+            self._capture_table.insertRow(0)
+            self._fill_capture_row(0, record)
+        self._capture_count.setText(f"{len(self._captures)} 条")
+
+    def _fill_capture_row(self, row: int, record: dict) -> None:
+        status = str(record.get("status", ""))
+        values = [
+            record["time"], record["method"], record["url"], status,
+            f"{record['ms']} ms" if record.get("ms") else "-", record["source"],
+        ]
+        for col, value in enumerate(values):
+            item = QTableWidgetItem(value)
+            item.setToolTip(value)
+            if col == 0:
+                item.setData(Qt.ItemDataRole.UserRole, record)
+            self._capture_table.setItem(row, col, item)
+        status_item = self._capture_table.item(row, 3)
+        if status_item:
+            try:
+                code = int(status)
+            except (TypeError, ValueError):
+                code = 0
+            color = "#4ade80" if 200 <= code < 300 else ("#fbbf24" if 300 <= code < 400 else "#f87171")
+            if code:
+                status_item.setForeground(QBrush(QColor(color)))
+
+    def _render_captures(self) -> None:
+        if not hasattr(self, "_capture_table"):
+            return
+        needle = self._capture_filter.text().strip().lower()
+        self._capture_table.setRowCount(0)
+        for record in self._captures:
+            haystack = f"{record['method']} {record['url']} {record['source']}".lower()
+            if needle and needle not in haystack:
+                continue
+            row = self._capture_table.rowCount()
+            self._capture_table.insertRow(row)
+            self._fill_capture_row(row, record)
+        self._capture_count.setText(f"{len(self._captures)} 条")
+
+    def _current_capture(self) -> dict | None:
+        row = self._capture_table.currentRow()
+        if row < 0:
+            return None
+        item = self._capture_table.item(row, 0)
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def _capture_selection_changed(self) -> None:
+        record = self._current_capture()
+        if not record:
+            self._capture_detail.clear()
+            return
+        self._capture_detail.setPlainText(self._format_capture(record))
+
+    @staticmethod
+    def _format_capture(record: dict) -> str:
+        parts = [
+            f"{record.get('method', '')} {record.get('url', '')}",
+            f"状态: {record.get('status', '')}    耗时: {record.get('ms', 0)} ms    来源: {record.get('source', '')}",
+            "",
+            "── 请求头 ──",
+            record.get("req_headers", "") or "(空)",
+            "",
+            "── 请求体 ──",
+            record.get("req_body", "") or "(空)",
+            "",
+            "── 响应头 ──",
+            record.get("resp_headers", "") or "(空)",
+            "",
+            "── 响应体 ──",
+            record.get("resp_body", "") or "(空)",
+        ]
+        return "\n".join(parts)
+
+    @staticmethod
+    def _shell_quote(value: str) -> str:
+        return "'" + str(value).replace("'", "'\\''") + "'"
+
+    def _copy_curl(self) -> None:
+        record = self._current_capture()
+        if not record:
+            self._log_add("warning", "请先选择一条请求。", "API")
+            return
+        lines = [f"curl -X {record['method']} {self._shell_quote(record['url'])}"]
+        for line in record.get("req_headers", "").splitlines():
+            if ":" in line:
+                name, value = line.split(":", 1)
+                if name.strip().lower() in ("content-length", "host"):
+                    continue
+                lines.append(f"  -H {self._shell_quote(name.strip() + ': ' + value.strip())}")
+        body = record.get("req_body", "")
+        if body:
+            lines.append(f"  --data-raw {self._shell_quote(body)}")
+        QApplication.clipboard().setText(" \\\n".join(lines))
+        self._log_add("success", "cURL 已复制到剪贴板", "API")
+
+    def _copy_capture_detail(self) -> None:
+        text = self._capture_detail.toPlainText()
+        if text:
+            QApplication.clipboard().setText(text)
+            self._log_add("info", "请求详情已复制", "API")
+
+    def _export_captures(self) -> None:
+        if not self._captures:
+            self._log_add("warning", "没有可导出的请求。", "API")
+            return
+        default = os.path.join(
+            ANALYSIS_DIR, "captures_" + datetime.now().strftime("%Y%m%d_%H%M%S") + ".json"
+        )
+        path, _ = QFileDialog.getSaveFileName(self, "导出 API 捕获", default, "JSON (*.json)")
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(self._captures, handle, ensure_ascii=False, indent=2)
+            self._log_add("success", f"已导出 {len(self._captures)} 条请求: {path}", "API")
+        except (OSError, UnicodeError) as exc:
+            self._log_add("error", f"导出失败: {exc}", "API")
+
+    def _clear_captures(self) -> None:
+        self._captures = []
+        self._capture_table.setRowCount(0)
+        self._capture_detail.clear()
+        self._capture_count.setText("0 条")
+
+    # ──────────────────────────────────────────────────────────────
+    # APK analysis actions
+    # ──────────────────────────────────────────────────────────────
+
+    def _analysis_package_changed(self, text: str) -> None:
+        self._cfg["last_package"] = text.strip()
+        self._save_cfg()
+
+    def _analysis_out_changed(self, text: str = "") -> None:
+        self._cfg["output_dir"] = self._analysis_out.text().strip()
+        self._save_cfg()
+
+    def _jadx_changed(self, text: str = "") -> None:
+        self._cfg["jadx_path"] = self._jadx_path.text().strip()
+        self._save_cfg()
+
+    def _analysis_use_target(self) -> None:
+        self._analysis_package.setCurrentText(self._package_value())
+
+    def _analysis_browse_out(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, "选择分析输出目录", self._analysis_out.text())
+        if path:
+            self._analysis_out.setText(path)
+
+    def _analysis_browse_jadx(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择 jadx 可执行文件", "", "Executable (*.bat *.cmd *.exe *);;All files (*)"
+        )
+        if path:
+            self._jadx_path.setText(path)
+
+    def _detect_jadx_clicked(self) -> None:
+        path = detect_jadx(self._jadx_path.text().strip())
+        if path:
+            self._jadx_path.setText(path)
+            self._log_add("success", f"找到 jadx: {path}", "APK")
+        else:
+            self._log_add(
+                "warning",
+                "未找到 jadx。请从 github.com/skylot/jadx 下载并填写路径，或取消反编译直接扫描 APK。",
+                "APK",
+            )
+
+    def _analysis_open_out(self) -> None:
+        self._open_dir(self._analysis_out.text().strip() or ANALYSIS_DIR)
+
+    def _analysis_target_dir(self, package: str) -> str:
+        root = self._analysis_out.text().strip() or ANALYSIS_DIR
+        if not os.path.isabs(root):
+            root = os.path.join(BASE_DIR, root)
+        return os.path.join(root, package)
+
+    def _run_analysis(self) -> None:
+        package = self._analysis_package.currentText().strip()
+        if not valid_package(package):
+            self._log_add("error", "请输入有效包名。", "APK")
+            return
+        if not self._serial:
+            self._log_add("error", "请先选择设备。", "APK")
+            return
+        target = self._analysis_target_dir(package)
+        apk_dir = os.path.join(target, "apk")
+        self._analysis_cancel = threading.Event()
+        self._analysis_target = package
+        self._analysis_log.clear_all()
+        self._log_add("info", f"开始拉取并分析 {package}", "APK")
+        self._log_analysis(f"目标: {package}")
+        self._log_analysis(f"输出: {target}")
+        adb = Adb(self._adb_path_ent.text().strip(), self._serial)
+        jadx = self._jadx_path.text().strip()
+        use_jadx = self._jadx_cb.isChecked()
+
+        def worker():
+            self._q.put({"kind": "analysis_progress", "message": "正在拉取 APK…"})
+            apks = adb.pull_apks(package, apk_dir)
+            self._q.put({"kind": "analysis_progress", "message": f"已拉取 {len(apks)} 个 APK"})
+            self._run_analysis_scan(package, apks, target, jadx, use_jadx)
+
+        self._submit("analysis", worker)
+
+    def _pull_apks_only(self) -> None:
+        package = self._analysis_package.currentText().strip()
+        if not valid_package(package):
+            self._log_add("error", "请输入有效包名。", "APK")
+            return
+        if not self._serial:
+            self._log_add("error", "请先选择设备。", "APK")
+            return
+        target = self._analysis_target_dir(package)
+        adb = Adb(self._adb_path_ent.text().strip(), self._serial)
+
+        def worker():
+            self._q.put({"kind": "analysis_progress", "message": "正在拉取 APK…"})
+            apks = adb.pull_apks(package, os.path.join(target, "apk"))
+            self._q.put({"kind": "apks_pulled", "package": package, "apks": apks, "target": target})
+
+        self._submit("pull", worker)
+
+    def _rescan_apks(self) -> None:
+        package = self._analysis_package.currentText().strip()
+        if not valid_package(package):
+            self._log_add("error", "请输入有效包名。", "APK")
+            return
+        target = self._analysis_target_dir(package)
+        apk_dir = os.path.join(target, "apk")
+        apks = sorted(
+            os.path.join(apk_dir, name) for name in os.listdir(apk_dir)
+            if name.lower().endswith(".apk")
+        ) if os.path.isdir(apk_dir) else []
+        if not apks:
+            self._log_add("error", f"未找到已拉取的 APK: {apk_dir}", "APK")
+            return
+        self._analysis_cancel = threading.Event()
+        self._analysis_target = package
+        self._analysis_log.clear_all()
+        self._log_add("info", f"重新扫描 {package} · {len(apks)} 个 APK", "APK")
+        jadx = self._jadx_path.text().strip()
+        use_jadx = self._jadx_cb.isChecked()
+
+        def worker():
+            self._run_analysis_scan(package, apks, target, jadx, use_jadx)
+
+        self._submit("analysis", worker)
+
+    def _run_analysis_scan(self, package, apks, target, jadx, use_jadx) -> None:
+        if not apks:
+            self._q.put({"kind": "analysis_error", "message": "没有可分析的 APK。"})
+            return
+        custom_rules = load_custom_rules(CUSTOM_RULES_FILE)
+        if custom_rules:
+            self._q.put({
+                "kind": "analysis_progress",
+                "message": f"加载自定义规则 {len(custom_rules)} 条 ({CUSTOM_RULES_FILE})",
+            })
+        result = analyze(
+            package,
+            apks,
+            target,
+            jadx_path=jadx,
+            use_jadx=use_jadx,
+            custom_rules=custom_rules,
+            cancel=self._analysis_cancel,
+            log=lambda message: self._q.put({"kind": "analysis_progress", "message": message}),
+        )
+        self._q.put({"kind": "analysis_done", "result": result, "target": target})
+
+    def _on_analysis_progress(self, event: dict) -> None:
+        self._log_analysis(event.get("message", ""))
+
+    def _on_analysis_done(self, event: dict) -> None:
+        result: AnalysisResult = event["result"]
+        target = event.get("target", "")
+        self._analysis_result = result
+        self._analysis_apks = list(result.apk_files)
+        self._analysis_target = result.package
+        self._findings = result.findings
+        counts = result.counts()
+        summary = " · ".join(f"{key} {value}" for key, value in counts.items()) or "无发现"
+        self._analysis_summary.setText(f"{len(result.findings)} 条 · {summary}")
+        self._render_findings()
+        json_path = os.path.join(target, "findings.json")
+        html_path = os.path.join(target, "report.html")
+        try:
+            export_json(result, json_path)
+            export_html(result, html_path)
+            self._log_analysis(f"报告已写入: {json_path}")
+            self._log_analysis(f"HTML 报告: {html_path}")
+        except (OSError, UnicodeError) as exc:
+            self._log_analysis(f"报告写入失败: {exc}")
+        for error in result.errors:
+            self._log_analysis(f"错误: {error}")
+        self._log_add(
+            "success" if result.findings else "info",
+            f"分析完成: {len(result.findings)} 条命中，扫描 {result.scanned_files} 个文件，"
+            f"耗时 {result.elapsed:.1f}s",
+            "APK",
+        )
+        self._btn_cancel_analysis.setEnabled(False)
+        self._btn_analyze.setEnabled(True)
+
+    def _on_analysis_error(self, event: dict) -> None:
+        message = event.get("message", "")
+        self._log_analysis(f"分析失败: {message}")
+        self._log_add("error", f"分析失败: {message}", "APK")
+        self._btn_cancel_analysis.setEnabled(False)
+        self._btn_analyze.setEnabled(True)
+
+    def _log_analysis(self, message: str) -> None:
+        if hasattr(self, "_analysis_log"):
+            self._analysis_log.add("info", message, "APK")
+
+    def _cancel_analysis(self) -> None:
+        if "analysis" not in self._busy:
+            return
+        self._analysis_cancel.set()
+        self._log_analysis("收到取消请求，将在当前文件扫描结束后停止…")
+        self._log_add("warning", "正在取消 APK 分析…", "APK")
+
+    def _render_findings(self) -> None:
+        if not hasattr(self, "_finding_tree"):
+            return
+        needle = self._finding_filter.text().strip().lower()
+        self._finding_tree.clear()
+        shown = 0
+        if self._analysis_result:
+            c = THEMES[self._theme_name]
+            for finding in self._analysis_result.sorted_findings():
+                haystack = f"{finding.rule} {finding.file} {finding.match} {finding.context}".lower()
+                if needle and needle not in haystack:
+                    continue
+                if shown >= 3000:
+                    break
+                item = QTreeWidgetItem([
+                    finding.severity, finding.rule, os.path.basename(finding.file),
+                    str(finding.line) if finding.line > 0 else "-", finding.match[:160],
+                ])
+                item.setToolTip(2, finding.file)
+                item.setToolTip(4, finding.match)
+                item.setData(0, Qt.ItemDataRole.UserRole, finding)
+                color = {
+                    "critical": "#f87171", "high": "#fb923c", "medium": "#fbbf24",
+                    "low": "#60a5fa", "info": c["text3"],
+                }.get(finding.severity.lower(), c["text2"])
+                item.setForeground(0, QBrush(QColor(color)))
+                self._finding_tree.addTopLevelItem(item)
+                shown += 1
+        if shown >= 3000:
+            self._log_analysis("结果超过 3000 条，仅显示前 3000 条；完整结果见 findings.json")
+
+    def _finding_selection_changed(self) -> None:
+        item = self._finding_tree.currentItem()
+        if not item:
+            self._analysis_detail.clear()
+            return
+        finding: Finding = item.data(0, Qt.ItemDataRole.UserRole)
+        if not finding:
+            return
+        location = f"{finding.file}:{finding.line}" if finding.line > 0 else finding.file
+        text = (
+            f"[{finding.severity.upper()}] {finding.rule}\n"
+            f"{location}\n\n"
+            f"匹配: {finding.match}\n\n"
+            f"{finding.description}\n\n"
+            f"上下文:\n{finding.context}"
+        )
+        self._analysis_detail.setPlainText(text)
+
+    def _export_analysis(self, kind: str) -> None:
+        if not self._analysis_result:
+            self._log_add("warning", "尚无可导出的分析结果。", "APK")
+            return
+        if kind == "html":
+            default = os.path.join(
+                self._analysis_target_dir(self._analysis_target), "report.html"
+            )
+            path, _ = QFileDialog.getSaveFileName(self, "导出 HTML 报告", default, "HTML (*.html)")
+            if path:
+                try:
+                    export_html(self._analysis_result, path)
+                    self._log_add("success", f"HTML 报告已导出: {path}", "APK")
+                except (OSError, UnicodeError) as exc:
+                    self._log_add("error", f"导出失败: {exc}", "APK")
+        else:
+            default = os.path.join(
+                self._analysis_target_dir(self._analysis_target), "findings.json"
+            )
+            path, _ = QFileDialog.getSaveFileName(self, "导出 JSON", default, "JSON (*.json)")
+            if path:
+                try:
+                    export_json(self._analysis_result, path)
+                    self._log_add("success", f"JSON 已导出: {path}", "APK")
+                except (OSError, UnicodeError) as exc:
+                    self._log_add("error", f"导出失败: {exc}", "APK")
+
+    def _open_dir(self, path: str) -> None:
+        if not path:
+            path = BASE_DIR
+        if not os.path.isabs(path):
+            path = os.path.join(BASE_DIR, path)
+        if not os.path.exists(path):
+            self._log_add("warning", f"目录不存在: {path}", "文件")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    # ──────────────────────────────────────────────────────────────
+    # Logcat actions
+    # ──────────────────────────────────────────────────────────────
+
+    def _start_logcat(self) -> None:
+        if self._logcat_thread is not None and self._logcat_thread.is_alive():
+            return
+        if not self._serial:
+            self._log_add("error", "请先选择在线设备。", "Logcat")
+            return
+        package = self._package_value()
+        use_pid = self._logcat_pid_cb.isChecked()
+        if use_pid and not valid_package(package):
+            self._log_add("error", "按 PID 过滤需要先设置目标包名，或取消勾选。", "Logcat")
+            return
+        adb = Adb(self._adb_path_ent.text().strip(), self._serial)
+        stop_event = threading.Event()
+        self._logcat_stop = stop_event
+        self._logcat_proc = {}
+        level = self._logcat_level.currentText()
+        tag = self._logcat_tag.text().strip()
+        text = self._logcat_text.text().strip()
+        self._cfg["logcat_level"] = level
+        self._save_cfg()
+
+        def on_line(entry):
+            self._q.put({"kind": "logcat_line", "entry": entry})
+
+        def worker():
+            pid = None
+            try:
+                if use_pid:
+                    pid = adb.pidof(package)
+                    if not pid:
+                        self._q.put({
+                            "kind": "error",
+                            "scope": "logcat",
+                            "message": f"{package} 未运行，无法按 PID 过滤。",
+                        })
+                        return
+                adb.logcat_stream(
+                    on_line, stop_event, pid=pid, min_level=level,
+                    tag_filter=tag, text_filter=text, proc_holder=self._logcat_proc,
+                )
+            except AdbError as exc:
+                self._q.put({"kind": "error", "scope": "logcat", "message": str(exc)})
+            except Exception as exc:
+                self._q.put({"kind": "error", "scope": "logcat", "message": f"{type(exc).__name__}: {exc}"})
+            finally:
+                self._q.put({"kind": "logcat_stopped"})
+
+        thread = threading.Thread(target=worker, name="appkai-logcat", daemon=True)
+        self._logcat_thread = thread
+        thread.start()
+        self._btn_logcat_start.setEnabled(False)
+        self._btn_logcat_stop.setEnabled(True)
+        scope = f"PID({package})" if use_pid else "全设备"
+        self._logcat_scope = scope
+        self._logcat_status.setText(f"启动中 · {scope} · level {level}")
+        self._log_add("info", f"Logcat 已启动 ({scope}, level {level})", "Logcat")
+
+    def _stop_logcat(self) -> None:
+        self._logcat_stop.set()
+        proc = self._logcat_proc.get("proc")
+        if proc is not None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        self._logcat_status.setText("正在停止…")
+        self._log_add("info", "正在停止 Logcat…", "Logcat")
+
+    def _on_logcat_stopped(self) -> None:
+        self._logcat_thread = None
+        self._logcat_proc = {}
+        self._logcat_status.setText("已停止")
+        self._btn_logcat_start.setEnabled(True)
+        self._btn_logcat_stop.setEnabled(False)
+        self._log_add("info", "Logcat 已停止", "Logcat")
+
+    def _on_logcat_line(self, entry: dict) -> None:
+        if self._logcat_status.text().startswith("启动中"):
+            self._logcat_status.setText(f"运行中 · {getattr(self, '_logcat_scope', '')} · level {self._logcat_level.currentText()}")
+        level = entry.get("level", "I")
+        level_name = {
+            "V": "debug", "D": "debug", "I": "info", "W": "warning",
+            "E": "error", "F": "error", "S": "debug",
+        }.get(level, "info")
+        message = f"{entry.get('pid', '')} {entry.get('tag', '')}: {entry.get('msg', '')}"
+        self._logcat_view.add(level_name, message, level)
+
+    def _clear_logcat(self) -> None:
+        self._logcat_view.clear_all()
+        if not self._serial:
+            return
+        adb = Adb(self._adb_path_ent.text().strip(), self._serial)
+
+        def worker():
+            adb.clear_logcat()
+            self._q.put({"kind": "logcat_cleared"})
+
+        self._submit("logcat_clear", worker)
+
+    def _export_logcat(self) -> None:
+        text = self._logcat_view.records_text()
+        if not text:
+            self._log_add("warning", "Logcat 为空。", "Logcat")
+            return
+        default = os.path.join(
+            ANALYSIS_DIR, "logcat_" + datetime.now().strftime("%Y%m%d_%H%M%S") + ".txt"
+        )
+        path, _ = QFileDialog.getSaveFileName(self, "导出 Logcat", default, "Text (*.txt)")
+        if path:
+            try:
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write(text)
+                self._log_add("success", f"Logcat 已导出: {path}", "Logcat")
+            except (OSError, UnicodeError) as exc:
+                self._log_add("error", f"导出失败: {exc}", "Logcat")
+
+    # ──────────────────────────────────────────────────────────────
+    # Runtime log actions
+    # ──────────────────────────────────────────────────────────────
+
+    def _log_add(self, level: str, message: str, tag: str = "app-kai") -> None:
+        if hasattr(self, "_log_view"):
+            self._log_view.add(level, message, tag)
+
+    def _log_level_changed(self, text: str) -> None:
+        if not hasattr(self, "_log_view"):
+            return
+        mapping = {"全部": "debug", "信息": "info", "警告": "warning", "错误": "error"}
+        self._log_view.set_min_level(mapping.get(text, "debug"))
+
+    def _copy_logs(self) -> None:
+        text = self._log_view.records_text() if hasattr(self, "_log_view") else ""
+        if text:
+            QApplication.clipboard().setText(text)
+            self._log_add("info", "运行日志已复制", "剪贴板")
+
+    def _export_logs(self) -> None:
+        text = self._log_view.records_text() if hasattr(self, "_log_view") else ""
+        if not text:
+            return
+        default = os.path.join(
+            ANALYSIS_DIR, "appkai_" + datetime.now().strftime("%Y%m%d_%H%M%S") + ".log"
+        )
+        path, _ = QFileDialog.getSaveFileName(self, "导出运行日志", default, "Log (*.log *.txt)")
+        if path:
+            try:
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write(text)
+                self._log_add("success", f"日志已导出: {path}", "日志")
+            except (OSError, UnicodeError) as exc:
+                self._log_add("error", f"导出失败: {exc}", "日志")
+
+    def _clear_logs(self) -> None:
+        if hasattr(self, "_log_view"):
+            self._log_view.clear_all()
+
+    # ──────────────────────────────────────────────────────────────
+    # Queue pump
+    # ──────────────────────────────────────────────────────────────
+
+    def _tick(self) -> None:
+        for _ in range(400):
+            try:
+                event = self._q.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                self._handle_event(event)
+            except Exception as exc:
+                self._log_add("error", f"界面事件处理失败: {type(exc).__name__}: {exc}", "UI")
+                self._log_add("debug", traceback.format_exc(), "UI")
+
+    def _on_emulator_ready(self, event: dict) -> None:
+        serial = event.get("serial", "")
+        self._cfg["device_serial"] = serial
+        self._save_cfg()
+        self._auto_emu_log.setText(f"已启动并完成 boot: {serial}")
+        self._log_add("success", f"模拟器可用: {serial}，正在刷新设备列表", "模拟器")
+        self._refresh_devices()
+
+    def _handle_event(self, event: dict) -> None:
+        kind = event.get("kind") or event.get("type")
+        if kind == "log":
+            self._log_add(event.get("level", "info"), event.get("msg", ""), event.get("tag", "Frida"))
+        elif kind == "http":
+            self._on_http(event)
+        elif kind == "script_loaded":
+            self._on_script_loaded(event)
+        elif kind == "script_unloaded":
+            self._on_script_unloaded(event)
+        elif kind == "detached":
+            self._on_session_lost(event)
+        elif kind == "frida_connected":
+            name = event.get("name") or event.get("device_id", "")
+            self._set_status("frida", True, f"Frida 连接: {name or '已连接'}")
+            self._log_add("success", f"Frida 已连接: {name or event.get('device_id', '')}", "Frida")
+        elif kind == "busy":
+            name = event.get("name", "")
+            if event.get("active"):
+                self._busy.add(name)
+            else:
+                self._busy.discard(name)
+            self._update_buttons()
+            if name == "start" and not event.get("active"):
+                self._set_session_ui(self._session_active)
+            if name == "analysis" and not event.get("active"):
+                self._btn_cancel_analysis.setEnabled(False)
+                self._btn_analyze.setEnabled(True)
+        elif kind == "error":
+            self._on_error(event)
+        elif kind == "devices":
+            self._on_devices(event)
+        elif kind == "device_info":
+            self._on_device_info(event)
+        elif kind == "apps":
+            self._on_apps(event)
+        elif kind == "start_result":
+            self._on_start_result(event)
+        elif kind == "stop_result":
+            self._on_stop_result()
+        elif kind == "app_launched":
+            self._foreground = event.get("foreground", "")
+            self._current_pid = event.get("pid")
+            self._log_add(
+                "success",
+                f"{event.get('package', '')} 已启动 · 前台 {self._foreground or '-'} · PID {self._current_pid or '-'}",
+                "ADB",
+            )
+            self._update_session_detail()
+        elif kind == "app_stopped":
+            self._log_add("info", f"{event.get('package', '')} 已强制停止", "ADB")
+            self._foreground = ""
+            self._update_session_detail()
+        elif kind == "analysis_progress":
+            self._on_analysis_progress(event)
+        elif kind == "analysis_done":
+            self._on_analysis_done(event)
+        elif kind == "analysis_error":
+            self._on_analysis_error(event)
+        elif kind == "avds":
+            self._on_avds(event)
+        elif kind == "emulator_started":
+            self._on_emulator_started(event)
+        elif kind == "emulator_ready":
+            self._on_emulator_ready(event)
+        elif kind == "emulator_wait_failed":
+            self._auto_emu_log.setText(event.get("message", "等待失败"))
+            self._log_add("error", event.get("message", "等待模拟器失败"), "模拟器")
+        elif kind == "emulator_stopped":
+            self._auto_emu_log.setText("模拟器已停止")
+            self._log_add("info", f"{event.get('serial', '')} 已停止: {event.get('output', '')}", "模拟器")
+            self._refresh_devices()
+        elif kind == "auto_connected":
+            self._log_add("success", f"adb connect {event.get('address', '')}: {event.get('output', '')}", "模拟器")
+            self._refresh_devices()
+        elif kind == "auto_installed":
+            self._log_add("success", f"{os.path.basename(event.get('apk', ''))} 安装完成: {event.get('output', '')}", "模拟器")
+            self._refresh_device_info()
+        elif kind == "apks_pulled":
+            apks = event.get("apks", [])
+            target = event.get("target", "")
+            self._analysis_apks = list(apks)
+            self._log_add("success", f"已拉取 {len(apks)} 个 APK 到 {target}", "APK")
+            self._log_analysis(f"已拉取 {len(apks)} 个 APK 到 {os.path.join(target, 'apk')}")
+        elif kind == "logcat_line":
+            self._on_logcat_line(event.get("entry", {}))
+        elif kind == "logcat_stopped":
+            self._on_logcat_stopped()
+        elif kind == "logcat_cleared":
+            self._log_add("info", "设备 Logcat 缓冲区已清空", "Logcat")
+        else:
+            self._log_add("debug", f"未知事件: {event}", "UI")
+
+    def _on_error(self, event: dict) -> None:
+        scope = event.get("scope", "")
+        message = event.get("message", "")
+        if scope in ("start", "stop"):
+            self._stop_requested = False
+            self._session_active = False
+            self._current_pid = None
+            self._injected = set()
+            self._set_session_ui(False)
+            self._set_status("frida", False, "Frida 连接: 失败")
+            self._set_status("app", None, "应用会话: 未启动")
+            self._log_add("error", message, "Frida")
+        elif scope in ("analysis", "pull"):
+            self._on_analysis_error(event)
+        elif scope == "logcat":
+            self._log_add("error", message, "Logcat")
+            self._logcat_status.setText("错误")
+        elif scope == "devices":
+            self._set_status("adb", False, "ADB 设备: 检测失败")
+            self._device_info_lbl.setText(message)
+            self._log_add("error", message, "ADB")
+        else:
+            self._log_add("error", message, scope or "app-kai")
+        tb = event.get("traceback")
+        if tb:
+            self._log_add("debug", tb, "Traceback")
+
+    def closeEvent(self, event) -> None:
+        self._save_cfg()
+        self._logcat_stop.set()
+        proc = self._logcat_proc.get("proc")
+        if proc is not None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        try:
+            self._frida.stop()
+        except Exception:
+            pass
+        event.accept()

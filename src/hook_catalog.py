@@ -1,0 +1,119 @@
+"""Hook script catalog.
+
+Built-in scripts live in ./hook_scripts.  Unknown .js files dropped into that
+directory are still listed under "自定义" so the user can inject them.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from typing import Dict, List, Optional
+
+CATEGORY_ORDER = ["TLS", "反检测", "网络", "数据", "组件", "自定义"]
+
+_BUILTINS: Dict[str, Dict[str, str]] = {
+    "universal_ssl_bypass.js": {
+        "title": "通用 SSL Pinning 绕过",
+        "category": "TLS",
+        "description": "TrustManager / OkHttp CertificatePinner / HostnameVerifier / OpenSSL 原生校验",
+    },
+    "root_bypass.js": {
+        "title": "Root 检测绕过",
+        "category": "反检测",
+        "description": "隐藏 su/Magisk 路径、伪装 Build 属性、拦截 root 包查询",
+    },
+    "anti_debug.js": {
+        "title": "反调试绕过",
+        "category": "反检测",
+        "description": "Debug.isDebuggerConnected / waitForDebugger / 调试属性",
+    },
+    "http_trace.js": {
+        "title": "HTTP 抓包（OkHttp）",
+        "category": "网络",
+        "description": "OkHttp 请求/响应完整捕获；HttpURLConnection 记录 URL 与状态码",
+    },
+    "ssl_plaintext.js": {
+        "title": "Native TLS 明文",
+        "category": "网络",
+        "description": "Hook SSL_read / SSL_write，查看 BoringSSL 明文（Flutter/Cronet）",
+    },
+    "native_io.js": {
+        "title": "Native 文件与连接",
+        "category": "网络",
+        "description": "libc open/openat 敏感路径、connect/sendto 目标地址",
+    },
+    "crypto_trace.js": {
+        "title": "加密算法追踪",
+        "category": "数据",
+        "description": "Cipher / MessageDigest / Mac / Base64 输入输出摘要",
+    },
+    "sharedprefs_trace.js": {
+        "title": "SharedPreferences 追踪",
+        "category": "数据",
+        "description": "读写键值、文件打开、commit/apply",
+    },
+    "sqlite_trace.js": {
+        "title": "SQLite 语句追踪",
+        "category": "数据",
+        "description": "rawQuery / execSQL / insert / update / delete 与参数",
+    },
+    "intent_trace.js": {
+        "title": "Intent / 组件追踪",
+        "category": "组件",
+        "description": "Activity 跳转、广播、Service、数据 URI 与 extras",
+    },
+    "webview_debug.js": {
+        "title": "WebView 调试",
+        "category": "组件",
+        "description": "强制开启 chrome://inspect，记录 loadUrl 与 JS Bridge",
+    },
+}
+
+
+@dataclass(frozen=True)
+class HookInfo:
+    filename: str
+    title: str
+    category: str
+    description: str
+    builtin: bool
+    path: str
+
+
+def discover_hooks(hook_dir: str) -> List[HookInfo]:
+    if not os.path.isdir(hook_dir):
+        return []
+    hooks: List[HookInfo] = []
+    for filename in sorted(os.listdir(hook_dir)):
+        if not filename.endswith(".js"):
+            continue
+        meta = _BUILTINS.get(filename, {})
+        hooks.append(
+            HookInfo(
+                filename=filename,
+                title=meta.get("title", filename[:-3]),
+                category=meta.get("category", "自定义"),
+                description=meta.get("description", "用户自定义脚本"),
+                builtin=filename in _BUILTINS,
+                path=os.path.join(hook_dir, filename),
+            )
+        )
+    order = {name: index for index, name in enumerate(CATEGORY_ORDER)}
+    hooks.sort(key=lambda item: (order.get(item.category, 99), item.title))
+    return hooks
+
+
+def read_script(path: str) -> str:
+    with open(path, "r", encoding="utf-8") as handle:
+        return handle.read()
+
+
+def builtin_names() -> List[str]:
+    return sorted(_BUILTINS)
+
+
+def find_hook(hook_dir: str, filename: str) -> Optional[HookInfo]:
+    for hook in discover_hooks(hook_dir):
+        if hook.filename == filename:
+            return hook
+    return None

@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.build/
+analysis/*
+!analysis/.gitkeep
+gui_config.json
+*.log
+*.zip
+.DS_Store
+First/
+应用宝.apk

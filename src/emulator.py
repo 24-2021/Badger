@@ -1,0 +1,240 @@
+"""Android emulator discovery and lifecycle helpers for app-kai.
+
+The module intentionally only uses the Android SDK command line tools.  It
+does not bundle a system image: the user installs Android Studio / the
+emulator package once, then app-kai can start an existing AVD, wait for boot
+and drive it through the normal ADB interface.
+"""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from typing import Callable, Dict, List, Optional
+
+_CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+
+
+class EmulatorError(RuntimeError):
+    """Raised when an emulator binary/AVD cannot be used."""
+
+
+def _project_dir() -> str:
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _candidate_paths(explicit: str = "") -> List[str]:
+    candidates: List[str] = []
+    if explicit:
+        candidates.append(explicit)
+    for env_name in ("ANDROID_SDK_ROOT", "ANDROID_HOME", "ANDROID_EMULATOR"):
+        root = os.environ.get(env_name, "")
+        if not root:
+            continue
+        if os.path.basename(root).lower().startswith("emulator"):
+            candidates.append(root)
+        else:
+            candidates.append(os.path.join(root, "emulator", "emulator.exe"))
+            candidates.append(os.path.join(root, "emulator", "emulator"))
+    project = _project_dir()
+    candidates.extend(
+        [
+            os.path.join(project, "emulator", "emulator.exe"),
+            os.path.join(project, "emulator", "emulator"),
+            os.path.join(project, "platform-tools", "emulator.exe"),
+        ]
+    )
+    home = os.path.expanduser("~")
+    local = os.environ.get("LOCALAPPDATA", os.path.join(home, "AppData", "Local"))
+    candidates.extend(
+        [
+            os.path.join(local, "Android", "Sdk", "emulator", "emulator.exe"),
+            os.path.join(home, "AppData", "Local", "Android", "Sdk", "emulator", "emulator.exe"),
+            os.path.join(home, "Library", "Android", "sdk", "emulator", "emulator"),
+            os.path.join(home, "Android", "Sdk", "emulator", "emulator"),
+            "/usr/local/bin/emulator",
+            "/usr/bin/emulator",
+        ]
+    )
+    return candidates
+
+
+def find_emulator(explicit: str = "") -> str:
+    """Return an existing emulator executable or an empty string."""
+    for candidate in _candidate_paths(explicit):
+        if candidate and os.path.isfile(candidate):
+            return os.path.abspath(candidate)
+    found = shutil.which("emulator")
+    return os.path.abspath(found) if found else ""
+
+
+def _run_emulator(executable: str, args: List[str], timeout: int = 30) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(
+            [executable] + args,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=timeout,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise EmulatorError("emulator 命令超时") from exc
+    except OSError as exc:
+        raise EmulatorError(f"无法执行 emulator: {exc}") from exc
+
+
+def list_avds(emulator_path: str = "") -> List[str]:
+    """List AVD names known to the selected emulator."""
+    executable = find_emulator(emulator_path)
+    if not executable:
+        raise EmulatorError(
+            "未找到 Android emulator。请安装 Android Studio 的 emulator 组件，"
+            "或填写 emulator.exe 的完整路径。"
+        )
+    result = _run_emulator(executable, ["-list-avds"], timeout=20)
+    text = result.stdout.decode("utf-8", errors="replace") if isinstance(result.stdout, bytes) else str(result.stdout)
+    names: List[str] = []
+    for line in text.splitlines():
+        name = line.strip()
+        if not name or name.startswith(("INFO", "WARNING", "ERROR", "PANIC")):
+            continue
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def validate_avd_name(name: str) -> str:
+    name = (name or "").strip()
+    if not name or not re.match(r"^[A-Za-z0-9_.-]+$", name):
+        raise EmulatorError("AVD 名称不合法")
+    return name
+
+
+def start_avd(
+    avd: str,
+    emulator_path: str = "",
+    no_window: bool = False,
+    wipe_data: bool = False,
+    port: int = 0,
+    log_path: str = "",
+) -> Dict[str, object]:
+    """Start an AVD without waiting for boot. Returns process metadata."""
+    executable = find_emulator(emulator_path)
+    if not executable:
+        raise EmulatorError(
+            "未找到 Android emulator。请安装 Android Studio 的 emulator 组件，"
+            "或填写 emulator.exe 的完整路径。"
+        )
+    name = validate_avd_name(avd)
+    args = [executable, "-avd", name, "-no-boot-anim", "-no-audio"]
+    if no_window:
+        args.append("-no-window")
+    if wipe_data:
+        args.append("-wipe-data")
+    if port:
+        if not 5554 <= int(port) <= 5682 or int(port) % 2:
+            raise EmulatorError("emulator 端口必须是 5554 到 5682 之间的偶数")
+        args.extend(["-port", str(int(port))])
+    output = subprocess.DEVNULL
+    log_handle = None
+    if log_path:
+        os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)
+        log_handle = open(log_path, "ab")
+        output = log_handle
+    try:
+        proc = subprocess.Popen(
+            args,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+    except OSError as exc:
+        if log_handle is not None:
+            log_handle.close()
+        raise EmulatorError(f"启动 emulator 失败: {exc}") from exc
+    if log_handle is not None:
+        log_handle.close()
+    actual_port = int(port) if port else 0
+    return {
+        "process": proc,
+        "avd": name,
+        "serial": f"emulator-{actual_port}" if actual_port else "自动分配",
+        "command": " ".join(args),
+        "log_path": log_path,
+    }
+
+
+def external_emulator_addresses() -> List[Dict[str, str]]:
+    """Common ADB addresses used by Windows Android emulators."""
+    return [
+        {"name": "Android Studio Emulator", "address": "emulator-5554", "kind": "avd"},
+        {"name": "MuMu Player", "address": "127.0.0.1:7555", "kind": "tcp"},
+        {"name": "LDPlayer", "address": "127.0.0.1:5555", "kind": "tcp"},
+        {"name": "NoxPlayer", "address": "127.0.0.1:62001", "kind": "tcp"},
+        {"name": "BlueStacks", "address": "127.0.0.1:5555", "kind": "tcp"},
+    ]
+
+
+def wait_for_boot(
+    adb,
+    timeout: int = 180,
+    cancel: Optional[object] = None,
+    log: Callable[[str], None] = lambda message: None,
+) -> Dict[str, str]:
+    """Poll the selected device until sys.boot_completed=1.
+
+    `adb` is an Adb instance already bound to a serial.  Raises EmulatorError
+    on timeout or cancellation.
+    """
+    deadline = time.time() + max(10, int(timeout))
+    last_error = ""
+    while time.time() < deadline:
+        if cancel is not None and getattr(cancel, "is_set", lambda: False)():
+            raise EmulatorError("等待模拟器启动已取消")
+        try:
+            if adb.getprop("sys.boot_completed").strip() == "1":
+                info = adb.device_summary()
+                info["serial"] = adb.serial
+                log(f"模拟器已启动: {adb.serial}")
+                return info
+        except Exception as exc:
+            last_error = str(exc)
+        time.sleep(2)
+    suffix = f"（最后错误: {last_error}）" if last_error else ""
+    raise EmulatorError(f"等待模拟器启动超时 {timeout}s{suffix}")
+
+
+def install_apk(adb, apk_path: str, reinstall: bool = True, timeout: int = 300) -> str:
+    """Install a local APK/APKS through adb."""
+    path = os.path.abspath(os.path.expanduser(apk_path))
+    if not os.path.isfile(path):
+        raise EmulatorError(f"APK 不存在: {path}")
+    args = ["install"]
+    if reinstall:
+        args.append("-r")
+    if path.lower().endswith(".apks"):
+        args.append("--multiple")
+    args.append(path)
+    output = adb.run(*args, timeout=timeout)
+    if "Success" not in output and "success" not in output:
+        raise EmulatorError(output.strip() or "adb install 未返回 Success")
+    return output.strip()
+
+
+def stop_emulator(adb, serial: str = "") -> str:
+    """Ask an emulator to shut down through adb console."""
+    if not serial.startswith("emulator-"):
+        raise EmulatorError("只能停止 serial 以 emulator- 开头的本地 AVD")
+    return adb.run("emu", "kill", timeout=20).strip()
+
+
+def boot_property(adb) -> Dict[str, str]:
+    """Small helper used by tests and status output."""
+    return {
+        "boot_completed": adb.getprop("sys.boot_completed").strip(),
+        "qemu": adb.getprop("ro.kernel.qemu").strip(),
+    }

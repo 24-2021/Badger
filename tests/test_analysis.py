@@ -1,0 +1,105 @@
+import json
+import os
+import sys
+import zipfile
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from src.apk_analysis import (
+    AnalysisResult,
+    Rule,
+    analyze,
+    compile_rules,
+    export_html,
+    export_json,
+    load_custom_rules,
+    scan_apk,
+    scan_text,
+)
+
+
+def test_scan_text_finds_builtin_secrets():
+    text = (
+        "aws = 'AKIAABCDEFGHIJKLMNOP'\n"
+        "api = 'https://api.example.com/v1/users'\n"
+        "password = 'super-secret-value'\n"
+        "ip = 10.0.2.2\n"
+    )
+    findings = scan_text(text, "Config.java", compile_rules())
+    rules = {finding.rule for finding in findings}
+    assert "AWS AccessKey" in rules
+    assert "URL" in rules
+    assert "硬编码密码/密钥" in rules
+    aws = next(finding for finding in findings if finding.rule == "AWS AccessKey")
+    assert aws.file == "Config.java"
+    assert aws.line == 1
+    assert aws.severity == "critical"
+
+
+def test_scan_apk_reads_dex_and_assets(tmp_path):
+    apk = tmp_path / "base.apk"
+    with zipfile.ZipFile(apk, "w") as archive:
+        archive.writestr("classes.dex", b"\x00\x01AKIAABCDEFGHIJKLMNOP\x02")
+        archive.writestr("assets/config.json", '{"url": "https://internal.example.com/api"}')
+        archive.writestr("res/drawable/icon.png", b"not scanned")
+
+    findings, scanned, errors = scan_apk(str(apk), compile_rules())
+    assert not errors
+    assert scanned == 2
+    assert {finding.rule for finding in findings} >= {"AWS AccessKey", "URL"}
+    assert all(finding.file for finding in findings)
+
+
+def test_custom_rules_and_exports(tmp_path):
+    rules_file = tmp_path / "patterns.json"
+    rules_file.write_text(
+        json.dumps(
+            {
+                "内部域名": {
+                    "regex": r"https://internal\.example\.com[^\s\"']*",
+                    "severity": "high",
+                    "description": "内部 API",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    custom = load_custom_rules(str(rules_file))
+    assert len(custom) == 1
+    assert isinstance(custom[0], Rule)
+    assert custom[0].name == "内部域名"
+
+    result = AnalysisResult(
+        package="com.example.app",
+        apk_files=["base.apk"],
+        findings=scan_text("url=https://internal.example.com/x", "a.txt", compile_rules(custom)),
+        scanned_files=1,
+    )
+    assert result.counts().get("high", 0) >= 1
+
+    json_path = tmp_path / "out" / "findings.json"
+    html_path = tmp_path / "out" / "report.html"
+    export_json(result, str(json_path))
+    export_html(result, str(html_path))
+    assert json_path.is_file() and html_path.is_file()
+    payload = json.loads(json_path.read_text(encoding="utf-8"))
+    assert payload["package"] == "com.example.app"
+    assert "<html" in html_path.read_text(encoding="utf-8").lower()
+
+
+def test_analyze_falls_back_to_raw_apk(tmp_path):
+    apk = tmp_path / "base.apk"
+    with zipfile.ZipFile(apk, "w") as archive:
+        archive.writestr("classes.dex", b"LTAIABCDEFGHIJKLMNOP")
+    logs = []
+    result = analyze(
+        "com.example.app",
+        [str(apk)],
+        str(tmp_path / "work"),
+        use_jadx=False,
+        log=logs.append,
+    )
+    assert result.package == "com.example.app"
+    assert result.findings
+    assert result.decompiled_dir == ""
+    assert any("扫描原始 APK" in line for line in logs)

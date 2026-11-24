@@ -1,0 +1,112 @@
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from src.adb import (
+    Adb,
+    AdbError,
+    Device,
+    PackageInfo,
+    logcat_allowed,
+    parse_devices,
+    parse_foreground_package,
+    parse_logcat_line,
+    parse_package_dump,
+    parse_pm_packages,
+    parse_ps_frida,
+    valid_package,
+)
+
+
+def test_parse_devices_filters_header_and_reads_attrs():
+    output = """List of devices attached
+emulator-5554\tdevice product:sdk_gphone64 model:Pixel_6 device:emu64 transport_id:1
+R58M123456A\tunauthorized usb:1-1 transport_id:2
+0123456789ABCDEF\toffline transport_id:3
+"""
+    devices = parse_devices(output)
+    assert len(devices) == 3
+    assert devices[0].serial == "emulator-5554"
+    assert devices[0].online
+    assert devices[0].model == "Pixel_6"
+    assert devices[1].state == "unauthorized"
+    assert not devices[1].online
+    assert devices[2].online is False
+
+
+def test_parse_pm_packages_handles_paths_and_version_code():
+    output = """
+package:/data/app/~~x/base.apk=com.example.alpha versionCode:42
+package:com.example.beta versionCode:7
+package:/data/app/x/split_config.arm64.apk=com.example.alpha
+garbage
+"""
+    packages = parse_pm_packages(output, system=False)
+    assert [item.package for item in packages] == ["com.example.alpha", "com.example.beta"]
+    alpha = packages[0]
+    assert alpha.version_code == 42
+    assert alpha.apk_path.endswith("base.apk")
+    assert alpha.system is False
+    assert PackageInfo(package="x").display == "x"
+
+
+def test_parse_package_dump_and_foreground():
+    dump = """
+    versionCode=123 versionName=1.2.3
+    codePath=/data/app/~~abc/com.example.app-xyz/base.apk
+    userId=10123
+    firstInstallTime=2024-01-01 10:00:00
+    lastUpdateTime=2024-02-02 11:00:00
+    flags=[ HAS_CODE ALLOW_CLEAR_USER_DATA ]
+    """
+    details = parse_package_dump(dump)
+    assert details.version_code == 123
+    assert details.version_name == "1.2.3"
+    assert details.user_id == "10123"
+    assert "HAS_CODE" in details.flags
+    assert details.last_update.startswith("2024-02-02")
+
+    activity = """
+    mResumedActivity: ActivityRecord{123 u0 com.example.app/.MainActivity t42}
+    topResumedActivity=ActivityRecord{456 u10 com.other.app/.Launcher}
+    """
+    assert parse_foreground_package(activity) == "com.example.app"
+
+
+def test_logcat_parse_and_filters():
+    line = "11-24 12:34:56.789  1234  5678 I MyTag   : hello world"
+    entry = parse_logcat_line(line)
+    assert entry is not None
+    assert entry["pid"] == "1234"
+    assert entry["level"] == "I"
+    assert entry["tag"] == "MyTag"
+    assert entry["msg"] == "hello world"
+    assert parse_logcat_line("--------- beginning of main") is None
+    assert logcat_allowed(entry, "I", "MyTag", "hello")
+    assert not logcat_allowed(entry, "W", "", "")
+    assert not logcat_allowed(entry, "V", "Other", "")
+    assert not logcat_allowed(entry, "V", "", "absent")
+
+
+def test_package_validation_and_frida_ps():
+    assert valid_package("com.example.app")
+    assert valid_package("com.example.app.debug")
+    assert not valid_package("not a package")
+    assert not valid_package("com..bad")
+    assert not valid_package("")
+    ps = "u0_a123 12345 1 123456 12345 ffffffff S frida-server"
+    assert parse_ps_frida(ps) == "12345"
+    assert parse_ps_frida("u0_a1 1 1 0 0 S android") is None
+
+
+def test_adb_base_and_missing_binary(monkeypatch):
+    monkeypatch.setattr("src.adb.find_adb", lambda explicit="": "")
+    adb = Adb("definitely-not-a-real-adb-binary")
+    assert not adb.available
+    try:
+        adb.devices()
+    except AdbError as exc:
+        assert "adb" in str(exc).lower() or "not" in str(exc).lower()
+    else:
+        raise AssertionError("expected AdbError for missing adb")

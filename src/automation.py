@@ -1,0 +1,947 @@
+"""Stateful automation facade shared by the GUI and the MCP server.
+
+The class wraps the existing ADB/Frida/APK modules and adds the pieces an AI
+agent needs: device selection, app installation, emulator boot, HTTP capture
+buffers, logcat cursors, UI automation, screenshots and report generation.
+
+No Qt imports live here, so it can run inside a stdio MCP process.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import lzma
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections import deque
+from typing import Callable, Deque, Dict, List, Optional, Sequence, Tuple
+
+from .adb import Adb, AdbError, PackageInfo, find_adb, valid_package
+from .apk_analysis import (
+    AnalysisResult,
+    analyze,
+    export_html,
+    export_json,
+    load_custom_rules,
+)
+from .emulator import (
+    EmulatorError,
+    find_emulator,
+    install_apk,
+    list_avds,
+    start_avd,
+    stop_emulator,
+    wait_for_boot,
+)
+from .frida_manager import FridaError, FridaManager
+from .hook_catalog import HookInfo, discover_hooks, read_script
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HOOK_DIR = os.path.join(BASE_DIR, "hook_scripts")
+ANALYSIS_DIR = os.path.join(BASE_DIR, "analysis")
+TOOLS_DIR = os.path.join(BASE_DIR, "tools")
+FRIDA_SERVER_DIR = os.path.join(TOOLS_DIR, "frida-server")
+PATTERNS_FILE = os.path.join(BASE_DIR, "patterns.json")
+
+_CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+_ABI_ALIASES = {
+    "x86_64": "x86_64",
+    "x64": "x86_64",
+    "arm64-v8a": "arm64",
+    "aarch64": "arm64",
+    "arm64": "arm64",
+    "armeabi-v7a": "arm",
+    "arm": "arm",
+    "x86": "x86",
+}
+MAX_TOOL_TEXT = 512 * 1024
+
+
+class AutomationError(RuntimeError):
+    """User-actionable automation failure."""
+
+
+def _truncate(value: object, limit: int = MAX_TOOL_TEXT) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+    if len(text) > limit:
+        return text[:limit] + f"\n...[truncated {len(text) - limit} chars]"
+    return text
+
+
+def _package_payload(item: PackageInfo) -> Dict[str, object]:
+    return {
+        "package": item.package,
+        "apk_path": item.apk_path,
+        "version_name": item.version_name,
+        "version_code": item.version_code,
+        "system": item.system,
+        "pid": item.pid,
+    }
+
+
+def _device_payload(device) -> Dict[str, object]:
+    return {
+        "serial": device.serial,
+        "state": device.state,
+        "online": device.online,
+        "model": device.model,
+        "product": device.product,
+        "device": device.device,
+        "transport_id": device.transport_id,
+        "label": device.label,
+    }
+
+
+class EventBuffer:
+    """Thread-safe bounded event store with cursor semantics."""
+
+    def __init__(self, maxlen: int = 2000):
+        self._lock = threading.Lock()
+        self._seq = 0
+        self._items: Deque[dict] = deque(maxlen=maxlen)
+
+    def add(self, event: dict) -> dict:
+        with self._lock:
+            self._seq += 1
+            item = dict(event)
+            item["id"] = self._seq
+            item.setdefault("ts", time.time())
+            self._items.append(item)
+            return dict(item)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._items.clear()
+
+    def poll(self, after: int = 0, limit: int = 100) -> Dict[str, object]:
+        limit = max(1, min(int(limit), 500))
+        with self._lock:
+            items = [dict(item) for item in self._items if int(item.get("id", 0)) > int(after)]
+            cursor = self._seq
+        total = len(items)
+        return {
+            "events": items[:limit],
+            "cursor": cursor,
+            "returned": min(total, limit),
+            "remaining": max(0, total - limit),
+        }
+
+    @property
+    def size(self) -> int:
+        with self._lock:
+            return len(self._items)
+
+
+def frida_module_version() -> str:
+    try:
+        import frida  # type: ignore
+
+        return str(getattr(frida, "__version__", ""))
+    except Exception:
+        return ""
+
+
+def frida_server_assets() -> List[Dict[str, object]]:
+    if not os.path.isdir(FRIDA_SERVER_DIR):
+        return []
+    assets: List[Dict[str, object]] = []
+    for name in sorted(os.listdir(FRIDA_SERVER_DIR)):
+        if not name.endswith(".xz"):
+            continue
+        match = re.match(r"frida-server-([0-9.]+)-android-(.+)\.xz$", name)
+        if not match:
+            continue
+        assets.append(
+            {
+                "file": os.path.join(FRIDA_SERVER_DIR, name),
+                "version": match.group(1),
+                "abi": match.group(2),
+                "size": os.path.getsize(os.path.join(FRIDA_SERVER_DIR, name)),
+            }
+        )
+    return assets
+
+
+def _asset_for_abi(abi: str) -> Optional[str]:
+    key = _ABI_ALIASES.get((abi or "").strip().lower(), "")
+    if not key:
+        return None
+    version = frida_module_version()
+    assets = frida_server_assets()
+    for asset in assets:
+        if asset["abi"] == key and (not version or asset["version"] == version):
+            return str(asset["file"])
+    for asset in assets:
+        if asset["abi"] == key:
+            return str(asset["file"])
+    return None
+
+
+class AutomationSession:
+    """One local Android lab session. Not thread-safe across tool calls."""
+
+    def __init__(
+        self,
+        adb_path: str = "",
+        serial: str = "",
+        hook_dir: str = HOOK_DIR,
+        analysis_dir: str = ANALYSIS_DIR,
+        patterns_file: str = PATTERNS_FILE,
+        on_event: Optional[Callable[[dict], None]] = None,
+    ):
+        self.adb_path = adb_path or find_adb()
+        self.serial = serial
+        self.hook_dir = hook_dir
+        self.analysis_dir = analysis_dir
+        self.patterns_file = patterns_file
+        self.emulator_path = ""
+        self._on_event = on_event
+        self.adb = Adb(self.adb_path, serial)
+        self.frida = FridaManager(self._on_frida)
+        self.capture = EventBuffer(maxlen=3000)
+        self.frida_events = EventBuffer(maxlen=2000)
+        self.logcat = EventBuffer(maxlen=5000)
+        self._active_package = ""
+        self._capture_active = False
+        self._logcat_stop = threading.Event()
+        self._logcat_thread: Optional[threading.Thread] = None
+        self._logcat_proc: Dict[str, object] = {}
+        self._logcat_filter: Dict[str, object] = {}
+        self._emulator_proc = None
+        self._emulator_avd = ""
+        self._last_frida_start: Dict[str, object] = {}
+        os.makedirs(self.analysis_dir, exist_ok=True)
+
+    # ── infrastructure ────────────────────────────────────────────────
+
+    def _emit(self, event: dict) -> None:
+        if self._on_event is None:
+            return
+        try:
+            self._on_event(event)
+        except Exception:
+            pass
+
+    def _on_frida(self, event: dict) -> None:
+        stored = self.frida_events.add(event)
+        if event.get("kind") == "http":
+            self.capture.add(event)
+        if event.get("kind") == "detached":
+            self._capture_active = False
+        self._emit(stored)
+
+    def _log(self, level: str, message: str, tag: str = "AI") -> dict:
+        event = {"kind": "log", "level": level, "tag": tag, "msg": message}
+        self._emit(event)
+        return event
+
+    def _require_adb(self) -> None:
+        if not self.adb_path:
+            raise AutomationError(
+                "未找到 adb。请把 platform-tools 放在项目目录，或设置 adb 路径。"
+            )
+
+    def _select_first_online(self) -> str:
+        self._require_adb()
+        devices = Adb(self.adb_path, "").devices()
+        online = [device for device in devices if device.online]
+        if not online:
+            raise AutomationError("没有在线设备。请启动模拟器或连接已授权的真机。")
+        serial = online[0].serial
+        self.set_serial(serial)
+        return serial
+
+    def set_serial(self, serial: str) -> str:
+        serial = (serial or "").strip()
+        if serial:
+            self._require_adb()
+            devices = Adb(self.adb_path, "").devices()
+            match = next((device for device in devices if device.serial == serial), None)
+            if match is None:
+                raise AutomationError(f"设备不存在: {serial}")
+            if not match.online:
+                raise AutomationError(f"设备当前不可用: {serial} ({match.state})")
+        if self.frida.attached:
+            raise AutomationError("切换设备前请先停止 Frida 会话")
+        self.stop_logcat()
+        self.serial = serial
+        self.adb = Adb(self.adb_path, serial)
+        self._active_package = ""
+        return serial
+
+    @property
+    def adb_online(self) -> bool:
+        if not self.serial:
+            return False
+        try:
+            devices = Adb(self.adb_path, "").devices()
+            return any(device.serial == self.serial and device.online for device in devices)
+        except Exception:
+            return False
+
+    def status(self) -> Dict[str, object]:
+        adb_version = ""
+        if self.adb_path:
+            try:
+                proc = subprocess.run(
+                    [self.adb_path, "version"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    timeout=15,
+                    creationflags=_CREATE_NO_WINDOW,
+                )
+                text = proc.stdout.decode("utf-8", errors="replace")
+                adb_version = text.splitlines()[0].strip() if text.strip() else ""
+            except Exception:
+                adb_version = ""
+        devices: List[Dict[str, object]] = []
+        adb_error = ""
+        try:
+            if self.adb_path:
+                devices = [_device_payload(device) for device in Adb(self.adb_path, "").devices()]
+        except Exception as exc:
+            adb_error = str(exc)
+        emulator = find_emulator(self.emulator_path)
+        return {
+            "name": "app-kai",
+            "version": "1.1.0",
+            "adb_path": self.adb_path,
+            "adb_version": adb_version,
+            "adb_error": adb_error,
+            "devices": devices,
+            "selected_serial": self.serial,
+            "adb_online": self.adb_online,
+            "frida_version": frida_module_version(),
+            "frida_server_assets": frida_server_assets(),
+            "frida_attached": self.frida.attached,
+            "frida_package": self.frida.package,
+            "frida_pid": self.frida.pid,
+            "frida_scripts": self.frida.loaded_scripts,
+            "capture_active": self._capture_active,
+            "capture_events": self.capture.size,
+            "logcat_running": bool(self._logcat_thread and self._logcat_thread.is_alive()),
+            "emulator_path": emulator,
+            "emulator_avd": self._emulator_avd,
+            "active_package": self._active_package,
+        }
+
+    # ── devices and emulators ────────────────────────────────────────
+
+    def list_devices(self) -> Dict[str, object]:
+        self._require_adb()
+        devices = Adb(self.adb_path, "").devices()
+        if self.serial and not any(device.serial == self.serial for device in devices):
+            self.serial = ""
+            self.adb = Adb(self.adb_path, "")
+        return {
+            "devices": [_device_payload(device) for device in devices],
+            "selected_serial": self.serial,
+        }
+
+    def connect_device(self, address: str) -> Dict[str, object]:
+        self._require_adb()
+        address = (address or "").strip()
+        if not address:
+            raise AutomationError("address 不能为空")
+        if address.startswith("emulator-"):
+            raise AutomationError("emulator-5554 由 AVD 自动注册，不需要 adb connect")
+        output = Adb(self.adb_path, "").run("connect", address, timeout=30)
+        if "connected" not in output.lower() and "already connected" not in output.lower():
+            raise AutomationError(output.strip() or "adb connect 失败")
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            devices = Adb(self.adb_path, "").devices()
+            target = next((device for device in devices if device.serial == address), None)
+            if target and target.online:
+                self.set_serial(address)
+                return {"address": address, "output": output.strip(), "device": _device_payload(target)}
+            time.sleep(1)
+        raise AutomationError("已连接，但设备未进入 device 状态；请检查模拟器 ADB 调试开关")
+
+    def list_emulators(self) -> Dict[str, object]:
+        emulator = find_emulator(self.emulator_path)
+        avds: List[str] = []
+        error = ""
+        if emulator:
+            try:
+                avds = list_avds(emulator)
+            except Exception as exc:
+                error = str(exc)
+        return {
+            "emulator_path": emulator,
+            "avds": avds,
+            "error": error,
+            "hint": "未安装时请安装 Android Studio 的 emulator 与一个 system image。",
+        }
+
+    def start_emulator(
+        self,
+        avd: str,
+        no_window: bool = False,
+        wipe_data: bool = False,
+        wait: bool = False,
+        timeout: int = 180,
+    ) -> Dict[str, object]:
+        emulator = find_emulator(self.emulator_path)
+        if not emulator:
+            raise AutomationError(
+                "未找到 Android emulator。请安装 Android Studio Emulator，"
+                "或在配置中填写 emulator.exe 路径。"
+            )
+        log_path = os.path.join(self.analysis_dir, "emulator.log")
+        info = start_avd(
+            avd,
+            emulator,
+            no_window=no_window,
+            wipe_data=wipe_data,
+            log_path=log_path,
+        )
+        self._emulator_proc = info["process"]
+        self._emulator_avd = str(info["avd"])
+        self._log("info", f"已启动 AVD {avd}，等待 adb 注册", "Emulator")
+        result: Dict[str, object] = {
+            "avd": info["avd"],
+            "command": info["command"],
+            "log_path": info["log_path"],
+            "serial": "",
+            "booted": False,
+        }
+        if wait:
+            boot = self.wait_emulator(timeout=timeout)
+            result.update({"serial": boot.get("serial", ""), "booted": True, "boot": boot})
+        return result
+
+    def wait_emulator(self, timeout: int = 180, serial: str = "") -> Dict[str, object]:
+        self._require_adb()
+        deadline = time.time() + max(10, int(timeout))
+        target = serial.strip()
+        while time.time() < deadline:
+            devices = Adb(self.adb_path, "").devices()
+            online = [device for device in devices if device.online]
+            if not target:
+                candidate = next((device for device in online if device.serial.startswith("emulator-")), None)
+                if candidate is None:
+                    candidate = next((device for device in online if self._is_emulator(device.serial)), None)
+                target = candidate.serial if candidate else ""
+            if target:
+                try:
+                    bound = Adb(self.adb_path, target)
+                    if bound.getprop("sys.boot_completed").strip() == "1":
+                        self.set_serial(target)
+                        summary = bound.device_summary()
+                        summary["serial"] = target
+                        return summary
+                except Exception:
+                    pass
+            time.sleep(2)
+        raise AutomationError(f"等待模拟器启动超时: {timeout}s")
+
+    def _is_emulator(self, serial: str) -> bool:
+        try:
+            return Adb(self.adb_path, serial).getprop("ro.kernel.qemu").strip() == "1"
+        except Exception:
+            return False
+
+    def stop_emulator(self, serial: str = "") -> Dict[str, object]:
+        target = serial.strip() or self.serial
+        if not target:
+            raise AutomationError("未选择模拟器")
+        if self.frida.attached:
+            self.frida.stop()
+        output = stop_emulator(Adb(self.adb_path, target), target)
+        if self._emulator_proc is not None:
+            try:
+                self._emulator_proc.wait(timeout=5)
+            except Exception:
+                pass
+        self._emulator_proc = None
+        self._emulator_avd = ""
+        if self.serial == target:
+            self.serial = ""
+            self.adb = Adb(self.adb_path, "")
+        return {"serial": target, "output": output}
+
+    # ── apps ──────────────────────────────────────────────────────────
+
+    def list_apps(self, include_system: bool = False) -> Dict[str, object]:
+        adb = self._ensure_device()
+        packages = adb.list_packages(include_system=include_system)
+        return {
+            "serial": adb.serial,
+            "count": len(packages),
+            "packages": [_package_payload(item) for item in packages],
+        }
+
+    def app_details(self, package: str) -> Dict[str, object]:
+        if not valid_package(package):
+            raise AutomationError(f"包名不合法: {package}")
+        adb = self._ensure_device()
+        details = adb.package_details(package)
+        return {
+            "package": details.package or package,
+            "version_name": details.version_name,
+            "version_code": details.version_code,
+            "code_path": details.code_path,
+            "first_install": details.first_install,
+            "last_update": details.last_update,
+            "pid": adb.pidof(package),
+            "foreground": adb.foreground_package(),
+        }
+
+    def install_app(self, apk_path: str, reinstall: bool = True) -> Dict[str, object]:
+        adb = self._ensure_device()
+        output = install_apk(adb, apk_path, reinstall=reinstall)
+        return {"serial": adb.serial, "apk_path": os.path.abspath(apk_path), "output": output}
+
+    def launch_app(self, package: str) -> Dict[str, object]:
+        if not valid_package(package):
+            raise AutomationError(f"包名不合法: {package}")
+        adb = self._ensure_device()
+        output = adb.start_app(package)
+        pid = adb.pidof(package)
+        self._active_package = package
+        return {"package": package, "pid": pid, "output": output}
+
+    def stop_app(self, package: str) -> Dict[str, object]:
+        if not valid_package(package):
+            raise AutomationError(f"包名不合法: {package}")
+        adb = self._ensure_device()
+        output = adb.force_stop(package)
+        return {"package": package, "output": output}
+
+    def _ensure_device(self) -> Adb:
+        self._require_adb()
+        if not self.serial:
+            self._select_first_online()
+        if not self.adb_online:
+            devices = Adb(self.adb_path, "").devices()
+            candidate = next((device for device in devices if device.online), None)
+            if candidate is None:
+                raise AutomationError("没有在线设备")
+            self.set_serial(candidate.serial)
+        return self.adb
+
+    # ── Frida and captures ────────────────────────────────────────────
+
+    def _hook_map(self) -> Dict[str, HookInfo]:
+        return {hook.filename: hook for hook in discover_hooks(self.hook_dir)}
+
+    def hooks(self) -> Dict[str, object]:
+        hooks = discover_hooks(self.hook_dir)
+        return {
+            "hook_dir": self.hook_dir,
+            "hooks": [
+                {
+                    "filename": hook.filename,
+                    "title": hook.title,
+                    "category": hook.category,
+                    "description": hook.description,
+                    "builtin": hook.builtin,
+                }
+                for hook in hooks
+            ],
+        }
+
+    def _scripts_for_names(self, names: Optional[Sequence[str]]) -> List[Tuple[str, str]]:
+        hooks = self._hook_map()
+        selected = list(names or [])
+        if not selected:
+            return []
+        scripts: List[Tuple[str, str]] = []
+        missing: List[str] = []
+        for name in selected:
+            hook = hooks.get(os.path.basename(str(name)))
+            if hook is None:
+                missing.append(str(name))
+                continue
+            scripts.append((hook.filename, read_script(hook.path)))
+        if missing:
+            raise AutomationError("脚本不存在: " + ", ".join(missing))
+        return scripts
+
+    def ensure_frida_server(self, auto_root: bool = True) -> Dict[str, object]:
+        adb = self._ensure_device()
+        running, message = adb.frida_server()
+        if running:
+            return {"serial": adb.serial, "started": False, "message": message}
+        abi = adb.getprop("ro.product.cpu.abi").strip()
+        asset = _asset_for_abi(abi)
+        if not asset:
+            raise AutomationError(
+                f"未找到匹配 ABI={abi or '未知'} 的 frida-server 资产，"
+                f"请把 frida-server 放到 {FRIDA_SERVER_DIR}"
+            )
+        if auto_root:
+            try:
+                adb.run("root", timeout=30)
+                Adb(self.adb_path, "").run("wait-for-device", timeout=60)
+                time.sleep(1)
+            except Exception:
+                pass
+        root_check = ""
+        try:
+            root_check = adb.shell("id", timeout=10)
+        except Exception:
+            pass
+        is_root = "uid=0" in root_check
+        temp_dir = os.path.join(BASE_DIR, ".build")
+        os.makedirs(temp_dir, exist_ok=True)
+        local_binary = os.path.join(temp_dir, f"frida-server-{abi.replace('-', '_')}")
+        try:
+            with lzma.open(asset, "rb") as source, open(local_binary, "wb") as target:
+                while True:
+                    chunk = source.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    target.write(chunk)
+            adb.push(local_binary, "/data/local/tmp/frida-server", timeout=300)
+            adb.shell("chmod 755 /data/local/tmp/frida-server", timeout=20)
+            if is_root:
+                adb.shell("/data/local/tmp/frida-server -D", timeout=20)
+            else:
+                adb.shell("su -c '/data/local/tmp/frida-server -D'", timeout=20)
+        except (OSError, lzma.LZMAError, AdbError) as exc:
+            raise AutomationError(f"部署 frida-server 失败: {exc}") from exc
+        finally:
+            try:
+                os.unlink(local_binary)
+            except OSError:
+                pass
+        time.sleep(2)
+        running, message = adb.frida_server()
+        if not running:
+            raise AutomationError(
+                f"frida-server 启动失败: {message}. 模拟器可先执行 adb root；"
+                "真机需要 root 或可用的 su。"
+            )
+        return {"serial": adb.serial, "started": True, "message": message, "asset": os.path.basename(asset)}
+
+    def start_session(
+        self,
+        package: str,
+        mode: str = "spawn",
+        scripts: Optional[Sequence[str]] = None,
+        auto_start_server: bool = True,
+    ) -> Dict[str, object]:
+        if not valid_package(package):
+            raise AutomationError(f"包名不合法: {package}")
+        adb = self._ensure_device()
+        mode = (mode or "spawn").lower()
+        if mode not in ("spawn", "attach"):
+            raise AutomationError("mode 必须是 spawn 或 attach")
+        if auto_start_server:
+            self.ensure_frida_server()
+        script_pairs = self._scripts_for_names(scripts)
+        if mode == "spawn":
+            try:
+                adb.force_stop(package)
+            except AdbError:
+                pass
+        try:
+            result = self.frida.start(package, mode == "spawn", script_pairs, adb.serial)
+        except FridaError as exc:
+            raise AutomationError(str(exc)) from exc
+        self._active_package = package
+        self._last_frida_start = dict(result)
+        self._capture_active = any(name in {"http_trace.js"} for name, _ in script_pairs)
+        return result
+
+    def stop_session(self) -> Dict[str, object]:
+        loaded = self.frida.loaded_scripts
+        self.frida.stop()
+        self._capture_active = False
+        self._active_package = ""
+        return {"stopped": True, "unloaded": loaded}
+
+    def start_capture(
+        self,
+        package: str,
+        mode: str = "spawn",
+        scripts: Optional[Sequence[str]] = None,
+        auto_start_server: bool = True,
+        reset: bool = True,
+    ) -> Dict[str, object]:
+        selected = list(scripts or ["http_trace.js", "universal_ssl_bypass.js"])
+        if "http_trace.js" not in selected:
+            selected.insert(0, "http_trace.js")
+        if reset:
+            self.capture.clear()
+        result = self.start_session(package, mode, selected, auto_start_server)
+        self._capture_active = True
+        return {
+            "session": result,
+            "capture_active": True,
+            "hint": "操作 App 触发 API 后调用 capture_poll，使用返回的 cursor 继续增量读取。",
+        }
+
+    def capture_poll(self, after: int = 0, limit: int = 100) -> Dict[str, object]:
+        result = self.capture.poll(after, limit)
+        result["active"] = self._capture_active
+        return result
+
+    def stop_capture(self) -> Dict[str, object]:
+        total = self.capture.size
+        self.stop_session()
+        return {"stopped": True, "buffered": total}
+
+    def inject_script(self, name: str, source: str = "") -> Dict[str, object]:
+        if source.strip():
+            script_source = source
+            script_name = name or "inline.js"
+        else:
+            hook = self._hook_map().get(os.path.basename(name))
+            if hook is None:
+                raise AutomationError(f"脚本不存在: {name}")
+            script_source = read_script(hook.path)
+            script_name = hook.filename
+        if not self.frida.attached:
+            raise AutomationError("尚未启动 Frida 会话")
+        self.frida.load_script(script_name, script_source)
+        return {"loaded": script_name, "scripts": self.frida.loaded_scripts}
+
+    # ── logcat ────────────────────────────────────────────────────────
+
+    def start_logcat(
+        self,
+        package: str = "",
+        pid: Optional[int] = None,
+        min_level: str = "V",
+        tag: str = "",
+        text: str = "",
+    ) -> Dict[str, object]:
+        adb = self._ensure_device()
+        self.stop_logcat()
+        if package and not pid:
+            pid = adb.pidof(package)
+        self._logcat_stop = threading.Event()
+        self._logcat_proc = {}
+        self._logcat_filter = {
+            "package": package,
+            "pid": pid,
+            "min_level": min_level,
+            "tag": tag,
+            "text": text,
+        }
+
+        def on_line(entry: dict) -> None:
+            self.logcat.add(entry)
+
+        def worker() -> None:
+            try:
+                adb.logcat_stream(
+                    on_line,
+                    self._logcat_stop,
+                    pid=pid,
+                    min_level=min_level,
+                    tag_filter=tag,
+                    text_filter=text,
+                    proc_holder=self._logcat_proc,
+                )
+            except Exception as exc:
+                self._log( "warning", f"Logcat 结束: {exc}", "Logcat")
+
+        thread = threading.Thread(target=worker, name="appkai-logcat", daemon=True)
+        self._logcat_thread = thread
+        thread.start()
+        time.sleep(0.3)
+        return {
+            "serial": adb.serial,
+            "running": thread.is_alive(),
+            "filter": self._logcat_filter,
+        }
+
+    def poll_logcat(self, after: int = 0, limit: int = 200) -> Dict[str, object]:
+        return self.logcat.poll(after, limit)
+
+    def stop_logcat(self) -> Dict[str, object]:
+        if self._logcat_thread is None:
+            return {"stopped": False}
+        self._logcat_stop.set()
+        proc = self._logcat_proc.get("proc")
+        if proc is not None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        thread = self._logcat_thread
+        thread.join(timeout=3)
+        was_running = thread.is_alive()
+        self._logcat_thread = None
+        self._logcat_proc = {}
+        return {"stopped": True, "still_running": was_running}
+
+    # ── APK / reverse engineering ────────────────────────────────────
+
+    def pull_apks(self, package: str, output_dir: str = "") -> Dict[str, object]:
+        if not valid_package(package):
+            raise AutomationError(f"包名不合法: {package}")
+        adb = self._ensure_device()
+        work = output_dir.strip() or os.path.join(self.analysis_dir, package, "apk")
+        files = adb.pull_apks(package, work)
+        return {"package": package, "directory": os.path.abspath(work), "apk_files": files}
+
+    def analyze_apk(
+        self,
+        package: str = "",
+        apk_path: str = "",
+        output_dir: str = "",
+        use_jadx: bool = True,
+        jadx_path: str = "",
+        top: int = 40,
+    ) -> Dict[str, object]:
+        files: List[str] = []
+        if apk_path:
+            target = os.path.abspath(os.path.expanduser(apk_path))
+            if os.path.isdir(target):
+                files = [
+                    os.path.join(target, name)
+                    for name in sorted(os.listdir(target))
+                    if name.lower().endswith(".apk")
+                ]
+            elif os.path.isfile(target):
+                files = [target]
+            else:
+                raise AutomationError(f"APK 路径不存在: {target}")
+        elif package:
+            pulled = self.pull_apks(package)
+            files = list(pulled["apk_files"])
+            output_dir = output_dir or str(pulled["directory"]).rsplit(os.sep, 1)[0]
+        else:
+            raise AutomationError("package 与 apk_path 至少提供一个")
+        if not files:
+            raise AutomationError("没有找到 APK 文件")
+        target_package = package.strip() or os.path.splitext(os.path.basename(files[0]))[0] or "unknown"
+        work = output_dir.strip() or os.path.join(self.analysis_dir, target_package)
+        rules = load_custom_rules(self.patterns_file)
+        logs: List[str] = []
+
+        def log(message: str) -> None:
+            logs.append(str(message))
+
+        result = analyze(
+            target_package,
+            files,
+            work,
+            jadx_path=jadx_path,
+            use_jadx=use_jadx,
+            custom_rules=rules,
+            log=log,
+        )
+        findings_json = os.path.join(work, "findings.json")
+        report_html = os.path.join(work, "report.html")
+        export_json(result, findings_json)
+        export_html(result, report_html)
+        findings = [finding.to_dict() for finding in result.sorted_findings()[: max(1, min(int(top), 200))]]
+        for item in findings:
+            item["match"] = _truncate(item.get("match", ""), 500)
+            item["context"] = _truncate(item.get("context", ""), 1000)
+        return {
+            "package": result.package,
+            "apk_files": result.apk_files,
+            "scanned_files": result.scanned_files,
+            "finding_count": len(result.findings),
+            "counts": result.counts(),
+            "errors": result.errors,
+            "elapsed": round(result.elapsed, 2),
+            "decompiled_dir": result.decompiled_dir,
+            "findings_json": os.path.abspath(findings_json),
+            "report_html": os.path.abspath(report_html),
+            "findings": findings,
+            "log_tail": logs[-5:],
+        }
+
+    # ── UI automation and screenshots ─────────────────────────────────
+
+    def shell(self, command: str, timeout: int = 60) -> Dict[str, object]:
+        if not command.strip():
+            raise AutomationError("command 不能为空")
+        adb = self._ensure_device()
+        output = adb.shell(command, timeout=timeout)
+        return {"serial": adb.serial, "command": command, "output": _truncate(output)}
+
+    def ui_dump(self) -> Dict[str, object]:
+        adb = self._ensure_device()
+        work = os.path.join(self.analysis_dir, "ui")
+        os.makedirs(work, exist_ok=True)
+        local = os.path.join(work, "window.xml")
+        remote = "/sdcard/appkai_window.xml"
+        adb.shell(f"uiautomator dump {remote}", timeout=60)
+        adb.pull(remote, local, timeout=60)
+        try:
+            with open(local, "r", encoding="utf-8", errors="replace") as handle:
+                xml = handle.read()
+        except OSError as exc:
+            raise AutomationError(f"读取 UI dump 失败: {exc}") from exc
+        return {"serial": adb.serial, "path": os.path.abspath(local), "xml": _truncate(xml)}
+
+    def ui_tap(self, x: int, y: int) -> Dict[str, object]:
+        adb = self._ensure_device()
+        if int(x) < 0 or int(y) < 0:
+            raise AutomationError("坐标必须为非负整数")
+        output = adb.shell(f"input tap {int(x)} {int(y)}", timeout=20)
+        return {"serial": adb.serial, "x": int(x), "y": int(y), "output": output}
+
+    def ui_text(self, text: str) -> Dict[str, object]:
+        adb = self._ensure_device()
+        encoded = str(text).replace(" ", "%s")
+        output = adb.shell(f"input text {shlex.quote(encoded)}", timeout=30)
+        return {"serial": adb.serial, "text": text, "output": output}
+
+    def ui_swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300) -> Dict[str, object]:
+        adb = self._ensure_device()
+        output = adb.shell(
+            f"input swipe {int(x1)} {int(y1)} {int(x2)} {int(y2)} {max(1, int(duration_ms))}",
+            timeout=30,
+        )
+        return {"serial": adb.serial, "output": output}
+
+    def screen_capture(self) -> Dict[str, object]:
+        adb = self._ensure_device()
+        work = os.path.join(self.analysis_dir, "screenshots")
+        os.makedirs(work, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        path = os.path.join(work, f"screen-{stamp}.png")
+        command = [self.adb_path]
+        if adb.serial:
+            command.extend(["-s", adb.serial])
+        command.extend(["exec-out", "screencap", "-p"])
+        try:
+            proc = subprocess.run(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=60,
+                creationflags=_CREATE_NO_WINDOW,
+            )
+        except Exception as exc:
+            raise AutomationError(f"截图失败: {exc}") from exc
+        data = proc.stdout or b""
+        if proc.returncode != 0 or not data.startswith(b"\x89PNG"):
+            raise AutomationError(
+                "截图失败: " + proc.stderr.decode("utf-8", errors="replace").strip()
+            )
+        with open(path, "wb") as handle:
+            handle.write(data)
+        return {"serial": adb.serial, "path": os.path.abspath(path), "bytes": len(data)}
+
+    def screenshot_base64(self) -> Dict[str, object]:
+        info = self.screen_capture()
+        with open(str(info["path"]), "rb") as handle:
+            encoded = base64.b64encode(handle.read()).decode("ascii")
+        return {"path": info["path"], "bytes": info["bytes"], "data": encoded}
+
+    # ── lifecycle ─────────────────────────────────────────────────────
+
+    def close(self) -> None:
+        self.stop_logcat()
+        try:
+            self.frida.stop()
+        except Exception:
+            pass
+        self.serial = ""

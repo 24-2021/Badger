@@ -1,0 +1,513 @@
+"""APK pulling, jadx decompilation and sensitive-string scanning."""
+from __future__ import annotations
+
+import html
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+import zipfile
+from dataclasses import asdict, dataclass, field
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+
+
+MAX_FILE_BYTES = 8 * 1024 * 1024
+MAX_DEX_BYTES = 48 * 1024 * 1024
+MAX_TOTAL_BYTES = 400 * 1024 * 1024
+MAX_FINDINGS = 6000
+MAX_PER_RULE_FILE = 120
+
+TEXT_EXTENSIONS = {
+    ".java", ".kt", ".smali", ".xml", ".json", ".txt", ".properties",
+    ".yml", ".yaml", ".html", ".htm", ".js", ".css", ".md", ".cfg",
+    ".ini", ".conf", ".pro", ".map",
+}
+
+
+@dataclass(frozen=True)
+class Rule:
+    name: str
+    pattern: str
+    severity: str
+    description: str = ""
+    flags: int = 0
+
+
+BUILTIN_RULES: List[Rule] = [
+    Rule("阿里云 AccessKey", r"LTAI[0-9A-Za-z]{12,24}", "critical", "阿里云 AccessKey ID"),
+    Rule("AWS AccessKey", r"AKIA[0-9A-Z]{16}", "critical", "AWS Access Key ID"),
+    Rule("腾讯云 SecretId", r"AKID[0-9A-Za-z]{30,40}", "critical", "腾讯云 SecretId"),
+    Rule("Google API Key", r"AIza[0-9A-Za-z_\-]{35}", "high", "Google API Key"),
+    Rule("私钥", r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----", "critical", "硬编码私钥"),
+    Rule("JWT", r"eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}", "high", "JWT / Token"),
+    Rule("数据库连接串", r"(?i)(?:jdbc|mongodb(?:\+srv)?|mysql|redis|postgres(?:ql)?)://[^\s\"'<>]+", "high", "数据库连接串"),
+    Rule(
+        "硬编码密码/密钥",
+        r"(?i)(?:password|passwd|pwd|secret|token|api[_-]?key|app[_-]?secret|access[_-]?key)\s*[:=]\s*[\"']([^\"'\n]{6,120})[\"']",
+        "high",
+        "字段赋值中的密码或密钥",
+    ),
+    Rule("Bearer Token", r"(?i)Bearer\s+[A-Za-z0-9\-._~+/]{20,}", "medium", "Bearer 认证头"),
+    Rule("Firebase 地址", r"https://[a-z0-9\-]+\.firebaseio\.com", "medium", "Firebase Realtime Database"),
+    Rule("身份证号", r"\b[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b", "medium", "中国居民身份证号"),
+    Rule("URL", r"https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]{8,}", "low", "硬编码 HTTP 地址"),
+    Rule("IPv4", r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "low", "硬编码 IP 地址"),
+]
+
+_SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+
+
+@dataclass
+class Finding:
+    rule: str
+    severity: str
+    match: str
+    file: str
+    line: int
+    context: str
+    description: str = ""
+
+    def to_dict(self) -> Dict[str, object]:
+        return asdict(self)
+
+
+@dataclass
+class AnalysisResult:
+    package: str
+    apk_files: List[str] = field(default_factory=list)
+    decompiled_dir: str = ""
+    findings: List[Finding] = field(default_factory=list)
+    scanned_files: int = 0
+    errors: List[str] = field(default_factory=list)
+    elapsed: float = 0.0
+
+    def sorted_findings(self) -> List[Finding]:
+        return sorted(
+            self.findings,
+            key=lambda item: (_SEVERITY_ORDER.get(item.severity, 9), item.rule, item.file, item.line),
+        )
+
+    def counts(self) -> Dict[str, int]:
+        counts: Dict[str, int] = {}
+        for finding in self.findings:
+            counts[finding.severity] = counts.get(finding.severity, 0) + 1
+        return counts
+
+
+def compile_rules(custom: Optional[Sequence[Rule]] = None) -> List[Tuple[Rule, re.Pattern]]:
+    rules = list(BUILTIN_RULES)
+    if custom:
+        rules.extend(custom)
+    compiled: List[Tuple[Rule, re.Pattern]] = []
+    for rule in rules:
+        compiled.append((rule, re.compile(rule.pattern, rule.flags)))
+    return compiled
+
+
+def load_custom_rules(path: str) -> List[Rule]:
+    """Load rules from a JSON file.
+
+    Accepted shape:
+        {"name": {"regex": "...", "severity": "high", "description": "..."}}
+    or a list of objects with name/regex/severity/description.
+    """
+    if not path or not os.path.isfile(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return []
+    entries = []
+    if isinstance(data, dict):
+        for name, value in data.items():
+            if isinstance(value, dict):
+                entries.append({"name": name, **value})
+    elif isinstance(data, list):
+        entries = [item for item in data if isinstance(item, dict)]
+    rules: List[Rule] = []
+    for item in entries:
+        name = str(item.get("name", "")).strip()
+        regex = str(item.get("regex", ""))
+        severity = str(item.get("severity", "medium")).lower()
+        if not name or not regex or severity not in _SEVERITY_ORDER:
+            continue
+        try:
+            re.compile(regex)
+        except re.error:
+            continue
+        rules.append(Rule(name, regex, severity, str(item.get("description", ""))))
+    return rules
+
+
+def _clean(text: str) -> str:
+    return re.sub(r"[^\x20-\x7e\u4e00-\u9fff]", ".", text)
+
+
+def _match_context(line: str, start: int, end: int, width: int = 60) -> str:
+    left = max(0, start - width)
+    right = min(len(line), end + width)
+    return _clean(line[left:right]).strip()
+
+
+def _is_boring_ip(value: str) -> bool:
+    if value in {"0.0.0.0", "255.255.255.255", "127.0.0.1", "1.1.1.1", "8.8.8.8"}:
+        return True
+    parts = value.split(".")
+    if len(parts) != 4:
+        return True
+    try:
+        octets = [int(part) for part in parts]
+    except ValueError:
+        return True
+    return any(part > 255 for part in octets)
+
+
+def scan_text(
+    text: str,
+    display_name: str,
+    rules: Sequence[Tuple[Rule, re.Pattern]],
+    line_cb: Optional[Callable[[int], None]] = None,
+) -> List[Finding]:
+    """Scan one text blob, returning findings with 1-based line numbers."""
+    findings: List[Finding] = []
+    per_rule: Dict[str, int] = {}
+    for line_number, line in enumerate(text.splitlines(), 1):
+        if line_cb:
+            line_cb(line_number)
+        for rule, pattern in rules:
+            if per_rule.get(rule.name, 0) >= MAX_PER_RULE_FILE:
+                continue
+            for match in pattern.finditer(line):
+                value = match.group(0).strip()
+                if not value:
+                    continue
+                if rule.name == "IPv4" and _is_boring_ip(value):
+                    continue
+                if rule.name == "URL" and value.endswith((".png", ".jpg", ".gif", ".svg")):
+                    continue
+                if len(value) > 300:
+                    value = value[:300] + "..."
+                findings.append(
+                    Finding(
+                        rule=rule.name,
+                        severity=rule.severity,
+                        match=value,
+                        file=display_name,
+                        line=line_number,
+                        context=_match_context(line, match.start(), match.end()),
+                        description=rule.description,
+                    )
+                )
+                per_rule[rule.name] = per_rule.get(rule.name, 0) + 1
+                if len(findings) >= MAX_FINDINGS:
+                    return findings
+    return findings
+
+
+def scan_dex_bytes(
+    data: bytes,
+    display_name: str,
+    rules: Sequence[Tuple[Rule, re.Pattern]],
+) -> List[Finding]:
+    """Scan the printable content of a DEX file without expanding strings."""
+    text = data.decode("latin-1", errors="replace")
+    findings: List[Finding] = []
+    per_rule: Dict[str, int] = {}
+    for rule, pattern in rules:
+        for match in pattern.finditer(text):
+            value = match.group(0).strip()
+            if not value:
+                continue
+            if rule.name == "IPv4" and _is_boring_ip(value):
+                continue
+            if rule.name == "URL" and value.endswith((".png", ".jpg", ".gif", ".svg")):
+                continue
+            if len(value) > 300:
+                value = value[:300] + "..."
+            findings.append(
+                Finding(
+                    rule=rule.name,
+                    severity=rule.severity,
+                    match=value,
+                    file=display_name,
+                    line=0,
+                    context=_clean(text[max(0, match.start() - 50): match.end() + 50]).strip(),
+                    description=rule.description,
+                )
+            )
+            per_rule[rule.name] = per_rule.get(rule.name, 0) + 1
+            if per_rule[rule.name] >= MAX_PER_RULE_FILE or len(findings) >= MAX_FINDINGS:
+                break
+        if len(findings) >= MAX_FINDINGS:
+            break
+    return findings
+
+
+def _walk_source_files(root: str) -> Iterable[str]:
+    for base, dirs, files in os.walk(root):
+        dirs[:] = [name for name in dirs if name not in {".git", "build", ".gradle", "node_modules"}]
+        for name in files:
+            if os.path.splitext(name)[1].lower() in TEXT_EXTENSIONS:
+                yield os.path.join(base, name)
+
+
+def scan_directory(
+    root: str,
+    rules: Sequence[Tuple[Rule, re.Pattern]],
+    cancel=None,
+    on_progress: Optional[Callable[[str, int], None]] = None,
+) -> Tuple[List[Finding], int, List[str]]:
+    findings: List[Finding] = []
+    errors: List[str] = []
+    scanned = 0
+    total_bytes = 0
+    for path in _walk_source_files(root):
+        if cancel is not None and cancel.is_set():
+            break
+        if total_bytes > MAX_TOTAL_BYTES or len(findings) >= MAX_FINDINGS:
+            break
+        try:
+            size = os.path.getsize(path)
+            if size > MAX_FILE_BYTES:
+                continue
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+        except OSError as exc:
+            errors.append(f"{path}: {exc}")
+            continue
+        total_bytes += len(text)
+        scanned += 1
+        relative = os.path.relpath(path, root)
+        findings.extend(scan_text(text, relative, rules))
+        if on_progress and scanned % 20 == 0:
+            on_progress(relative, scanned)
+    return findings, scanned, errors
+
+
+def scan_apk(
+    apk_path: str,
+    rules: Sequence[Tuple[Rule, re.Pattern]],
+    cancel=None,
+    on_progress: Optional[Callable[[str, int], None]] = None,
+) -> Tuple[List[Finding], int, List[str]]:
+    findings: List[Finding] = []
+    errors: List[str] = []
+    scanned = 0
+    total_bytes = 0
+    try:
+        archive = zipfile.ZipFile(apk_path)
+    except (OSError, zipfile.BadZipFile) as exc:
+        return [], 0, [f"{apk_path}: {exc}"]
+    with archive:
+        for info in archive.infolist():
+            if cancel is not None and cancel.is_set():
+                break
+            if total_bytes > MAX_TOTAL_BYTES or len(findings) >= MAX_FINDINGS:
+                break
+            if info.is_dir():
+                continue
+            name = info.filename
+            lowered = name.lower()
+            is_dex = lowered.endswith(".dex")
+            is_text = os.path.splitext(lowered)[1] in TEXT_EXTENSIONS or lowered == "androidmanifest.xml"
+            if not is_dex and not is_text:
+                continue
+            limit = MAX_DEX_BYTES if is_dex else MAX_FILE_BYTES
+            if info.file_size > limit:
+                continue
+            try:
+                data = archive.read(info)
+            except (KeyError, OSError, RuntimeError) as exc:
+                errors.append(f"{os.path.basename(apk_path)}!{name}: {exc}")
+                continue
+            display = f"{os.path.basename(apk_path)}!{name}"
+            total_bytes += len(data)
+            scanned += 1
+            if is_dex:
+                findings.extend(scan_dex_bytes(data, display, rules))
+            else:
+                text = data.decode("utf-8", errors="replace")
+                findings.extend(scan_text(text, display, rules))
+            if on_progress:
+                on_progress(display, scanned)
+    return findings, scanned, errors
+
+
+def detect_jadx(explicit: str = "") -> str:
+    if explicit and os.path.isfile(explicit):
+        return explicit
+    for name in ("jadx.bat", "jadx", "jadx.cmd"):
+        path = shutil.which(name)
+        if path:
+            return path
+    return ""
+
+
+def decompile(
+    apk_path: str,
+    output_dir: str,
+    jadx_path: str,
+    log: Callable[[str], None],
+    timeout: int = 1200,
+) -> bool:
+    """Run jadx. Returns True on success."""
+    executable = detect_jadx(jadx_path)
+    if not executable:
+        log("未找到 jadx。可填写 jadx.bat/jadx 路径，或仅扫描原始 APK。")
+        return False
+    os.makedirs(output_dir, exist_ok=True)
+    if os.name == "nt" and executable.lower().endswith((".bat", ".cmd")):
+        command = ["cmd", "/c", executable, "-d", output_dir, "--show-bad-code", apk_path]
+    else:
+        command = [executable, "-d", output_dir, "--show-bad-code", apk_path]
+    log("执行: " + " ".join(command))
+    try:
+        proc = subprocess.run(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=timeout,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except subprocess.TimeoutExpired:
+        log(f"jadx 超时（{timeout}s）")
+        return False
+    except OSError as exc:
+        log(f"jadx 启动失败: {exc}")
+        return False
+    output = proc.stdout.decode("utf-8", errors="replace") if proc.stdout else ""
+    for line in output.splitlines()[-30:]:
+        log(line)
+    if proc.returncode != 0:
+        log(f"jadx 退出码 {proc.returncode}")
+        return False
+    log("jadx 反编译完成")
+    return True
+
+
+def analyze(
+    package: str,
+    apk_files: Sequence[str],
+    work_dir: str,
+    jadx_path: str = "",
+    use_jadx: bool = True,
+    custom_rules: Optional[Sequence[Rule]] = None,
+    cancel=None,
+    log: Callable[[str], None] = lambda message: None,
+) -> AnalysisResult:
+    """Full pipeline: optional decompile, then scan decompiled code or raw APK."""
+    started = time.time()
+    result = AnalysisResult(package=package, apk_files=list(apk_files))
+    rules = compile_rules(custom_rules)
+    decompiled = os.path.join(work_dir, "jadx")
+    base_apk = next((path for path in apk_files if os.path.basename(path).startswith("base")), apk_files[0] if apk_files else "")
+    if not base_apk:
+        result.errors.append("没有 APK 可供分析")
+        return result
+
+    if use_jadx:
+        log("开始反编译 base APK…")
+        if decompile(base_apk, decompiled, jadx_path, log):
+            result.decompiled_dir = decompiled
+            log("扫描反编译源码…")
+            findings, scanned, errors = scan_directory(
+                decompiled,
+                rules,
+                cancel=cancel,
+                on_progress=lambda name, count: log(f"扫描 {count} 个文件: {name}"),
+            )
+            result.findings.extend(findings)
+            result.scanned_files += scanned
+            result.errors.extend(errors)
+        else:
+            log("反编译失败，回退到原始 APK 扫描")
+
+    if not result.decompiled_dir:
+        for apk in apk_files:
+            if cancel is not None and cancel.is_set():
+                break
+            log(f"扫描原始 APK: {apk}")
+            findings, scanned, errors = scan_apk(
+                apk,
+                rules,
+                cancel=cancel,
+                on_progress=lambda name, count: log(f"扫描条目 {count}: {name}"),
+            )
+            result.findings.extend(findings)
+            result.scanned_files += scanned
+            result.errors.extend(errors)
+
+    unique: Dict[Tuple[str, str, str, int], Finding] = {}
+    for finding in result.findings:
+        key = (finding.rule, finding.file, finding.match, finding.line)
+        unique.setdefault(key, finding)
+    result.findings = list(unique.values())
+    result.elapsed = time.time() - started
+    log(
+        f"扫描完成: {len(result.findings)} 条命中, {result.scanned_files} 个文件, "
+        f"{result.elapsed:.1f}s"
+    )
+    return result
+
+
+def export_json(result: AnalysisResult, path: str) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    payload = {
+        "package": result.package,
+        "apk_files": result.apk_files,
+        "decompiled_dir": result.decompiled_dir,
+        "scanned_files": result.scanned_files,
+        "elapsed": result.elapsed,
+        "counts": result.counts(),
+        "findings": [finding.to_dict() for finding in result.sorted_findings()],
+        "errors": result.errors,
+    }
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+
+
+_SEVERITY_COLOR = {
+    "critical": "#c0392b",
+    "high": "#e67e22",
+    "medium": "#d4ac0d",
+    "low": "#2980b9",
+    "info": "#7f8c8d",
+}
+
+
+def export_html(result: AnalysisResult, path: str) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    rows = []
+    for finding in result.sorted_findings():
+        color = _SEVERITY_COLOR.get(finding.severity, "#7f8c8d")
+        rows.append(
+            "<tr>"
+            f"<td style='color:{color};font-weight:600'>{html.escape(finding.severity)}</td>"
+            f"<td>{html.escape(finding.rule)}</td>"
+            f"<td>{html.escape(finding.file)}{':' + str(finding.line) if finding.line > 0 else ''}</td>"
+            f"<td><code>{html.escape(finding.match)}</code></td>"
+            f"<td>{html.escape(finding.context)}</td>"
+            "</tr>"
+        )
+    content = f"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>app-kai 报告 — {html.escape(result.package)}</title>
+<style>
+body {{ font-family: -apple-system, "Segoe UI", sans-serif; background:#f6f6f8; color:#1a1a22; padding:24px; }}
+h1 {{ font-size:20px; }}
+table {{ width:100%; border-collapse:collapse; background:#fff; }}
+th, td {{ border:1px solid #ddd; padding:8px; text-align:left; vertical-align:top; font-size:12px; }}
+th {{ background:#eee; }}
+code {{ word-break:break-all; }}
+.meta {{ color:#666; margin-bottom:16px; }}
+</style></head><body>
+<h1>app-kai 敏感信息报告</h1>
+<p class="meta">包名: {html.escape(result.package)} · 文件: {result.scanned_files} · 命中: {len(result.findings)} · 耗时: {result.elapsed:.1f}s</p>
+<table><thead><tr><th>级别</th><th>规则</th><th>位置</th><th>匹配</th><th>上下文</th></tr></thead>
+<tbody>{''.join(rows) or '<tr><td colspan="5">无命中</td></tr>'}</tbody></table>
+</body></html>"""
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(content)
