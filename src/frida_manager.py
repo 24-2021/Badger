@@ -25,7 +25,7 @@ def friendly_frida_error(exc: Exception) -> str:
         "PermissionDeniedError": "Frida 附加被拒绝：请确认设备已 root / 已授权，或目标应用存在反调试。",
         "InvalidOperationError": "Frida 当前状态不允许该操作。",
         "TransportError": "无法连接 frida-server：检查 USB、端口和 frida-server 版本。",
-        "TimedOutError": "Frida 操作超时：设备无响应或 frida-server 未启动。",
+        "TimedOutError": "Frida 操作超时：目标进程可能无响应或启用了反调试；请确认 frida-server 正常。",
         "ExecutableNotFoundError": "设备上找不到该可执行文件。",
     }
     hint = hints.get(name)
@@ -92,6 +92,8 @@ class FridaManager:
         self.pid: Optional[int] = None
         self.mode = ""
         self._scripts: Dict[str, object] = {}
+        self._sources: Dict[str, str] = {}
+        self._merged_script = None
         self._closing = False
 
     # ── infrastructure ────────────────────────────────────────────────
@@ -173,6 +175,9 @@ class FridaManager:
             self.pid = None
             self.package = ""
             self.mode = ""
+            self._scripts.clear()
+            self._sources.clear()
+            self._merged_script = None
 
     # ── session lifecycle ─────────────────────────────────────────────
 
@@ -202,9 +207,23 @@ class FridaManager:
                     spawned = True
                     session = self.device.attach(pid)
                 else:
-                    session = self.device.attach(package)
-                    process = self.device.get_process(package)
-                    pid = process.pid
+                    # MuMu/部分模拟器把进程名上报为应用标签（如“高德地图”），
+                    # 用包名 attach/get_process 会找不到进程；先按包名解析，
+                    # 再从已安装应用表用 identifier 取 PID。
+                    try:
+                        process = self.device.get_process(package)
+                        pid = process.pid
+                    except Exception as exc:
+                        if type(exc).__name__ != "ProcessNotFoundError":
+                            raise
+                        pid = None
+                        for app in self.device.enumerate_applications():
+                            if app.identifier == package and getattr(app, "pid", 0):
+                                pid = app.pid
+                                break
+                        if pid is None:
+                            raise
+                    session = self.device.attach(pid)
                 self.session = session
                 self.package = package
                 self.pid = pid
@@ -212,12 +231,24 @@ class FridaManager:
                 session.on("detached", self._on_detached)
                 loaded: List[str] = []
                 failures: List[str] = []
-                for name, source in scripts:
+                pairs = list(scripts)
+                if spawned and len(pairs) > 1:
+                    # Frida 16.x on Android 15: several scripts that each call
+                    # Java.perform before resume() overflow the Java bridge
+                    # stack.  A single merged script installs the same hooks
+                    # and keeps them active from process start.
                     try:
-                        self._load_script_locked(source, name)
-                        loaded.append(name)
+                        self._load_merged_locked(pairs)
+                        loaded.extend(name for name, _ in pairs)
                     except Exception as exc:
-                        failures.append(f"{name}: {friendly_frida_error(exc)}")
+                        failures.append(f"合并脚本: {friendly_frida_error(exc)}")
+                else:
+                    for name, source in pairs:
+                        try:
+                            self._load_script_locked(source, name)
+                            loaded.append(name)
+                        except Exception as exc:
+                            failures.append(f"{name}: {friendly_frida_error(exc)}")
                 if spawned and pid is not None:
                     self.device.resume(pid)
                     spawned = False
@@ -239,7 +270,10 @@ class FridaManager:
                     except Exception:
                         pass
                 self._teardown_locked()
-                raise FridaError(friendly_frida_error(exc))
+                message = friendly_frida_error(exc)
+                if not spawn and type(exc).__name__ == "TimedOutError":
+                    message += " Attach 超时通常是目标应用阻止 ptrace；请改用 Spawn 模式（会重启目标应用）。"
+                raise FridaError(message)
             finally:
                 if spawned and pid is not None:
                     try:
@@ -248,9 +282,18 @@ class FridaManager:
                         pass
 
     def _on_detached(self, *args) -> None:
+        if self._closing:
+            return
         with self._lock:
             if self._closing:
                 return
+            self.session = None
+            self.pid = None
+            self.package = ""
+            self.mode = ""
+            self._scripts.clear()
+            self._sources.clear()
+            self._merged_script = None
         self._emit({"kind": "detached", "reason": str(args[0]) if args else ""})
         self._log("warning", "Frida 会话已断开", "Frida")
 
@@ -261,12 +304,18 @@ class FridaManager:
             self._closing = False
 
     def _teardown_locked(self) -> None:
+        seen = set()
         for name in list(self._scripts):
             script = self._scripts.pop(name)
+            if id(script) in seen:
+                continue
+            seen.add(id(script))
             try:
                 script.unload()  # type: ignore[attr-defined]
             except Exception:
                 pass
+        self._sources.clear()
+        self._merged_script = None
         if self.session is not None:
             try:
                 self.session.detach()  # type: ignore[attr-defined]
@@ -282,6 +331,12 @@ class FridaManager:
     def _load_script_locked(self, source: str, name: str) -> None:
         if self.session is None:
             raise FridaError("尚未附加到目标应用。")
+        if self._merged_script is not None:
+            # Keep the single-runtime invariant: adding a hook rebuilds the
+            # merged script instead of creating a second one.
+            self._sources[name] = source
+            self._rebuild_merged_locked()
+            return
         old = self._scripts.pop(name, None)
         if old is not None:
             try:
@@ -293,6 +348,47 @@ class FridaManager:
         script.load()
         self._scripts[name] = script
 
+    def _load_merged_locked(self, scripts: Sequence[Tuple[str, str]]) -> None:
+        if self.session is None:
+            raise FridaError("尚未附加到目标应用。")
+        self._sources = dict(scripts)
+        self._rebuild_merged_locked()
+
+    def _rebuild_merged_locked(self) -> None:
+        """(Re)build the one script that hosts every active hook."""
+        if self.session is None:
+            raise FridaError("尚未附加到目标应用。")
+        old = self._merged_script
+        self._merged_script = None
+        if old is not None:
+            try:
+                old.unload()  # type: ignore[attr-defined]
+            except Exception:
+                pass
+        if not self._sources:
+            for name, script in list(self._scripts.items()):
+                if script is old:
+                    self._scripts.pop(name, None)
+            return
+        merged = "\n".join(
+            "(function(){\n" + source + "\n})();" for source in self._sources.values()
+        )
+        script = self.session.create_script(merged, name="app-kai-hooks")  # type: ignore[attr-defined]
+        script.on("message", lambda message, data: self._on_message("app-kai-hooks", message, data))
+        try:
+            script.load()
+        except Exception:
+            for name in list(self._scripts):
+                if self._scripts[name] is old:
+                    self._scripts.pop(name, None)
+            raise
+        self._merged_script = script
+        for name in list(self._scripts):
+            if self._scripts[name] is old:
+                self._scripts.pop(name, None)
+        for name in self._sources:
+            self._scripts[name] = script
+
     def load_script(self, name: str, source: str) -> None:
         with self._lock:
             self._load_script_locked(source, name)
@@ -301,13 +397,17 @@ class FridaManager:
 
     def unload_script(self, name: str) -> None:
         with self._lock:
-            script = self._scripts.pop(name, None)
-            if script is None:
-                return
-            try:
-                script.unload()  # type: ignore[attr-defined]
-            except Exception:
-                pass
+            if self._merged_script is not None and name in self._sources:
+                del self._sources[name]
+                self._rebuild_merged_locked()
+            else:
+                script = self._scripts.pop(name, None)
+                if script is None:
+                    return
+                try:
+                    script.unload()  # type: ignore[attr-defined]
+                except Exception:
+                    pass
         self._emit({"kind": "script_unloaded", "script": name})
         self._log("info", f"已卸载脚本: {name}", "Hook")
 

@@ -23,6 +23,8 @@ from collections import deque
 from typing import Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
 from .adb import Adb, AdbError, PackageInfo, find_adb, valid_package
+from .api_proxy import ApiProxy, ProxyError
+from .pure_x509 import subject_hash_old as _subject_hash_old
 from .apk_analysis import (
     AnalysisResult,
     analyze,
@@ -304,6 +306,10 @@ class AutomationSession:
         self.adb = Adb(self.adb_path, serial)
         self.frida = FridaManager(self._on_frida)
         self.capture = EventBuffer(maxlen=3000)
+        self.proxy: Optional[ApiProxy] = None
+        self._proxy_active = False
+        self._proxy_frida = False
+        self._proxy_ca_mounts: List[str] = []
         self.frida_events = EventBuffer(maxlen=2000)
         self.logcat = EventBuffer(maxlen=5000)
         self._active_package = ""
@@ -411,7 +417,7 @@ class AutomationSession:
         emulator = find_emulator(self.emulator_path)
         return {
             "name": "app-kai",
-            "version": "1.1.0",
+            "version": "1.2.0",
             "adb_path": self.adb_path,
             "adb_version": adb_version,
             "adb_error": adb_error,
@@ -426,6 +432,9 @@ class AutomationSession:
             "frida_scripts": self.frida.loaded_scripts,
             "capture_active": self._capture_active,
             "capture_events": self.capture.size,
+            "proxy_active": self._proxy_active,
+            "proxy_port": self.proxy.port if self.proxy else 0,
+            "proxy_records": self.proxy.status()["records"] if self.proxy else 0,
             "logcat_running": bool(self._logcat_thread and self._logcat_thread.is_alive()),
             "emulator_path": emulator,
             "emulator_avd": self._emulator_avd,
@@ -667,16 +676,25 @@ class AutomationSession:
         output = adb.force_stop(package)
         return {"package": package, "output": output}
 
+    def _wait_online(self, serial: str, timeout: float = 45.0) -> bool:
+        deadline = time.monotonic() + max(1.0, timeout)
+        adb = Adb(self.adb_path, "")
+        while time.monotonic() < deadline:
+            try:
+                devices = adb.devices()
+            except AdbError:
+                devices = []
+            if any(device.serial == serial and device.online for device in devices):
+                return True
+            time.sleep(0.5)
+        return False
+
     def _ensure_device(self) -> Adb:
         self._require_adb()
         if not self.serial:
             self._select_first_online()
-        if not self.adb_online:
-            devices = Adb(self.adb_path, "").devices()
-            candidate = next((device for device in devices if device.online), None)
-            if candidate is None:
-                raise AutomationError("没有在线设备")
-            self.set_serial(candidate.serial)
+        if not self._wait_online(self.serial, 5.0 if self.adb_online else 45.0):
+            raise AutomationError(f"设备不在线: {self.serial}")
         return self.adb
 
     # ── Frida and captures ────────────────────────────────────────────
@@ -780,8 +798,298 @@ class AutomationSession:
 
     def capture_poll(self, after: int = 0, limit: int = 100) -> Dict[str, object]:
         result = self.capture.poll(after, limit)
-        result["active"] = self._capture_active
+        result["active"] = self._capture_active or self._proxy_active
         return result
+
+    # ── HTTP(S) API proxy ─────────────────────────────────────────────
+
+    def _on_proxy_record(self, event: dict) -> None:
+        stored = self.capture.add(event)
+        self._emit(stored)
+
+    def proxy_start(
+        self,
+        port: int = 8899,
+        package: str = "",
+        mode: str = "spawn",
+        install_ca: bool = True,
+        set_proxy: bool = True,
+        bypass_ssl: bool = True,
+        auto_start_server: bool = True,
+    ) -> Dict[str, object]:
+        """Start the local MITM proxy and point the emulator at it.
+
+        Device traffic reaches the host through ``adb reverse``; the global
+        proxy is set to ``127.0.0.1:<port>``.  When ``package`` is supplied,
+        ``universal_ssl_bypass.js`` is injected so apps that pin certificates
+        still complete the TLS handshake with the local CA.
+        """
+        if not 1 <= int(port) <= 65535:
+            raise AutomationError("代理端口必须在 1-65535 之间")
+        adb = self._ensure_device()
+        if self.proxy is not None:
+            self.proxy_stop()
+        proxy = ApiProxy(
+            port=int(port),
+            ca_dir=os.path.join(self.analysis_dir, "proxy"),
+            on_record=self._on_proxy_record,
+        )
+        status = proxy.start()
+        self.proxy = proxy
+        self._proxy_active = True
+        self._proxy_frida = False
+        self.capture.clear()
+
+        reverse_ok = False
+        reverse_error = ""
+        try:
+            adb.run("reverse", f"tcp:{proxy.port}", f"tcp:{proxy.port}", timeout=20)
+            reverse_ok = True
+        except AdbError as exc:
+            reverse_error = str(exc)
+
+        proxy_set = False
+        proxy_error = ""
+        if not reverse_ok:
+            self.proxy_stop()
+            raise AutomationError(
+                "adb reverse 失败，无法把模拟器流量转发到本机代理: " + (reverse_error or "未知错误")
+            )
+        if set_proxy:
+            try:
+                adb.shell(f"settings put global http_proxy 127.0.0.1:{proxy.port}", timeout=20)
+                proxy_set = True
+            except AdbError as exc:
+                proxy_error = str(exc)
+
+        ca_info: Dict[str, object] = {"installed": False}
+        if install_ca:
+            ca_info = self._install_proxy_ca(adb, proxy.ca.der_path)
+
+        frida_info: Dict[str, object] = {}
+        if package and bypass_ssl:
+            try:
+                frida_info = self.start_session(
+                    package,
+                    mode,
+                    ["universal_ssl_bypass.js"],
+                    auto_start_server,
+                )
+                self._proxy_frida = True
+            except Exception as exc:
+                frida_info = {"error": str(exc)}
+
+        hint_parts = []
+        if not reverse_ok:
+            hint_parts.append("adb reverse 失败: " + reverse_error)
+        if not proxy_set:
+            hint_parts.append("全局代理未设置: " + (proxy_error or "未知错误"))
+        if package and not frida_info:
+            hint_parts.append("未注入 SSL 绕过脚本")
+        if not ca_info.get("installed"):
+            hint_parts.append("CA 未安装，依赖 Frida SSL 绕过或手动信任")
+        return {
+            "proxy": status,
+            "reverse": reverse_ok,
+            "proxy_set": proxy_set,
+            "ca": ca_info,
+            "frida": frida_info,
+            "active": True,
+            "hint": "；".join(hint_parts) or "代理已生效；重启目标 App 后触发请求。",
+        }
+
+    def proxy_stop(self) -> Dict[str, object]:
+        proxy = self.proxy
+        if proxy is None or not (self._proxy_active or proxy.status().get("running")):
+            self._proxy_active = False
+            return {"stopped": False, "active": False, "detail": "代理未运行"}
+        port = proxy.port
+        errors: List[str] = []
+        try:
+            adb = self.adb
+            adb.shell("settings put global http_proxy :0", timeout=15)
+        except Exception as exc:
+            errors.append(f"清除代理失败: {exc}")
+        try:
+            self._cleanup_ca_mounts(self.adb)
+            self.adb.shell("rm -f /data/local/tmp/appkai-ca.cer", timeout=10)
+        except Exception as exc:
+            errors.append(f"清理 CA 失败: {exc}")
+        try:
+            self.adb.run("reverse", "--remove", f"tcp:{port}", timeout=15)
+        except Exception as exc:
+            errors.append(f"移除 reverse 失败: {exc}")
+        try:
+            if self._proxy_frida:
+                self.stop_session()
+        except Exception as exc:
+            errors.append(f"停止 Frida 失败: {exc}")
+        try:
+            proxy.stop()
+        except Exception as exc:
+            errors.append(f"停止代理失败: {exc}")
+        self._proxy_active = False
+        self._proxy_frida = False
+        return {"stopped": True, "active": False, "port": port, "errors": errors}
+
+    def proxy_status(self) -> Dict[str, object]:
+        if self.proxy is None:
+            return {"running": False, "active": False, "records": 0, "ca_cert": "", "ca_der": ""}
+        status = self.proxy.status()
+        status["active"] = self._proxy_active
+        status["endpoints"] = len(self.proxy.endpoints())
+        return status
+
+    def proxy_endpoints(self) -> Dict[str, object]:
+        if self.proxy is None:
+            return {"endpoints": [], "count": 0, "active": False}
+        endpoints = self.proxy.endpoints()
+        return {"endpoints": endpoints, "count": len(endpoints), "active": self._proxy_active}
+
+    def proxy_export_har(self, path: str = "") -> Dict[str, object]:
+        if self.proxy is None:
+            raise AutomationError("代理未运行，没有可导出的请求")
+        target = path.strip()
+        if not target:
+            target = os.path.join(
+                self.analysis_dir,
+                "captures_" + time.strftime("%Y%m%d_%H%M%S") + ".har",
+            )
+        try:
+            saved = self.proxy.export_har(target)
+        except OSError as exc:
+            raise AutomationError(f"导出 HAR 失败: {exc}") from exc
+        return {"path": saved, "entries": len(self.proxy.records()), "format": "har"}
+
+    @staticmethod
+    def _ca_mounts(adb: Adb) -> List[str]:
+        try:
+            text = adb.shell(
+                "cat /proc/self/mountinfo 2>/dev/null | grep appkai-cacerts || true",
+                timeout=10,
+            )
+        except AdbError:
+            return []
+        mounts = []
+        for line in text.splitlines():
+            fields = line.split()
+            if len(fields) >= 5 and fields[4].startswith("/"):
+                mounts.append(fields[4])
+        return mounts
+
+    def _cleanup_ca_mounts(self, adb: Adb) -> List[str]:
+        removed = []
+        for mount in self._ca_mounts(adb):
+            try:
+                adb.shell(f"umount {mount}", timeout=15)
+                removed.append(mount)
+            except AdbError:
+                pass
+        self._proxy_ca_mounts = []
+        return removed
+
+    def _install_proxy_ca(self, adb: Adb, der_path: str) -> Dict[str, object]:
+        """Install the local CA for the current session.
+
+        Android 14+ keeps the system trust store on a read-only APEX.  With
+        root we bind-mount a directory that mirrors the stock certificates plus
+        the app-kai CA over both known trust-store paths; that is the only way
+        an app with ``targetSdk >= 24`` trusts it without a Frida hook.  The
+        mounts are removed by :meth:`proxy_stop`.
+        """
+        if not os.path.isfile(der_path):
+            return {"installed": False, "detail": "CA 文件不存在"}
+        hash_name = "app-kai-ca.0"
+        try:
+            with open(der_path, "rb") as handle:
+                hash_name = _subject_hash_old(handle.read()) + ".0"
+        except Exception:
+            pass
+        remote_tmp = "/data/local/tmp/appkai-ca.cer"
+        ca_dir = "/data/local/tmp/appkai-cacerts"
+        try:
+            adb.push(der_path, remote_tmp, timeout=30)
+        except AdbError as exc:
+            return {"installed": False, "detail": f"推送 CA 失败: {exc}"}
+
+        root = False
+        try:
+            uid = adb.shell("id -u", timeout=10).strip()
+            if uid != "0":
+                adb.run("root", timeout=20)
+                self._wait_online(adb.serial, 30.0)
+            root = adb.shell("id -u", timeout=10).strip() == "0"
+        except AdbError:
+            root = False
+
+        if root:
+            self._cleanup_ca_mounts(adb)
+            try:
+                adb.shell(f"rm -rf {ca_dir} && mkdir -p {ca_dir}", timeout=20)
+                adb.shell(
+                    f"cp /system/etc/security/cacerts/*.0 {ca_dir}/ 2>/dev/null || true",
+                    timeout=30,
+                )
+                adb.shell(
+                    f"cp /apex/com.android.conscrypt/cacerts/*.0 {ca_dir}/ 2>/dev/null || true",
+                    timeout=30,
+                )
+                adb.shell(f"cp {remote_tmp} {ca_dir}/{hash_name}", timeout=20)
+                adb.shell(f"chmod 644 {ca_dir}/{hash_name}", timeout=20)
+            except AdbError as exc:
+                return {"installed": False, "detail": f"准备 CA 目录失败: {exc}"}
+
+            mounted = []
+            for store in ("/system/etc/security/cacerts", "/apex/com.android.conscrypt/cacerts"):
+                try:
+                    adb.shell(f"mount --bind {ca_dir} {store}", timeout=20)
+                    check = adb.shell(f"ls {store}/{hash_name} 2>/dev/null || true", timeout=10)
+                except AdbError:
+                    check = ""
+                if hash_name in check:
+                    mounted.append(store)
+            self._proxy_ca_mounts = mounted
+            if mounted:
+                return {
+                    "installed": True,
+                    "store": ",".join(mounted),
+                    "name": hash_name,
+                    "detail": "系统信任库已临时挂载；重启目标 App 后生效，proxy_stop 会卸载。",
+                }
+            return {
+                "installed": False,
+                "name": hash_name,
+                "detail": "root 可用但 bind mount 失败；可依赖 Frida SSL 绕过或手动安装 CA。",
+            }
+
+        try:
+            user_cmds = [
+                "mkdir -p /data/misc/user/0/cacerts-added",
+                f"cp {remote_tmp} /data/misc/user/0/cacerts-added/{hash_name}",
+                f"chmod 644 /data/misc/user/0/cacerts-added/{hash_name}",
+            ]
+            for command in user_cmds:
+                adb.shell("su -c " + _shell_single(command), timeout=20)
+            check = adb.shell(
+                f"ls /data/misc/user/0/cacerts-added/{hash_name} 2>/dev/null || true",
+                timeout=10,
+            )
+            if hash_name in check:
+                return {
+                    "installed": True,
+                    "store": "user",
+                    "name": hash_name,
+                    "detail": "已写入用户 CA 库；Android 7+ 的 targetSdk>=24 应用默认不信任，建议启用 Frida SSL 绕过。",
+                }
+        except AdbError as exc:
+            return {"installed": False, "name": hash_name, "detail": f"用户 CA 安装失败: {exc}"}
+        return {
+            "installed": False,
+            "name": hash_name,
+            "detail": "无法写入系统/用户 CA 库（需要 root/可写 system）；可手动安装 "
+            + der_path
+            + "，或依赖 universal_ssl_bypass.js。",
+        }
 
     def stop_capture(self) -> Dict[str, object]:
         total = self.capture.size

@@ -23,8 +23,9 @@ from urllib.parse import parse_qs, urlparse
 
 from src.automation import AutomationError, AutomationSession, MAX_TOOL_TEXT
 from src.emulator import external_emulator_addresses
+from src.source_index import SourceIndex
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 PROTOCOL_VERSION = "2024-11-05"
 
 
@@ -176,10 +177,90 @@ TOOLS = [
     ),
     _tool(
         "capture_poll",
-        "Read captured HTTP events incrementally. Pass the previous cursor as `after`.",
+        "Read captured HTTP events incrementally (Frida http_trace + local proxy). Pass the previous cursor as `after`.",
         _schema({"after": _int("last cursor", 0), "limit": _int("max events", 100)}),
     ),
     _tool("capture_stop", "Stop the Frida capture session (buffered events are kept).", _schema()),
+    _tool(
+        "proxy_start",
+        "Start a local HTTP/HTTPS MITM proxy, set the emulator global proxy via adb reverse, install the local CA, and optionally inject universal_ssl_bypass.js.",
+        _schema(
+            {
+                "port": _int("host proxy port", 8899),
+                "package": _str("optional package to spawn with SSL bypass"),
+                "mode": {"type": "string", "enum": ["spawn", "attach"], "default": "spawn"},
+                "install_ca": _bool("install local CA in system/user store (needs root)", True),
+                "set_proxy": _bool("set Android global http_proxy", True),
+                "bypass_ssl": _bool("inject universal_ssl_bypass.js when package is given", True),
+                "auto_start_server": _bool("deploy/start frida-server when bypassing", True),
+            }
+        ),
+    ),
+    _tool("proxy_stop", "Clear the Android global proxy, remove adb reverse and stop the MITM proxy.", _schema()),
+    _tool("proxy_status", "Return proxy address, CA path, record count and running state.", _schema()),
+    _tool(
+        "proxy_endpoints",
+        "Group captured requests by method + host + path and return query keys, counts and sample URLs.",
+        _schema(),
+    ),
+    _tool(
+        "proxy_export_har",
+        "Export all captured proxy requests as a HAR 1.2 file.",
+        _schema({"path": _str("output .har path; defaults to analysis/captures_<time>.har")}),
+    ),
+    _tool(
+        "analysis_packages",
+        "List decompiled packages under analysis/ that have jadx/sources, with .java counts.",
+        _schema(),
+    ),
+    _tool(
+        "analysis_files",
+        "List files in a decompiled package's jadx/sources. Pattern supports globs like *.java or com/example/*.java.",
+        _schema(
+            {
+                "package": _str("analysis directory name, e.g. com.termux"),
+                "pattern": {"type": "string", "description": "glob pattern", "default": "*.java"},
+                "limit": _int("max files", 2000),
+            },
+            ["package"],
+        ),
+    ),
+    _tool(
+        "analysis_read",
+        "Read a decompiled source file by relative path, optionally a line range. Capped at 2 MiB.",
+        _schema(
+            {
+                "package": _str("analysis directory name"),
+                "path": _str("path relative to jadx/sources"),
+                "start_line": _int("first line, 1-based", 1),
+                "end_line": _int("last line; 0 = EOF", 0),
+                "max_bytes": _int("byte cap", 2 * 1024 * 1024),
+            },
+            ["package", "path"],
+        ),
+    ),
+    _tool(
+        "analysis_search",
+        "Regex-search decompiled sources and return matching lines with context.",
+        _schema(
+            {
+                "package": _str("analysis directory name"),
+                "pattern": _str("Python regular expression"),
+                "glob": {"type": "string", "description": "file glob", "default": "*.java"},
+                "max_results": _int("max returned matches", 100),
+                "context": _int("context lines around each match", 2),
+            },
+            ["package", "pattern"],
+        ),
+    ),
+    _tool(
+        "analysis_findings",
+        "Return findings.json produced by the APK scanner for a package.",
+        _schema(
+            {"package": _str("analysis directory name"), "limit": _int("max findings", 500)},
+            ["package"],
+        ),
+    ),
     _tool(
         "logcat_start",
         "Start streaming logcat with optional package/PID/level/tag/text filters.",
@@ -264,6 +345,7 @@ TOOLS = [
 class Client:
     def __init__(self, session: AutomationSession):
         self.session = session
+        self.sources = SourceIndex(session.analysis_dir)
 
     def dispatch(self, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         """Return an MCP tool result payload."""
@@ -315,6 +397,43 @@ class Client:
                 int(args.get("after", 0)), int(args.get("limit", 100))
             ),
             "capture_stop": lambda: self.session.stop_capture(),
+            "proxy_start": lambda: self.session.proxy_start(
+                int(args.get("port", 8899)),
+                str(args.get("package", "")),
+                str(args.get("mode", "spawn")),
+                bool(args.get("install_ca", True)),
+                bool(args.get("set_proxy", True)),
+                bool(args.get("bypass_ssl", True)),
+                bool(args.get("auto_start_server", True)),
+            ),
+            "proxy_stop": lambda: self.session.proxy_stop(),
+            "proxy_status": lambda: self.session.proxy_status(),
+            "proxy_endpoints": lambda: self.session.proxy_endpoints(),
+            "proxy_export_har": lambda: self.session.proxy_export_har(str(args.get("path", ""))),
+            "analysis_packages": lambda: self.sources.packages(),
+            "analysis_files": lambda: self.sources.files(
+                str(args.get("package", "")),
+                str(args.get("pattern", "*.java")),
+                int(args.get("limit", 2000)),
+            ),
+            "analysis_read": lambda: self.sources.read(
+                str(args.get("package", "")),
+                str(args.get("path", "")),
+                int(args.get("start_line", 1)),
+                int(args.get("end_line", 0)),
+                int(args.get("max_bytes", 2 * 1024 * 1024)),
+            ),
+            "analysis_search": lambda: self.sources.search(
+                str(args.get("package", "")),
+                str(args.get("pattern", "")),
+                str(args.get("glob", "*.java")),
+                int(args.get("max_results", 100)),
+                int(args.get("context", 2)),
+            ),
+            "analysis_findings": lambda: self.sources.findings(
+                str(args.get("package", "")),
+                int(args.get("limit", 500)),
+            ),
             "logcat_start": lambda: self.session.start_logcat(
                 str(args.get("package", "")),
                 args.get("pid"),
@@ -374,16 +493,20 @@ class Client:
                 "system_status → adb_devices",
                 "emulator_list → emulator_start(avd, wait=true) 或 adb_connect(127.0.0.1:7555)",
                 "app_install(apk_path) → app_launch(package)",
-                "capture_start(package, mode='spawn') — 等待 Frida 注入",
-                "用户操作 App 触发 API；或 ui_dump/ui_tap/ui_text 驱动界面",
-                "capture_poll(after=cursor) 读取 HTTP 请求/响应",
+                "proxy_start(package, mode='spawn') — 本地 MITM 代理 + adb reverse + CA + SSL 绕过",
+                "重启目标 App；或 ui_dump/ui_tap/ui_text 驱动界面触发 API",
+                "capture_poll(after=cursor) 读取 HTTP 请求/响应；proxy_endpoints 查看去重接口",
+                "proxy_export_har(path) 导出 HAR 供 AI/人工审计",
                 "logcat_start(package) → 复现后再 logcat_poll(after=cursor)",
                 "screen_capture / ui_dump 获取视觉与控件证据",
                 "apk_pull(package) → apk_analyze(package, use_jadx=true)",
+                "analysis_packages → analysis_search(pattern) → analysis_read(path, start_line/end_line)",
+                "analysis_findings(package) 读取静态扫描结果，再回到 analysis_read 复核证据",
                 "capture_stop / logcat_stop → 生成 findings.json/report.html",
             ],
             "notes": [
-                "capture_start 默认加载 http_trace.js 与 universal_ssl_bypass.js。",
+                "proxy_start 使用 HTTP/1.1 MITM，可抓 OkHttp/HttpURLConnection/WebView 的明文请求；HTTP/2 会被降级。",
+                "若代理不可用，capture_start 用 http_trace.js + universal_ssl_bypass.js 做 App 层捕获。",
                 "Frida 需要设备 root；模拟器可 adb root，真机需要 su 或已授权 frida-server。",
                 "服务端证书固定、Native 校验与不可绕过的反调试不在通用脚本保证范围内。",
             ],

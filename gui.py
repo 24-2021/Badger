@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -42,6 +43,7 @@ from PySide6.QtWidgets import (
 from src.adb import Adb, AdbError, PackageInfo, find_adb, valid_package
 from src.automation import (
     AutomationError,
+    AutomationSession,
     deploy_frida_server,
     frida_module_version,
     frida_server_assets,
@@ -134,7 +136,7 @@ def mcp_probe(python: str, server: str, cwd: str = BASE_DIR, timeout: int = 30) 
             "params": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {},
-                "clientInfo": {"name": "app-kai-gui", "version": "1.1.0"},
+                "clientInfo": {"name": "app-kai-gui", "version": "1.2.0"},
             },
         },
         {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
@@ -330,6 +332,7 @@ class App(QMainWindow):
         self._hooks_loading = False
 
         self._captures: list[dict] = []
+        self._api_session: AutomationSession | None = None
         self._capture_selected = -1
         self._analysis_result: AnalysisResult | None = None
         self._analysis_cancel = threading.Event()
@@ -516,7 +519,7 @@ class App(QMainWindow):
         self._theme_label.mousePressEvent = lambda event: self._toggle_theme()
         foot_lay.addWidget(self._theme_label)
 
-        version = QLabel("v1.1.0 · 仅限授权测试")
+        version = QLabel("v1.2.0 · 仅限授权测试")
         version.setProperty("class", "sb_foot")
         foot_lay.addWidget(version)
         lay.addWidget(foot)
@@ -953,6 +956,17 @@ class App(QMainWindow):
         self._capture_count = make_label("0 条", cls="muted")
         bar_lay.addWidget(self._capture_count)
         bar_lay.addStretch()
+        bar_lay.addWidget(make_label("代理端口", cls="muted"))
+        self._proxy_port = make_entry("8899")
+        self._proxy_port.setText(str(self._cfg.get("proxy_port", 8899)))
+        self._proxy_port.setMaximumWidth(64)
+        bar_lay.addWidget(self._proxy_port)
+        bar_lay.addWidget(make_button("开始代理", self._proxy_start, cls="primary"))
+        bar_lay.addWidget(make_button("停止代理", self._proxy_stop))
+        bar_lay.addWidget(make_button("接口", self._show_proxy_endpoints))
+        bar_lay.addWidget(make_button("导出 HAR", self._export_proxy_har))
+        self._proxy_state = make_label("代理: 未运行", cls="muted")
+        bar_lay.addWidget(self._proxy_state)
         bar_lay.addWidget(make_button("复制 cURL", self._copy_curl))
         bar_lay.addWidget(make_button("复制详情", self._copy_capture_detail))
         bar_lay.addWidget(make_button("导出 JSON", self._export_captures))
@@ -1166,7 +1180,7 @@ class App(QMainWindow):
         title.setSpacing(8)
         title.addWidget(make_label("MCP 工具服务", cls="cardTitle"))
         title.addStretch()
-        self._auto_mcp_state = make_label("stdio · 33 个工具", cls="badge")
+        self._auto_mcp_state = make_label("stdio · 43 个工具", cls="badge")
         title.addWidget(self._auto_mcp_state)
         mcp_lay.addLayout(title)
         mcp_lay.addWidget(make_label(
@@ -1926,7 +1940,7 @@ class App(QMainWindow):
             self._btn_mcp_http.setEnabled(True)
             self._btn_mcp_http.setText("一键启动 MCP")
         if hasattr(self, "_auto_mcp_state"):
-            self._auto_mcp_state.setText("stdio · 33 个工具" if state == "未启动" else state)
+            self._auto_mcp_state.setText("stdio · 43 个工具" if state == "未启动" else state)
         if hasattr(self, "_auto_mcp_hint"):
             self._auto_mcp_hint.setText("HTTP 未启动")
 
@@ -3241,6 +3255,127 @@ class App(QMainWindow):
         self._capture_table.setRowCount(0)
         self._capture_detail.clear()
         self._capture_count.setText("0 条")
+        if self._api_session is not None:
+            self._api_session.capture.clear()
+
+    def _proxy_worker_session(self) -> AutomationSession | None:
+        serial = self._serial or self._adb.serial
+        if not serial:
+            self._log_add("warning", "请先选择在线设备。", "API")
+            return None
+        if self._api_session is None:
+            self._api_session = AutomationSession(
+                adb_path=self._adb.adb_path,
+                serial=serial,
+                analysis_dir=ANALYSIS_DIR,
+                on_event=self._q.put,
+            )
+        elif self._api_session.serial != serial:
+            self._api_session.set_serial(serial)
+        return self._api_session
+
+    def _proxy_start(self) -> None:
+        try:
+            port = int(self._proxy_port.text().strip() or "8899")
+        except ValueError:
+            self._log_add("error", "代理端口必须是数字。", "API")
+            return
+        if not 1 <= port <= 65535:
+            self._log_add("error", "代理端口必须在 1-65535 之间。", "API")
+            return
+        self._cfg["proxy_port"] = port
+        self._save_cfg()
+
+        def job() -> None:
+            session = self._proxy_worker_session()
+            if session is None:
+                return
+            result = session.proxy_start(
+                port=port,
+                package="",
+                install_ca=True,
+                set_proxy=True,
+                bypass_ssl=False,
+            )
+            self._q.put({"kind": "proxy_result", "scope": "proxy_start", "result": result})
+
+        self._submit("proxy_start", job)
+
+    def _proxy_stop(self) -> None:
+        session = self._api_session
+        if session is None:
+            self._log_add("warning", "代理未运行。", "API")
+            return
+
+        def job() -> None:
+            result = session.proxy_stop()
+            self._q.put({"kind": "proxy_result", "scope": "proxy_stop", "result": result})
+
+        self._submit("proxy_stop", job)
+
+    def _show_proxy_endpoints(self) -> None:
+        session = self._api_session
+        if session is None:
+            self._log_add("warning", "代理未启动，暂无接口。", "API")
+            return
+        endpoints = session.proxy_endpoints().get("endpoints", [])
+        lines = []
+        for item in endpoints:
+            lines.append(
+                f"{item.get('endpoint', '')}\n"
+                f"  次数 {item.get('count', 0)} · 状态 {item.get('statuses', [])} · "
+                f"最近 {item.get('last_seen', '')} · 样例 {item.get('sample_url', '')}"
+            )
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"接口列表 · {len(endpoints)} 个")
+        dialog.resize(900, 620)
+        layout = QVBoxLayout(dialog)
+        view = QPlainTextEdit()
+        view.setReadOnly(True)
+        view.setFont(mono_font())
+        view.setPlainText("\n\n".join(lines) or "暂无接口；启动代理并操作 App 后重试。")
+        layout.addWidget(view)
+        dialog.exec()
+
+    def _export_proxy_har(self) -> None:
+        session = self._api_session
+        if session is None or session.proxy is None or not session.proxy.records():
+            self._log_add("warning", "没有可导出的代理请求。", "API")
+            return
+        default = os.path.join(
+            ANALYSIS_DIR, "captures_" + datetime.now().strftime("%Y%m%d_%H%M%S") + ".har"
+        )
+        path, _ = QFileDialog.getSaveFileName(self, "导出 HAR", default, "HAR (*.har)")
+        if not path:
+            return
+        try:
+            saved = session.proxy_export_har(path)
+            self._log_add("success", f"已导出 {saved.get('entries', 0)} 条请求: {saved.get('path', path)}", "API")
+        except AutomationError as exc:
+            self._log_add("error", str(exc), "API")
+
+    def _on_proxy_result(self, event: dict) -> None:
+        scope = event.get("scope", "")
+        result = event.get("result", {})
+        if scope == "proxy_start":
+            ca = result.get("ca", {})
+            state = "已运行" if result.get("active") else "未运行"
+            self._proxy_state.setText(
+                f"代理: {state} · CA {'已安装' if ca.get('installed') else '未安装'}"
+            )
+            proxy = result.get("proxy", {})
+            self._log_add(
+                "success",
+                f"代理 {proxy.get('address', '')} 已启动；HAR/端点可用。"
+                + ("" if ca.get("installed") else " CA 未安装，HTTPS 可能失败。"),
+                "API",
+            )
+            hint = result.get("hint", "")
+            if hint:
+                self._log_add("info", hint, "API")
+        else:
+            self._proxy_state.setText("代理: 未运行")
+            self._log_add("info", "代理已停止，全局代理与临时 CA 已清理。", "API")
 
     # ──────────────────────────────────────────────────────────────
     # APK analysis actions
@@ -3820,6 +3955,8 @@ class App(QMainWindow):
             self._log_add(event.get("level", "info"), event.get("msg", ""), event.get("tag", "Frida"))
         elif kind == "http":
             self._on_http(event)
+        elif kind == "proxy_result":
+            self._on_proxy_result(event)
         elif kind == "script_loaded":
             self._on_script_loaded(event)
         elif kind == "script_unloaded":
@@ -4000,6 +4137,9 @@ class App(QMainWindow):
             self._log_add("error", f"模拟器探测失败: {message}", "模拟器")
         elif scope == "auto_connect":
             self._log_add("error", f"adb connect 失败: {message}", "模拟器")
+        elif scope in ("proxy_start", "proxy_stop"):
+            self._proxy_state.setText("代理: 失败")
+            self._log_add("error", message, "API")
         else:
             self._log_add("error", message, scope or "app-kai")
         tb = event.get("traceback")
@@ -4021,6 +4161,11 @@ class App(QMainWindow):
                 pass
         try:
             self._stop_mcp_http(silent=True)
+        except Exception:
+            pass
+        try:
+            if self._api_session is not None:
+                self._api_session.proxy_stop()
         except Exception:
             pass
         try:

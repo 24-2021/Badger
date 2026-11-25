@@ -6,7 +6,20 @@
 
 ![控制台](docs/screenshots/control.png)
 
-## v1.1.0 更新
+## 更新记录
+
+### v1.2.0
+
+- 修复 **spawn 前同时注入多个 Hook 脚本导致目标进程秒崩**：Frida 16.x 在 Android 15 上会让多个脚本的 `Java.perform` 递归压爆 Java 桥栈；启动时自动合并为单脚本注入，仍保留逐脚本卸载能力。
+- 修复 Frida 会话断开后管理器仍显示“已附加”的问题；断线后可重新启动会话。
+- 修复 **Attach 模式在 MuMu 上按包名找不到进程**：部分模拟器把进程名上报为应用标签（如“高德地图”），现在从 `enumerate_applications()` 的 `identifier` 回退解析 PID；Attach 超时会提示改用 Spawn。
+- 修复 **SharedPreferences 读取钩子导致高德启动 SIGSEGV**：写入钩子立即挂载，读取钩子延后 6 秒挂载，避开启动期原生网络线程竞态；实测高德 Spawn 稳定 30 秒、Attach 稳定 12 秒。
+- 新增 **HTTP/HTTPS MITM 代理**：纯 Python X.509 证书链，无 `cryptography` 依赖；`adb reverse` + 全局代理 + 临时系统 CA 挂载，实测捕获高德 25/25 个 HTTPS 请求；GUI 与 MCP 均支持启动/停止/端点/HAR。
+- 新增 **MCP 反编译源码审计**：`analysis_packages/files/read/search/findings`，带路径越界防护、行号范围、正则上下文与大小上限。
+- MCP 工具由 33 个增至 **43 个**；测试由 76 个增至 **89 个**，覆盖代理 HTTP/HTTPS 抓包与 HAR、源码索引、Frida Attach PID 回退等。
+- 统一版本号为 `1.2.0`：GUI 侧边栏、MCP `serverInfo`、`automation.status()` 与 `pyproject.toml`。
+
+### v1.1.0
 
 - 新增 **AI 自动化 / MCP** 页面：复制 MCP 启动命令/客户端 JSON，真实启动 stdio 子进程做 `initialize` + `tools/list` 自检，查看项目内 adb、Frida 与 frida-server 状态。
 - 新增 `install.bat` / `install.sh` 一键安装（虚拟环境 + 项目内 Android SDK/AVD）与 `install_android.bat` / `install_android.sh` 只装模拟器环境。
@@ -31,7 +44,8 @@
 - **Hook 脚本**：11 个内置 Frida 脚本，按 TLS / 反检测 / 网络 / 数据 / 组件分类；支持自动注入勾选、即时注入、卸载、编辑。
 - **脚本编辑器**：内置与自定义脚本编辑、新建、保存、另存为、Ctrl+S、运行到当前会话。
 - **API 捕获**：OkHttp 请求/响应完整捕获；HttpURLConnection 记录 URL/状态；表格 + 详情、cURL 复制、JSON 导出。
-- **APK 分析**：按包名拉取 base/split APK，可选 jadx 反编译；内置规则扫描 AccessKey、私钥、JWT、数据库连接串、硬编码密码、Bearer、Firebase、身份证、URL/IP 等；自动生成 `findings.json` 与 `report.html`；支持自定义规则 `patterns.json`；反编译完成后可「保存源码」到任意目录。
+- **外部流量捕获**：内置无第三方依赖的 HTTP/HTTPS MITM 代理；`adb reverse` + 全局代理抓取 App 的 OkHttp、WebView、原生网络请求，记录请求/响应头、Body、状态码与耗时，支持端点聚合与 HAR 导出。
+- **APK 分析**：按包名拉取 base/split APK，可选 jadx 反编译；内置规则扫描 AccessKey、私钥、JWT、数据库连接串、硬编码密码、Bearer、Firebase、身份证、URL/IP 等；自动生成 `findings.json` 与 `report.html`；支持自定义规则 `patterns.json`；反编译完成后可「保存源码」到任意目录，并可通过 MCP `analysis_*` 工具只读审计源码。
 - **AI 自动化**：MCP 工具服务、AVD 启动、第三方模拟器连接、APK 安装、应用启动/停止、MCP 工作流提示。
 - **Logcat**：按 PID、Tag、文本、级别过滤，彩色显示，清空/导出。
 - **运行日志**：统一记录 ADB/Frida/Hook/分析事件，支持级别过滤、复制、导出。
@@ -219,6 +233,25 @@ tools/jre17/      # Temurin JRE 17
 
 ![保存源码](docs/screenshots/apk-save-source.png)
 
+## 外部 API 捕获（HTTP/HTTPS MITM）
+
+GUI「API 捕获」页填写端口（默认 8899）后点击 **开始代理**；也可通过 MCP：
+
+```json
+{"name":"proxy_start","arguments":{"port":8899,"package":"com.example.target","mode":"spawn","install_ca":true}}
+```
+
+启动流程：
+
+1. 本机 `127.0.0.1:<port>` 启动 HTTP/1.1 MITM 代理，首次运行在 `analysis/proxy/` 生成 CA（`app-kai-ca.pem/.cer`）与共享叶子密钥。
+2. `adb reverse tcp:<port> tcp:<port>`，再 `settings put global http_proxy 127.0.0.1:<port>`；设备侧流量经 USB/adb 回到本机。
+3. 推送 CA 到设备。Android 7+ 且 `targetSdk>=24` 的 App 默认不信任用户 CA；有 root 时把合并后的 CA 目录 bind-mount 到 `/system/etc/security/cacerts` 与 `/apex/com.android.conscrypt/cacerts`，使系统信任库临时包含该 CA。
+4. 可选同时启动 Frida + `universal_ssl_bypass.js`，用于绕过部分证书锁定；强 pinning 仍需专门脚本。
+
+抓到的记录包含 `method`、`url`、`host`、`status`、`ms`、请求/响应头与 Body；`proxy_endpoints` 按 host+path 聚合，`proxy_export_har` 导出 HAR 1.2。停止时 `proxy_stop` 会清空全局代理、卸载 CA bind mount、删除临时证书并移除 reverse；重启目标 App 后 CA 生效。
+
+> 仅对已授权设备/应用使用。无 root 的模拟器只能写入用户 CA，Android 14+ 目标可能仍不信任；此时需 root 或改用 Frida 绕过。
+
 ## 模拟器
 
 ### 项目内 AVD（推荐）
@@ -325,9 +358,9 @@ adb connect 127.0.0.1:62001    # Nox
 
 GUI「AI 自动化」页提供：
 
-- **一键启动 MCP / 停止 MCP**：启动或停止本机 HTTP MCP 服务，显示 `HTTP 运行中 · 33 个工具`。
+- **一键启动 MCP / 停止 MCP**：启动或停止本机 HTTP MCP 服务，显示 `HTTP 运行中 · 43 个工具`。
 - **复制 HTTP 配置**：生成指向当前实际端口的 MCP 客户端 JSON。
-- **MCP 自检**：启动真实的 `mcp_server.py` 子进程，校验协议版本和 33 个工具。
+- **MCP 自检**：启动真实的 `mcp_server.py` 子进程，校验协议版本和 43 个工具。
 - **复制客户端配置 / 复制命令**：stdio 客户端配置与完整启动命令。
 
 HTTP 端点：
@@ -400,8 +433,10 @@ JSON-RPC 响应中的中文工具说明和错误信息不会因系统区域设�
 | 应用 | `app_list`、`app_details`、`app_install`、`app_launch`、`app_stop` |
 | Frida | `hooks_list`、`frida_server_start`、`frida_session_start`、`frida_script_load`、`frida_session_stop` |
 | 捕获 | `capture_start`、`capture_poll`、`capture_stop` |
+| 代理 | `proxy_start`、`proxy_stop`、`proxy_status`、`proxy_endpoints`、`proxy_export_har` |
 | 日志 | `logcat_start`、`logcat_poll`、`logcat_stop` |
 | APK | `apk_pull`、`apk_analyze` |
+| 反编译源码 | `analysis_packages`、`analysis_files`、`analysis_read`、`analysis_search`、`analysis_findings` |
 | UI | `ui_dump`、`ui_tap`、`ui_text`、`ui_swipe`、`screen_capture` |
 | 提示 | `pentest_workflow` |
 
@@ -418,6 +453,7 @@ system_status → adb_devices
 → capture_poll(after=cursor) / logcat_poll(after=cursor)
 → screen_capture / ui_dump 取证
 → apk_pull(package) → apk_analyze(package, use_jadx=true)
+→ analysis_packages → analysis_search / analysis_read / analysis_findings
 → capture_stop / logcat_stop
 ```
 
@@ -441,7 +477,7 @@ MCP 调用示例：
 | `ssl_plaintext.js` | `SSL_read` / `SSL_write` 明文（Flutter/Cronet/BoringSSL） |
 | `native_io.js` | libc 文件打开与网络连接目标 |
 | `crypto_trace.js` | Cipher / MessageDigest / Mac / Base64 |
-| `sharedprefs_trace.js` | SharedPreferences 读写 |
+| `sharedprefs_trace.js` | SharedPreferences 写入即时追踪；读取启动 6 秒后追踪 |
 | `sqlite_trace.js` | SQLite 查询与写入 |
 | `webview_debug.js` | WebView 调试开关、URL、JS 接口 |
 | `intent_trace.js` | Activity/Service/Broadcast Intent |
@@ -494,9 +530,12 @@ app-kai/
 ├── src/
 │   ├── adb.py           # ADB 封装与输出解析
 │   ├── automation.py    # GUI/MCP 共用自动化会话
+│   ├── api_proxy.py     # HTTP/HTTPS MITM 代理、记录、端点、HAR
+│   ├── pure_x509.py     # 纯 Python X.509 证书生成与签名
+│   ├── source_index.py  # MCP 只读反编译源码索引
 │   ├── emulator.py      # AVD 与第三方模拟器
 │   ├── mumu.py          # MuMu 15 CLI、动态 ADB 端口、连接
-│   ├── mcp_server.py    # 33 个 MCP 工具、stdio 与 HTTP/SSE
+│   ├── mcp_server.py    # 43 个 MCP 工具、stdio 与 HTTP/SSE
 │   ├── frida_manager.py # Frida 会话/脚本生命周期
 │   ├── hook_catalog.py  # Hook 脚本元数据
 │   ├── apk_analysis.py  # 拉取、jadx、规则扫描、报告
@@ -546,7 +585,7 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - SSL Pinning 绕过只覆盖常见 Java/OkHttp/OpenSSL 路径；证书固定写在 Native 自定义逻辑、双向认证或服务端校验时无效。
 - APK 分析是静态正则扫描，存在误报/漏报；混淆、加固、运行时解密的内容无法覆盖。
 - jadx 反编译大 APK 可能耗时较长，取消操作只在扫描阶段立即生效，无法中断 jadx 子进程。
-- `Attach` 依赖目标进程可见且允许 ptrace；部分应用的反调试会导致附加失败。
+- `Attach` 依赖目标进程可见且允许 ptrace；MuMu 本地化进程名已回退到应用表 PID，但应用反调试仍可能导致附加失败，建议改用 Spawn。
 - 仓库不提交 Android 系统镜像；`install_android.bat --check` 可检查，一键脚本把 JDK/SDK/emulator/system image 下载到 `android-sdk/`。x86_64 AVD 需要 BIOS 开启虚拟化。
 - MCP 的 `adb_shell` 能力较强，请只在授权设备上使用；服务本身不做权限沙箱。
 

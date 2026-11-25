@@ -52,7 +52,7 @@ def test_mcp_initialize_and_tools_list():
     assert init["result"]["protocolVersion"] == "2024-11-05"
     assert init["result"]["serverInfo"]["name"] == "app-kai"
     tools = responses[1]["result"]["tools"]
-    assert len(tools) == 33
+    assert len(tools) == 43
     names = {tool["name"] for tool in tools}
     assert {"system_status", "emulator_start", "capture_start", "capture_poll", "apk_analyze"} <= names
     for tool in tools:
@@ -151,7 +151,7 @@ def test_mcp_http_roundtrip():
         with urllib.request.urlopen(server.url.replace("/mcp", "/health"), timeout=5) as response:
             health = json.load(response)
         assert health["ok"] is True
-        assert health["tools"] == 33
+        assert health["tools"] == 43
 
         evil = urllib.request.Request(
             server.url,
@@ -176,7 +176,7 @@ def test_mcp_http_roundtrip():
         assert init["result"]["protocolVersion"] == "2024-11-05"
 
         tools = post({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-        assert len(tools["result"]["tools"]) == 33
+        assert len(tools["result"]["tools"]) == 43
 
         hooks = post(
             {

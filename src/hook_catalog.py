@@ -50,7 +50,7 @@ _BUILTINS: Dict[str, Dict[str, str]] = {
     "sharedprefs_trace.js": {
         "title": "SharedPreferences 追踪",
         "category": "数据",
-        "description": "读写键值、文件打开、commit/apply",
+        "description": "Editor 写入即时追踪；读取在启动 6 秒后挂载，避免加固应用崩溃",
     },
     "sqlite_trace.js": {
         "title": "SQLite 语句追踪",

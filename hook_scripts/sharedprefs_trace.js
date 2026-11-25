@@ -1,12 +1,17 @@
 /**
  * app-kai — SharedPreferences tracer
  *
- * Logs reads and writes, including the file name used by getSharedPreferences.
+ * Logs SharedPreferences writes immediately and reads after startup.
  */
 'use strict';
 
 var TAG = 'Prefs';
 var MAX_VALUE = 512;
+// 读取钩子会替换 SharedPreferencesImpl 的热点方法。部分加固应用（实测
+// 高德 Android 15）在进程启动 3~6 秒内挂载读取钩子会触发原生 SIGSEGV；
+// 延后到启动完成后挂载可避开该竞态，代价是丢失最早的读取记录。
+var TRACE_READS = true;
+var READ_HOOK_DELAY_MS = 6000;
 
 function log(msg, level) {
     send({type: 'log', level: level || 'info', tag: TAG, msg: String(msg)});
@@ -28,7 +33,8 @@ function hookMethod(className, methodName, label, format) {
                 var args = Array.prototype.slice.call(arguments);
                 var result = overload.call(this, ...args);
                 try {
-                    log(label + ' ' + format(this, args, result), 'debug');
+                    var detail = format ? format(this, args, result) : '';
+                    log(label + (detail ? ' ' + detail : ''), 'debug');
                 } catch (e) {}
                 return result;
             };
@@ -39,27 +45,16 @@ function hookMethod(className, methodName, label, format) {
     }
 }
 
-Java.perform(function () {
-    try {
-        var ContextImpl = Java.use('android.app.ContextImpl');
-        ContextImpl.getSharedPreferences.overloads.forEach(function (overload) {
-            overload.implementation = function () {
-                var args = Array.prototype.slice.call(arguments);
-                log('打开 SharedPreferences: ' + args[0] + ' mode=' + args[1], 'info');
-                return overload.call(this, ...args);
-            };
-        });
-    } catch (e) {
-        log('ContextImpl hook 不可用: ' + e, 'debug');
-    }
-
+function installReadHooks() {
     ['getString', 'getInt', 'getLong', 'getFloat', 'getBoolean', 'getStringSet', 'contains']
         .forEach(function (method) {
             hookMethod('android.app.SharedPreferencesImpl', method, 'Prefs.' + method, function (self, args, result) {
                 return 'key=' + args[0] + ' value=' + preview(result);
             });
         });
+}
 
+Java.perform(function () {
     ['putString', 'putInt', 'putLong', 'putFloat', 'putBoolean']
         .forEach(function (method) {
             hookMethod('android.app.SharedPreferencesImpl$EditorImpl', method, 'Prefs.' + method, function (self, args) {
@@ -67,9 +62,20 @@ Java.perform(function () {
             });
         });
 
-    ['remove', 'clear', 'commit', 'apply'].forEach(function (method) {
-        hookMethod('android.app.SharedPreferencesImpl$EditorImpl', method, 'Prefs.' + method, function (self, args, result) {
-            return method === 'remove' ? 'key=' + args[0] : 'result=' + result;
+    ['remove', 'clear', 'commit', 'apply']
+        .forEach(function (method) {
+            hookMethod('android.app.SharedPreferencesImpl$EditorImpl', method, 'Prefs.' + method);
         });
-    });
+
+    if (!TRACE_READS) {
+        log('SharedPreferences 读取追踪已关闭', 'debug');
+        return;
+    }
+    log('SharedPreferences 读取追踪将在 ' + READ_HOOK_DELAY_MS + 'ms 后挂载', 'debug');
+    setTimeout(function () {
+        Java.perform(function () {
+            installReadHooks();
+            log('SharedPreferences 读取追踪已挂载', 'debug');
+        });
+    }, READ_HOOK_DELAY_MS);
 });
