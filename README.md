@@ -18,6 +18,7 @@
 - 新增 **MCP 反编译源码审计**：`analysis_packages/files/read/search/findings`，带路径越界防护、行号范围、正则上下文与大小上限。
 - MCP 工具由 33 个增至 **43 个**；测试由 76 个增至 **89 个**，覆盖代理 HTTP/HTTPS 抓包与 HAR、源码索引、Frida Attach PID 回退等。
 - 统一版本号为 `1.2.0`：GUI 侧边栏、MCP `serverInfo`、`automation.status()` 与 `pyproject.toml`。
+- 文档：新增完整使用流程与 9 张真实界面截图；补齐 Claude Desktop、Cursor、Cline、VS Code 与 HTTP/SSE 的 MCP 配置、自检方法、故障排查和安全边界。
 
 ### v1.1.0
 
@@ -33,9 +34,7 @@
 - 项目内自带 Windows `adb`（`platform-tools/`）与 frida-server 16.5.6 资产（`tools/frida-server/`，x86_64 / arm64）；运行时按设备 ABI 解压并推送。
 - 新增 `start_gui.bat` / `start_mcp.bat`，优先使用项目内 `.venv`。
 - 新增项目根目录 `adb.cmd`，启动脚本会把 `platform-tools` 加入 `PATH`；项目内路径配置保存为相对路径。
-- 测试覆盖 MCP JSON-RPC（stdio/HTTP）、MuMu 动态端口、jadx 部分反编译、源码导出、模拟器解析/本地 SDK 发现、自动化缓冲区、Frida 部署、应用启动回退、路径配置与 GUI 9 页构建（当前 76 个）。
-
-![AI 自动化 / 模拟器](docs/screenshots/mcp-emulator.png)
+- 测试覆盖 MCP JSON-RPC（stdio/HTTP）、MuMu 动态端口、jadx 部分反编译、源码导出、模拟器解析/本地 SDK 发现、自动化缓冲区、Frida 部署、应用启动回退、路径配置与 GUI 9 页构建（v1.1.0 为 76 个）。
 
 ## 功能
 
@@ -184,15 +183,138 @@ bash ./start_gui.sh
 python main.py
 ```
 
-启动后：
+启动后按下面的顺序操作即可完成一次完整的调试/取证。
 
-1. 刷新设备，选择在线设备。
-2. 加载应用列表，选择包名（或直接输入）。
-3. 选择 `Spawn`（启动时注入）或 `Attach`（附加运行中进程）。
-4. 在 Hook 页面勾选自动脚本（默认不勾选，避免改变目标行为），或在会话启动后单独注入。
-5. 点击“启动调试”。API 捕获、Logcat 页面同步可用。
-6. APK 分析页输入包名，选择输出目录；jadx 留空会自动使用 `tools/jadx`，也可点「下载到项目」安装，然后点击“拉取并分析”。
-7. 反编译完成后点击「保存源码」，选择父目录，即可得到 `<包名>-sources` 完整源码目录。
+> 截图来自实际运行的 GUI：设备 `emulator-5554`（SM-A5360 / Android 15 / x86_64），演示应用
+> `com.lima.scooter`。包名、PID、URL 和扫描结果会随环境变化；截图中的示例域名仅用于说明格式。
+
+### 1. 连接设备并确认 frida-server
+
+![连接设备与 Frida 状态](docs/screenshots/01-control.png)
+
+1. 启动 GUI，在「控制台」确认设备下拉出现 `emulator-5554 · SM A5360` 一类的在线设备；
+   下方应显示型号、Android 版本和 ABI。
+2. 如果设备列表为空，先启动模拟器或在「AI 自动化」页连接第三方模拟器；真机需要解锁并
+   授权 USB 调试。
+3. 「Frida」状态行应显示 `frida-server 运行中 (PID ...)`。未运行时点击
+   「推送并启动 frida-server」，程序会按设备 ABI 选择 `tools/frida-server/` 中的资产，
+   解压、推送并启动；模拟器需要 `adb root`，真机需要 `su`。
+4. 先用项目内 adb 做一次最小验证：
+
+   ```bat
+   platform-tools\adb.exe devices
+   ```
+
+   状态必须是 `device`，不是 `offline` 或 `unauthorized`。
+
+### 2. 选择目标应用
+
+![应用列表与目标包名](docs/screenshots/02-apps.png)
+
+1. 进入「应用管理」，点击「加载应用」；默认列出第三方应用，勾选「显示系统应用」可查看全部。
+2. 在筛选框输入包名或版本关键字，选中目标行，点击「填入目标」；也可以直接在控制台的
+   包名输入框里输入完整包名。
+3. 确认 APK 路径和版本号正确。后续的 Frida、API 捕获、APK 分析都以这个包名为准。
+4. 点击「启动」「强制停止」可以单独验证应用能否被 adb 拉起；失败时先看底部运行日志。
+
+### 3. 选择 Hook 脚本
+
+![Hook 脚本与自动注入](docs/screenshots/03-hooks.png)
+
+1. 进入「Hook 脚本」，共 11 个内置脚本，按 TLS、反检测、网络、数据、组件分类。
+2. 抓 API 的最小组合是 `http_trace.js` + `universal_ssl_bypass.js`；需要看本地存储时再加
+   `sharedprefs_trace.js` 或 `sqlite_trace.js`。
+3. 勾选「自动注入」列，脚本会在下一次启动会话时加载；不勾选也可以在会话建立后逐脚本
+   注入、卸载。
+4. 不要一次勾选全部脚本。反调试、Native IO、SharedPreferences 读取等 Hook 可能改变
+   目标行为或触发崩溃；优先保留与当前问题直接相关的脚本。
+5. 目标启动即崩溃时，先取消 `anti_debug.js`、`native_io.js`、`sharedprefs_trace.js`，
+   再逐个加回定位冲突。
+
+### 4. 启动 Frida 会话
+
+![Frida 会话已建立](docs/screenshots/04-session.png)
+
+1. 回到「控制台」，选择 `Spawn`（启动时注入，推荐）或 `Attach`（附加到已运行进程）。
+2. 点击「启动调试」。成功后状态栏显示 `● 调试中`，会话详情包含 PID、`spawn`、脚本数量和
+   前台包名。
+3. Spawn 会先强制停止目标，再由 Frida 拉起，因此能捕获启动阶段的网络与初始化逻辑；
+   Attach 适合已经运行、不能重启的进程。
+4. Attach 找不到 PID 时，程序会从 Frida 应用表的 `identifier` 回退解析（部分模拟器把进程名
+   显示成应用标签）；仍然失败就改用 Spawn。
+5. 会话断开后可以重新启动；停止按钮会卸载脚本并结束会话，不会留下半连接状态。
+
+![Hook 注入状态](docs/screenshots/04b-hooks-injected.png)
+
+注入成功后，Hook 页的状态列从「等待注入」变为「已注入」。启动时多个脚本会合并成一次
+脚本注入，避免 Android 15 上多个 `Java.perform` 递归压爆 Java 桥栈；单脚本仍可单独卸载。
+
+### 5. 捕获 API
+
+![API 捕获列表与请求详情](docs/screenshots/05-capture.png)
+
+有两种互补的捕获方式：
+
+- **应用内 Hook**：已加载 `http_trace.js` 时，OkHttp 的请求/响应会直接进入「API 捕获」，
+  来源列显示 `okhttp`；适合看业务 API 的完整 Body。
+- **外部 MITM 代理**：在「API 捕获」页填写端口（默认 `8899`）并点击「开始代理」。程序会
+  启动本机 HTTP/HTTPS MITM、执行 `adb reverse`、设置全局代理并尝试安装临时 CA；重启目标
+  App 后，WebView、原生网络和第三方 SDK 的请求也会经过代理。来源列显示 `proxy`。
+
+操作要点：
+
+1. 选中一行，下方显示请求头、请求体、响应头、响应体；右侧按钮可复制 cURL、复制详情、
+   导出 JSON 或 HAR。
+2. 只捕获需要的流量时，先在顶部筛选框输入域名或 API 路径，再操作 App。
+3. 截图中的 `api.github.com`、`httpbin.org` 是通过本机代理实际抓取的示例 HTTPS 请求，
+   不是业务数据；真实项目请替换成授权目标。
+4. `http_trace.js` 对 `HttpURLConnection` 只记录 URL 和状态码；需要完整 Body 时用代理。
+5. 停止代理会自动清理全局代理、CA 挂载和 `adb reverse`；异常退出后可在设备上执行
+   `adb shell settings put global http_proxy :0` 兜底。
+
+### 6. 分析 APK
+
+![APK 分析与敏感信息结果](docs/screenshots/06-analysis.png)
+
+1. 进入「APK 分析」，包名会自动同步当前目标；确认输出目录，默认是 `analysis/<包名>/`。
+2. `jadx` 留空会自动使用 `tools/jadx`；没有本地 jadx 时点「下载到项目」，也可以取消
+   「反编译源码」只做 APK 静态扫描。
+3. 点击「拉取并分析」，程序会拉取 base/split APK、可选反编译、按内置规则扫描，并生成
+   `findings.json` 与 `report.html`。
+4. 结果区按 `critical → high → medium → low` 排序；选中一条查看文件、行号、匹配内容和上下文。
+   截图中的 1340 条结果来自演示应用，用于展示分级和筛选，不代表真实漏洞结论。
+5. 反编译成功后可点「保存源码」，把完整 `.java` 与资源复制到指定父目录；MCP 客户端可用
+   `analysis_packages`、`analysis_search`、`analysis_read`、`analysis_findings` 只读审计。
+6. 静态正则扫描有误报和漏报；密钥、证书、导出组件等命中需要人工确认，混淆/加固/运行时
+   解密的内容不会被覆盖。
+
+### 7. 通过 MCP / AI 客户端操作
+
+![MCP HTTP 服务与自检](docs/screenshots/07-mcp.png)
+
+1. 进入「AI 自动化」页。「MCP 自检」会真实启动 `mcp_server.py` stdio 子进程，完成
+   `initialize` + `tools/list`，确认协议版本和 43 个工具。
+2. 需要让 Cursor、Cline 等客户端共享同一个服务时，点击「一键启动 MCP」；GUI 会在
+   `127.0.0.1:8765` 起 HTTP 服务，端口被占用时自动顺延。截图里是 `8766`，因为本机
+   `8765` 被其他 Python 进程占用；配置和调用必须以状态栏/复制出的实际 URL 为准。
+3. 「复制 HTTP 配置」生成 `{"url": "..."}` 配置；「复制客户端配置」生成 stdio 的
+   `command` + `args` 配置；「复制命令」用于在终端手工验证。
+4. 服务运行期间不要关闭 GUI；关闭 GUI 或点击「停止 MCP」会结束 HTTP 进程。
+5. 客户端接入后先调用 `system_status`，确认 `adb`、Frida、设备和项目路径都可见，再执行
+   `adb_devices`、`app_list`、`capture_start` 等工具。
+
+完整的客户端配置、验证请求和常见错误见下一节「MCP（AI 自动化）」。
+
+### 8. 查看运行日志并取证
+
+![运行日志](docs/screenshots/08-logs.png)
+
+1. 「运行日志」汇总 ADB、Frida、Hook、APK、MCP 和脚本 `send()` 消息；可按级别过滤、复制、
+   导出。
+2. 「Logcat」按 PID、Tag、文本、级别过滤，适合确认崩溃栈、SSL 握手失败和 Native 日志。
+3. 需要交付时，按顺序导出：API 捕获 JSON/HAR、APK `findings.json`/`report.html`、反编译源码、
+   Logcat 文本，并在报告中记录设备型号、Android 版本、应用版本和测试时间。
+4. 结束操作时先停止代理和 Frida 会话，再关闭 GUI；代理停止会恢复设备全局代理设置。
 
 ## APK 反编译（本地 JADX）
 
@@ -346,71 +468,148 @@ adb connect 127.0.0.1:62001    # Nox
 
 ## MCP（AI 自动化）
 
-`mcp_server.py` 是**无额外 MCP SDK 依赖**的 JSON-RPC 服务，默认协议版本
-`2024-11-05`，同时支持 stdio 与 HTTP/SSE 两种传输。
+`mcp_server.py` 是**无额外 MCP SDK 依赖**的 JSON-RPC 服务，协议版本 `2024-11-05`，
+向客户端暴露 **43 个工具**，同时支持 stdio 与 HTTP/SSE。stdio 与 HTTP 在代码层固定为
+UTF-8，不依赖 Windows 代码页或 `PYTHONIOENCODING`。
 
-- **stdio**：由 Claude Desktop / Cursor / Cline 等客户端启动并持有 stdin/stdout，
-  适合单客户端配置。此时 GUI 的「MCP 自检」只做真实握手验证（启动子进程 →
-  `initialize` → `tools/list` → 退出）。
-- **HTTP/SSE**：GUI 的「一键启动 MCP」在后台启动 `mcp_server.py --http`，
-  监听 `127.0.0.1:8765`（端口被占用时自动改用空闲端口）。服务可被多个客户端共享，
-  状态栏会显示实际端口和工具数量；点击「停止 MCP」或关闭 GUI 会结束该进程。
+### 选择 stdio 还是 HTTP/SSE
 
-GUI「AI 自动化」页提供：
+| 场景 | 推荐传输 | 配置位置 | 行为 |
+|---|---|---|---|
+| Claude Desktop | stdio | `%APPDATA%\Claude\claude_desktop_config.json` | 客户端启动并持有 `mcp_server.py` 子进程，单客户端使用最简单 |
+| Cursor（本机项目） | stdio 或 Streamable HTTP | 项目 `.cursor/mcp.json`；全局 `~/.cursor/mcp.json` | stdio 由 Cursor 拉起；HTTP 需先启动 GUI 服务 |
+| Cline（VS Code） | stdio 或 Remote MCP | Cline 侧栏 MCP Servers → Installed / Remote Servers | 图形界面粘贴 JSON 或填 URL；权限提示需逐项确认 |
+| VS Code 原生 MCP | stdio 或 HTTP | `.vscode/mcp.json` | 顶层键是 `servers`，不是 `mcpServers` |
+| curl / 自写脚本 | HTTP | `POST http://127.0.0.1:8765/mcp` | 适合自动化验证和多客户端共享 |
 
-- **一键启动 MCP / 停止 MCP**：启动或停止本机 HTTP MCP 服务，显示 `HTTP 运行中 · 43 个工具`。
-- **复制 HTTP 配置**：生成指向当前实际端口的 MCP 客户端 JSON。
-- **MCP 自检**：启动真实的 `mcp_server.py` 子进程，校验协议版本和 43 个工具。
-- **复制客户端配置 / 复制命令**：stdio 客户端配置与完整启动命令。
+- **stdio**：由客户端启动进程，客户端退出进程即结束；适合单客户端、无需常驻。
+- **HTTP/SSE**：由 GUI「一键启动 MCP」或 `start_mcp.bat --http` 常驻；适合 Cursor/Cline
+  同时连接、或让脚本反复调用。GUI 关闭或「停止 MCP」会结束服务。
 
-HTTP 端点：
+### 先验证命令（所有客户端通用）
 
-| 方法 | 路径 | 用途 |
-|---|---|---|
-| `POST` | `/mcp` | JSON-RPC 请求/响应（适合一次性调用） |
-| `GET` | `/sse` | SSE 事件流，返回 `endpoint` 事件 |
-| `POST` | `/messages?session_id=...` | SSE 会话的 JSON-RPC 消息入口 |
-| `GET` | `/health` | 健康检查，返回版本、协议、传输方式和工具数 |
-| `DELETE` | `/mcp` | 结束会话 |
-
-GUI 启动的服务只监听 `127.0.0.1`；浏览器跨域请求仅接受 `localhost` / `127.0.0.1` 来源，
-其他 `Origin` 的 `POST`/`DELETE` 返回 403，避免任意网页借本机 MCP 执行 ADB 命令。
-
-手动启动 HTTP 服务：
+在项目根目录执行，确认 Python、路径和服务版本都正确：
 
 ```bat
-start_mcp.bat --http 127.0.0.1:8765
-```
-
-```bash
-curl http://127.0.0.1:8765/health
-```
-
-stdio 手动启动只用于调试：
-
-```bat
+cd C:\path\to\app-kai
+.venv\Scripts\python.exe mcp_server.py --version
 start_mcp.bat --version
-start_mcp.bat
 ```
 
-Linux / macOS：
+预期输出：
 
-```bash
-bash ./start_mcp.sh --version
-bash ./start_mcp.sh
+```text
+app-kai MCP 1.2.0
 ```
 
-stdio 与 HTTP 在代码层固定为 UTF-8，不依赖 Windows 代码页或 `PYTHONIOENCODING`；
-JSON-RPC 响应中的中文工具说明和错误信息不会因系统区域设置变成乱码。
+再确认 Frida 绑定可用：
+
+```bat
+.venv\Scripts\python.exe -c "import frida; print(frida.__version__)"
+```
+
+如果这里报 `ModuleNotFoundError`，说明客户端将使用错误的 Python。配置里必须写项目
+`.venv` 的**绝对路径**，不要依赖系统 `python`、`py` 或 `PATH`。Windows 路径建议用正斜杠
+`C:/path/to/app-kai/...`；JSON 字符串内不要再给路径加引号。
 
 ### Claude Desktop 配置
 
-编辑 `%APPDATA%\Claude\claude_desktop_config.json`：
+先完全退出 Claude Desktop（包括托盘进程），再编辑：
+
+- Windows：`%APPDATA%\Claude\claude_desktop_config.json`
+- macOS：`~/Library/Application Support/Claude/claude_desktop_config.json`
 
 ```json
 {
   "mcpServers": {
     "app-kai": {
+      "command": "C:/path/to/app-kai/.venv/Scripts/python.exe",
+      "args": ["C:/path/to/app-kai/mcp_server.py"],
+      "env": {
+        "PYTHONIOENCODING": "utf-8"
+      }
+    }
+  }
+}
+```
+
+macOS 把 `command` 改为项目内的 `.../.venv/bin/python`，其余结构相同。如果文件里已有其他
+`mcpServers`，把 `app-kai` 合并进去，不要覆盖整个文件。`env` 是可选的兼容项；服务端
+自身已固定 UTF-8。
+
+保存后从开始菜单/托盘彻底重启 Claude Desktop，再在对话工具列表里确认出现 `app-kai`
+和 43 个工具。GUI「AI 自动化」页的「复制客户端配置」生成的 JSON 与本例结构一致，可直接
+替换其中的绝对路径使用。
+
+### Cursor 配置
+
+项目级配置写入 `.cursor/mcp.json`（只对当前项目生效）；全局配置写入
+`%USERPROFILE%\.cursor\mcp.json`（Windows）或 `~/.cursor/mcp.json`。stdio 示例：
+
+```json
+{
+  "mcpServers": {
+    "app-kai": {
+      "command": "C:/path/to/app-kai/.venv/Scripts/python.exe",
+      "args": ["C:/path/to/app-kai/mcp_server.py"],
+      "env": {
+        "PYTHONIOENCODING": "utf-8"
+      }
+    }
+  }
+}
+```
+
+HTTP/Streamable HTTP 示例（先在 GUI 点「一键启动 MCP」，并保持 GUI 运行）：
+
+```json
+{
+  "mcpServers": {
+    "app-kai": {
+      "url": "http://127.0.0.1:8765/mcp"
+    }
+  }
+}
+```
+
+GUI 的「复制 HTTP 配置」会按**当前实际端口**生成同样的 `url` 配置；端口被占用时可能是
+`8766` 或更高，必须以界面显示为准。保存后在 Cursor 的 MCP 面板点刷新/重载，或重启
+Cursor。若客户端要求选择传输类型，`/mcp` 选 Streamable HTTP；老版本只支持 SSE 时改用
+`http://127.0.0.1:8765/sse`，两者不要同时配置。
+
+### Cline 配置
+
+在 VS Code 侧栏打开 Cline → **MCP Servers** → **Installed** → **Configure MCP Servers**，
+把下面的 stdio JSON 合并进配置文件：
+
+```json
+{
+  "mcpServers": {
+    "app-kai": {
+      "command": "C:/path/to/app-kai/.venv/Scripts/python.exe",
+      "args": ["C:/path/to/app-kai/mcp_server.py"],
+      "env": {
+        "PYTHONIOENCODING": "utf-8"
+      }
+    }
+  }
+}
+```
+
+远程服务在 **Remote Servers** 中添加 URL：Streamable HTTP 填
+`http://127.0.0.1:8765/mcp`，SSE 填 `http://127.0.0.1:8765/sse`，传输类型与 URL 必须匹配。
+Cline 会为 `adb_shell`、`app_install`、`capture_start` 等工具弹出确认；只对授权目标
+勾选自动批准。
+
+### VS Code / 通用 JSON 客户端
+
+VS Code 原生 MCP 的 `.vscode/mcp.json` 使用 `servers` 和 `type`：
+
+```json
+{
+  "servers": {
+    "app-kai": {
+      "type": "stdio",
       "command": "C:/path/to/app-kai/.venv/Scripts/python.exe",
       "args": ["C:/path/to/app-kai/mcp_server.py"]
     }
@@ -418,11 +617,132 @@ JSON-RPC 响应中的中文工具说明和错误信息不会因系统区域设�
 }
 ```
 
-没有 `.venv` 时把 `command` 换成 `python`。Windows 路径建议使用正斜杠；GUI「AI 自动化」页可直接复制本机完整命令。
+HTTP 版本把 `type` 改为 `http`，并删除 `command`/`args`，改用：
 
-### Cursor / Cline 配置
+```json
+{
+  "servers": {
+    "app-kai": {
+      "type": "http",
+      "url": "http://127.0.0.1:8765/mcp"
+    }
+  }
+}
+```
 
-`.cursor/mcp.json` 或 Cline 的 MCP 设置使用同样的 `command` + `args` 结构即可。
+其他通用客户端若使用 `mcpServers`，直接套用 Claude/Cursor 的 stdio 结构；若只支持
+`url`，使用 GUI 复制的 HTTP 配置。不要把 `command` 写成
+`"C:/.../python.exe C:/.../mcp_server.py"` 一整条字符串，否则客户端不会拆分参数。
+
+### HTTP/SSE 手动启动与端点
+
+默认端口：
+
+```bat
+start_mcp.bat --http 127.0.0.1:8765
+```
+
+Linux / macOS：
+
+```bash
+bash ./start_mcp.sh --http 127.0.0.1:8765
+```
+
+GUI 会从 `8765` 开始寻找空闲端口（`8765..8795`），并在状态栏显示实际 URL。端点：
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| `POST` | `/mcp` | Streamable HTTP JSON-RPC 请求/响应 |
+| `GET` | `/mcp` | SSE 事件流（兼容别名） |
+| `GET` | `/sse` | SSE 事件流，先返回 `endpoint` 事件 |
+| `POST` | `/messages?session_id=...` | SSE 会话的 JSON-RPC 消息入口 |
+| `GET` | `/health` | 健康检查，返回版本、协议、传输方式和工具数 |
+| `DELETE` | `/mcp` | 结束会话 |
+
+健康检查：
+
+```bash
+curl -s http://127.0.0.1:8765/health
+```
+
+预期返回（字段顺序可能不同）：
+
+```json
+{"ok":true,"server":"app-kai","version":"1.2.0","protocol":"2024-11-05","transport":"http","tools":43}
+```
+
+手工验证 `initialize`、`tools/list` 和 `system_status`（Git Bash / WSL / macOS / Linux）：
+
+```bash
+curl -s -X POST http://127.0.0.1:8765/mcp \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  --data-binary @- <<'JSON'
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"curl","version":"1.0"}}}
+JSON
+
+curl -s -X POST http://127.0.0.1:8765/mcp \
+  -H "Content-Type: application/json" \
+  --data-binary '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+
+curl -s -X POST http://127.0.0.1:8765/mcp \
+  -H "Content-Type: application/json" \
+  --data-binary '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"system_status","arguments":{}}}'
+```
+
+SSE 调试：
+
+```bash
+curl -N http://127.0.0.1:8765/sse
+```
+
+先收到 `event: endpoint` 和 `/messages?session_id=...`，再把 JSON-RPC POST 到该地址；
+服务端每 15 秒发送一次 `: ping` 保活。GUI 启动的服务只监听 `127.0.0.1`，浏览器跨域请求
+仅接受 `localhost` / `127.0.0.1` 来源，其他 `Origin` 的 `POST`/`DELETE` 返回 403，避免
+任意网页借本机 MCP 执行 ADB 命令。服务本身没有认证，不要绑定 `0.0.0.0` 或暴露到公网。
+
+### GUI 按钮对应关系
+
+| 按钮 | 实际行为 | 适用场景 |
+|---|---|---|
+| **MCP 自检** | 启动真实 stdio 子进程，执行 `initialize` + `tools/list`，随后退出 | 验证 Python、脚本路径和 43 个工具，不常驻 |
+| **一键启动 MCP** | 后台启动 `mcp_server.py --http`，状态变为 `HTTP 运行中 · 43 个工具` | Cursor/Cline/脚本共享服务；关闭 GUI 即结束 |
+| **复制客户端配置** | 生成 `mcpServers` + `command`/`args` 的 stdio JSON | Claude Desktop、Cline、Cursor 的 stdio 模式 |
+| **复制 HTTP 配置** | 生成当前实际端口的 `{"url": "..."}` JSON | Cursor/Cline 的 Remote/HTTP 模式 |
+| **复制命令** | 复制 `"<python>" "<mcp_server.py>"` | 终端手工启动、排查客户端拉起失败 |
+
+### 配置后的验证清单
+
+1. 在终端运行 GUI 复制的「启动命令」并在末尾加 `--version`，应输出 `app-kai MCP 1.2.0`。
+2. GUI 点「MCP 自检」，应提示 `自检通过 · 43 个工具`，协议为 `2024-11-05`。
+3. HTTP 模式访问 `/health`，`tools` 必须是 `43`，`transport` 是 `http`。
+4. 客户端里调用 `system_status`，确认 `adb_online`、`frida_version`、`devices` 与
+   `adb_error` 符合预期。
+5. 再调用 `adb_devices` 或 `app_list`。若这里失败，先修设备/adb，不要怀疑 MCP 握手。
+6. 工具列表为空或少于 43 个，通常是客户端缓存了旧配置：完全退出客户端再启动，或删除
+   旧的 MCP 进程后重试。
+
+### 常见故障排查
+
+| 现象 | 常见原因 | 处理 |
+|---|---|---|
+| 客户端工具列表没有 `app-kai` | JSON 语法错误、改错文件、未重启客户端 | 用 JSON 校验器检查；确认顶层是 `mcpServers`（VS Code 是 `servers`）；彻底退出客户端 |
+| `[WinError 2]` / `spawn ... ENOENT` | `command` 路径不存在或用了 `~` | 写绝对路径；先在同一终端执行该路径的 `--version` |
+| `ModuleNotFoundError: No module named 'frida'` | 用了系统 Python，不是项目 `.venv` | `command` 指向 `.venv/Scripts/python.exe`；重装 `requirements.txt` |
+| 路径含空格时启动失败 | 把整条命令塞进 `command`，或给 JSON 值加了额外引号 | `command` 只放 exe，脚本放 `args` 数组；值内不要加引号 |
+| 进程启动后立即退出 | `mcp_server.py` 导入失败、参数错误、工作目录不对 | 去掉客户端，手动执行复制出的完整命令看 stderr |
+| HTTP `Connection refused` | 没有启动服务，或客户端用了旧端口 | GUI 点「一键启动 MCP」；按界面实际端口更新配置 |
+| HTTP 404 | 路径写成 `/`、`/api` 或 SSE/Streamable 混用 | POST 用 `/mcp`；SSE 用 `/sse` 或 `GET /mcp` |
+| HTTP 403 `origin not allowed` | 客户端带了非本机 `Origin`，或从局域网访问 | 使用 `localhost`/`127.0.0.1`；不要绑定 `0.0.0.0` |
+| 中文乱码 | 旧终端代码页或客户端未按 UTF-8 解码 | 设置 `PYTHONIOENCODING=utf-8`；Windows 终端可 `chcp 65001`；服务端固定 UTF-8 |
+| `tools/list` 只有旧工具 | 客户端缓存/旧进程仍在运行 | 结束旧 MCP 进程，重启客户端；确认版本 `1.2.0` |
+| `adb devices` 为空 | MCP 进程找不到项目 adb，或设备未授权 | 配置 `--adb` 绝对路径；先在 GUI 里确认设备在线 |
+| `frida-server` 未运行 | 设备无 root、未部署或被杀 | GUI 点「推送并启动 frida-server」；模拟器 `adb root`，真机 `su` |
+| `apk_analyze` 超时 | jadx 大 APK 耗时超过客户端默认超时 | 改用 GUI 分析，或提高客户端工具超时；先「仅拉取 APK」再分析 |
+| 端口被占用 | 另一个 MCP/HTTP 服务占用 `8765` | 使用 GUI 显示的实际端口；重新复制 HTTP 配置 |
+
+MCP 的 `adb_shell`、`app_install`、`proxy_start` 能力较强，只在自有或已获书面授权的
+设备/应用上使用；不要把本机 HTTP 服务暴露给不受信任的客户端。
 
 ### MCP 工具
 
@@ -510,7 +830,8 @@ analysis/<package>/
 └── report.html          # 可浏览报告
 ```
 
-MCP 截图保存在 `analysis/screenshots/`，模拟器日志在 `analysis/emulator.log`。
+README 截图保存在 `docs/screenshots/`；MCP 与模拟器运行日志在 `analysis/`（如
+`analysis/mcp_server.log`、`analysis/emulator.log`），该目录默认不提交。
 
 ## 项目结构
 
