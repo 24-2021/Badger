@@ -13,13 +13,14 @@ HOOK_DIR = os.path.join(ROOT, "hook_scripts")
 
 def test_builtin_hooks_discovered():
     hooks = discover_hooks(HOOK_DIR)
-    assert len(hooks) >= 14
+    assert len(hooks) >= 15
     names = {hook.filename for hook in hooks}
     assert "universal_ssl_bypass.js" in names
     assert "anti_emulator.js" in names
     assert "root_bypass.js" in names
     assert "http_trace.js" in names
     assert "sqlite_trace.js" in names
+    assert "java_file_io.js" in names
     assert "dex_dump.js" in names
     assert "obfuscation_trace.js" in names
     assert all(hook.builtin for hook in hooks)

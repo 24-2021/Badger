@@ -113,6 +113,24 @@ Java.perform(function () {
             };
         });
     });
+
+    guarded('WebViewClient.onReceivedSslError', function () {
+        var WebViewClient = Java.use('android.webkit.WebViewClient');
+        WebViewClient.onReceivedSslError.overloads.forEach(function (overload) {
+            overload.implementation = function (view, handler, error) {
+                var detail = '';
+                try {
+                    detail = String(error);
+                } catch (e) {}
+                log('WebView SSL 错误 -> proceed' + (detail ? ': ' + detail : ''), 'warning');
+                try {
+                    handler.proceed();
+                } catch (e) {
+                    log('WebView SSL proceed 失败: ' + e, 'warning');
+                }
+            };
+        });
+    });
 });
 
 // Native OpenSSL / BoringSSL verification, used by Flutter, Cronet and

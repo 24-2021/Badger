@@ -8,8 +8,19 @@
 
 var TAG = 'Crypto';
 var MAX_BYTES = 96;
+var MAX_EVENTS = 4000;
+var events = 0;
+var limited = false;
 
 function log(msg, level) {
+    if (events >= MAX_EVENTS) {
+        if (!limited) {
+            limited = true;
+            send({type: 'log', level: 'warning', tag: TAG, msg: '事件数量达到上限，后续加密事件已停止记录'});
+        }
+        return;
+    }
+    events++;
     send({type: 'log', level: level || 'info', tag: TAG, msg: String(msg)});
 }
 
@@ -60,7 +71,35 @@ function hookAll(className, methodName, label, handler) {
     }
 }
 
+function hookConstructor(className, label, handler) {
+    try {
+        var cls = Java.use(className);
+        cls.$init.overloads.forEach(function (overload) {
+            overload.implementation = function () {
+                var args = Array.prototype.slice.call(arguments);
+                var result = overload.apply(this, arguments);
+                try {
+                    handler(args);
+                } catch (ignored) {}
+                return result;
+            };
+        });
+        log('已挂载: ' + label, 'debug');
+    } catch (e) {
+        log('跳过 ' + label + ': ' + e, 'debug');
+    }
+}
+
 Java.perform(function () {
+    hookConstructor('javax.crypto.spec.SecretKeySpec', 'SecretKeySpec', function (args) {
+        log('SecretKeySpec alg=' + String(args[1] || '') +
+            ' key=' + hexPreview(args[0], 48), 'warning');
+    });
+
+    hookConstructor('javax.crypto.spec.IvParameterSpec', 'IvParameterSpec', function (args) {
+        log('IvParameterSpec iv=' + hexPreview(args[0], 32), 'warning');
+    });
+
     hookAll('javax.crypto.Cipher', 'doFinal', 'Cipher.doFinal', function (cipher, args, result) {
         var algorithm = '<unknown>';
         try {
@@ -104,6 +143,11 @@ Java.perform(function () {
 
     hookAll('android.util.Base64', 'encodeToString', 'Base64.encodeToString', function (cls, args, result) {
         log('Base64.encode in=' + hexPreview(args[0], 48) + ' out=' + String(result).slice(0, 160), 'debug');
+    });
+
+    hookAll('android.util.Base64', 'encode', 'Base64.encode', function (cls, args, result) {
+        log('Base64.encode bytes in=' + hexPreview(args[0], 48) +
+            ' out=' + hexPreview(result, 160), 'debug');
     });
 
     hookAll('android.util.Base64', 'decode', 'Base64.decode', function (cls, args, result) {

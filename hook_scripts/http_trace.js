@@ -130,19 +130,33 @@ Java.perform(function () {
     function hookResponse(className) {
         try {
             var cls = Java.use(className);
-            cls.getInputStream.overloads.forEach(function (overload) {
-                overload.implementation = function () {
-                    var stream = overload.call(this, ...arguments);
-                    try {
-                        var url = String(this.getURL().toString());
-                        var method = String(this.getRequestMethod());
-                        var status = Number(this.getResponseCode());
-                        emit(method, url, status, '', '', '', '', 0, 'urlconnection');
-                    } catch (e) {}
-                    return stream;
-                };
+            ['getInputStream', 'getErrorStream'].forEach(function (methodName) {
+                var method = cls[methodName];
+                if (!method || !method.overloads) {
+                    return;
+                }
+                method.overloads.forEach(function (overload) {
+                    overload.implementation = function () {
+                        var stream = overload.call(this, ...arguments);
+                        try {
+                            var url = String(this.getURL().toString());
+                            var method = String(this.getRequestMethod());
+                            var status = Number(this.getResponseCode());
+                            var reqHeaders = '';
+                            var respHeaders = '';
+                            try {
+                                reqHeaders = String(this.getRequestProperties());
+                            } catch (e) {}
+                            try {
+                                respHeaders = String(this.getHeaderFields());
+                            } catch (e) {}
+                            emit(method, url, status, reqHeaders, '', respHeaders, '', 0, 'urlconnection');
+                        } catch (e) {}
+                        return stream;
+                    };
+                });
+                log('已挂载: ' + className + '.' + methodName, 'debug');
             });
-            log('已挂载: ' + className + '.getInputStream', 'debug');
         } catch (e) {
             log('跳过 ' + className + '.getInputStream: ' + e, 'debug');
         }

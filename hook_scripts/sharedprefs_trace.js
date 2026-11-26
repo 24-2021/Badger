@@ -52,10 +52,13 @@ function installReadHooks() {
                 return 'key=' + args[0] + ' value=' + preview(result);
             });
         });
+    hookMethod('android.app.SharedPreferencesImpl', 'getAll', 'Prefs.getAll', function (self, args, result) {
+        return 'value=' + preview(result);
+    });
 }
 
 Java.perform(function () {
-    ['putString', 'putInt', 'putLong', 'putFloat', 'putBoolean']
+    ['putString', 'putInt', 'putLong', 'putFloat', 'putBoolean', 'putStringSet']
         .forEach(function (method) {
             hookMethod('android.app.SharedPreferencesImpl$EditorImpl', method, 'Prefs.' + method, function (self, args) {
                 return 'key=' + args[0] + ' value=' + preview(args[1]);

@@ -307,6 +307,7 @@ Java.perform(function () {
     hookConstructor('dalvik.system.DexClassLoader', 'DexClassLoader');
     hookConstructor('dalvik.system.PathClassLoader', 'PathClassLoader');
     hookConstructor('dalvik.system.InMemoryDexClassLoader', 'InMemoryDexClassLoader');
+    hookConstructor('dalvik.system.DelegateLastClassLoader', 'DelegateLastClassLoader');
     hookConstructor('dalvik.system.DexFile', 'DexFile');
     hookStatic('dalvik.system.DexFile', 'loadDex', 'DexFile.loadDex');
 

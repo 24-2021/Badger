@@ -15,7 +15,7 @@ _BUILTINS: Dict[str, Dict[str, str]] = {
     "universal_ssl_bypass.js": {
         "title": "通用 SSL Pinning 绕过",
         "category": "TLS",
-        "description": "TrustManager / OkHttp CertificatePinner / HostnameVerifier / OpenSSL 原生校验",
+        "description": "TrustManager / OkHttp CertificatePinner / HostnameVerifier / WebView SSL 错误 / OpenSSL 原生校验",
     },
     "anti_emulator.js": {
         "title": "模拟器检测绕过",
@@ -35,7 +35,7 @@ _BUILTINS: Dict[str, Dict[str, str]] = {
     "http_trace.js": {
         "title": "HTTP 抓包（OkHttp）",
         "category": "网络",
-        "description": "OkHttp 请求/响应完整捕获；HttpURLConnection 记录 URL 与状态码",
+        "description": "OkHttp 请求/响应完整捕获；HttpURLConnection 记录 URL、状态码、请求与响应头",
     },
     "ssl_plaintext.js": {
         "title": "Native TLS 明文",
@@ -45,42 +45,47 @@ _BUILTINS: Dict[str, Dict[str, str]] = {
     "native_io.js": {
         "title": "Native 文件与连接",
         "category": "网络",
-        "description": "libc open/openat 敏感路径、connect/sendto 目标地址",
+        "description": "libc open/open64/openat/openat64 敏感路径、connect/sendto 目标地址",
+    },
+    "java_file_io.js": {
+        "title": "Java 文件访问",
+        "category": "数据",
+        "description": "FileInputStream / FileOutputStream / RandomAccessFile / ContentResolver / SQLite 打开路径；只记录敏感路径，不读取内容",
     },
     "crypto_trace.js": {
         "title": "加密算法追踪",
         "category": "数据",
-        "description": "Cipher / MessageDigest / Mac / Base64 输入输出摘要",
+        "description": "Cipher / MessageDigest / Mac / Base64 摘要；SecretKeySpec / IvParameterSpec 参数与事件上限",
     },
     "sharedprefs_trace.js": {
         "title": "SharedPreferences 追踪",
         "category": "数据",
-        "description": "Editor 写入即时追踪；读取在启动 6 秒后挂载，避免加固应用崩溃",
+        "description": "Editor 写入（含 StringSet）即时追踪；getAll/读取在启动 6 秒后挂载，避免加固应用崩溃",
     },
     "sqlite_trace.js": {
         "title": "SQLite 语句追踪",
         "category": "数据",
-        "description": "rawQuery / execSQL / insert / update / delete 与参数",
+        "description": "rawQuery / execSQL / insert / update / delete / compileStatement / SQLiteStatement 与参数",
     },
     "intent_trace.js": {
         "title": "Intent / 组件追踪",
         "category": "组件",
-        "description": "Activity 跳转、广播、Service、数据 URI 与 extras",
+        "description": "Activity 跳转、广播、Service、数据 URI、flags 与 extras 明细",
     },
     "webview_debug.js": {
         "title": "WebView 调试",
         "category": "组件",
-        "description": "强制开启 chrome://inspect，记录 loadUrl 与 JS Bridge",
+        "description": "强制开启 chrome://inspect，记录 loadUrl/loadData/postUrl 与 JS Bridge",
     },
     "dex_dump.js": {
         "title": "运行时 DEX 脱壳",
         "category": "逆向",
-        "description": "记录 DexClassLoader / InMemoryDexClassLoader 入口并扫描内存 DEX，保存到 analysis/<包名>/dex_dump；不保证覆盖 VMP/native 自解密",
+        "description": "记录 DexClassLoader / InMemoryDexClassLoader / DelegateLastClassLoader 入口并扫描内存 DEX，保存到 analysis/<包名>/dex_dump；不保证覆盖 VMP/native 自解密",
     },
     "obfuscation_trace.js": {
         "title": "混淆辅助追踪",
         "category": "逆向",
-        "description": "记录类加载、Class.forName、反射 Method/Constructor、动态代理元数据；辅助定位混淆入口，不自动还原控制流",
+        "description": "记录 ClassLoader.loadClass/findClass、Class.forName、反射 Method/Constructor、动态代理元数据；辅助定位混淆入口，不自动还原控制流",
     },
 }
 

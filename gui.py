@@ -930,6 +930,13 @@ class App(QMainWindow):
         head.addSpacing(8)
         self._hook_summary = make_label("0 个脚本", cls="muted")
         head.addWidget(self._hook_summary)
+        head.addSpacing(8)
+        self._btn_select_all_hooks = make_button("全选", self._select_all_hooks)
+        self._btn_select_all_hooks.setToolTip("勾选所有脚本的“自动”注入")
+        head.addWidget(self._btn_select_all_hooks)
+        self._btn_select_none_hooks = make_button("全不选", self._select_none_hooks)
+        self._btn_select_none_hooks.setToolTip("取消所有脚本的“自动”注入")
+        head.addWidget(self._btn_select_none_hooks)
         head.addStretch()
         head.addWidget(make_button("刷新", self._refresh_hooks))
         head.addWidget(make_button("打开脚本目录", lambda: self._open_dir(HOOK_DIR)))
@@ -3084,6 +3091,29 @@ class App(QMainWindow):
             self._auto_hooks.add(name)
         else:
             self._auto_hooks.discard(name)
+        self._save_cfg()
+        self._update_auto_hint()
+        self._hook_summary.setText(f"{len(self._hooks)} 个脚本 · 自动 {len(self._auto_hooks)} 个")
+
+    def _select_all_hooks(self, _checked: bool = False) -> None:
+        self._set_all_auto(True)
+
+    def _select_none_hooks(self, _checked: bool = False) -> None:
+        self._set_all_auto(False)
+
+    def _set_all_auto(self, checked: bool) -> None:
+        if not hasattr(self, "_hook_table") or not self._hooks:
+            return
+        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        self._hook_table.blockSignals(True)
+        try:
+            for hook in self._hooks:
+                row = self._hook_rows.get(hook.filename)
+                if row is not None:
+                    row[0].setCheckState(state)
+        finally:
+            self._hook_table.blockSignals(False)
+        self._auto_hooks = {hook.filename for hook in self._hooks} if checked else set()
         self._save_cfg()
         self._update_auto_hint()
         self._hook_summary.setText(f"{len(self._hooks)} 个脚本 · 自动 {len(self._auto_hooks)} 个")

@@ -54,6 +54,19 @@ def test_main_window_builds_all_pages(monkeypatch, tmp_path):
         config = json.loads(window._mcp_client_config())
         assert config["mcpServers"]["badger"]["args"][0].endswith("mcp_server.py")
 
+        window._show("hook")
+        assert window._btn_select_all_hooks is not None
+        assert window._btn_select_none_hooks is not None
+        assert window._hooks
+        window._set_all_auto(True)
+        assert len(window._auto_hooks) == len(window._hooks)
+        for auto_item, _status_item in window._hook_rows.values():
+            assert auto_item.checkState() == gui.Qt.CheckState.Checked
+        window._set_all_auto(False)
+        assert window._auto_hooks == set()
+        for auto_item, _status_item in window._hook_rows.values():
+            assert auto_item.checkState() == gui.Qt.CheckState.Unchecked
+
         window._log_add("info", "smoke test", "Test")
         window._tick()
         assert "smoke test" in window._log_view.toPlainText()

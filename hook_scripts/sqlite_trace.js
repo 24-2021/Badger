@@ -61,7 +61,34 @@ function hookSql(methodName) {
     }
 }
 
+function hookStatement(methodName) {
+    try {
+        var Stmt = Java.use('android.database.sqlite.SQLiteStatement');
+        Stmt[methodName].overloads.forEach(function (overload) {
+            overload.implementation = function () {
+                var args = Array.prototype.slice.call(arguments);
+                var sql = '';
+                try {
+                    sql = String(this.toString());
+                } catch (e) {}
+                try {
+                    log('SQLiteStatement.' + methodName + ' sql=' + clip(sql) +
+                        ' args=(' + formatArgs(args) + ')', 'info');
+                } catch (e) {}
+                return overload.call(this, ...args);
+            };
+        });
+        log('已挂载: SQLiteStatement.' + methodName, 'debug');
+    } catch (e) {
+        log('跳过 SQLiteStatement.' + methodName + ': ' + e, 'debug');
+    }
+}
+
 Java.perform(function () {
     ['rawQuery', 'rawQueryWithFactory', 'execSQL', 'insert', 'insertOrThrow',
-     'update', 'updateWithOnConflict', 'delete', 'query', 'queryWithFactory'].forEach(hookSql);
+     'update', 'updateWithOnConflict', 'delete', 'query', 'queryWithFactory',
+     'compileStatement'].forEach(hookSql);
+
+    ['execute', 'executeInsert', 'executeUpdateDelete',
+     'simpleQueryForLong', 'simpleQueryForString'].forEach(hookStatement);
 });

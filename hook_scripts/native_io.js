@@ -71,7 +71,9 @@ function hookOpen(name, pathIndex) {
 }
 
 if (hookOpen('open', 0)) { log('已挂载: open', 'debug'); }
+if (hookOpen('open64', 0)) { log('已挂载: open64', 'debug'); }
 if (hookOpen('openat', 1)) { log('已挂载: openat', 'debug'); }
+if (hookOpen('openat64', 1)) { log('已挂载: openat64', 'debug'); }
 if (hookOpen('fopen', 0)) { log('已挂载: fopen', 'debug'); }
 if (hookOpen('fopen64', 0)) { log('已挂载: fopen64', 'debug'); }
 

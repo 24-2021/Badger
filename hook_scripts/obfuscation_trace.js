@@ -77,6 +77,23 @@ function hookLoadClass() {
     }
 }
 
+function hookFindClass() {
+    try {
+        var loader = Java.use('java.lang.ClassLoader');
+        loader.findClass.overloads.forEach(function (overload) {
+            overload.implementation = function () {
+                var name = safeName(arguments[0]);
+                if (!isFramework(name)) {
+                    logOnce('load', 'find:' + name, 'ClassLoader.findClass ' + name);
+                }
+                return overload.apply(this, arguments);
+            };
+        });
+    } catch (e) {
+        // findClass 在部分实现中不可见；不影响 loadClass 追踪。
+    }
+}
+
 function hookForName() {
     try {
         var clazz = Java.use('java.lang.Class');
@@ -189,6 +206,7 @@ Java.perform(function () {
         msg: '混淆辅助追踪已加载 · 记录类加载/反射/动态代理，日志上限 ' + MAX_TOTAL,
     });
     hookLoadClass();
+    hookFindClass();
     hookForName();
     hookMethodInvoke();
     hookConstructorNewInstance();
