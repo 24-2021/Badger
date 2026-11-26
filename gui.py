@@ -13,6 +13,7 @@ import time
 import traceback
 import urllib.request
 from datetime import datetime
+from typing import List
 
 from PySide6.QtCore import QStandardPaths, QTimer, Qt, QUrl
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QShortcut
@@ -1161,6 +1162,7 @@ class App(QMainWindow):
         row2.addWidget(self._analysis_out, 1)
         row2.addWidget(make_button("浏览", self._analysis_browse_out))
         row2.addWidget(make_button("打开", self._analysis_open_out))
+        row2.addWidget(make_button("打开脱壳目录", self._open_dex_dump_dir))
         self._btn_save_source = make_button("保存源码", self._save_analysis_source)
         self._btn_save_source.setToolTip("把 jadx 反编译目录（.java、资源和清单）复制到你选择的位置")
         self._btn_save_source.setEnabled(False)
@@ -1188,6 +1190,7 @@ class App(QMainWindow):
         row4.addWidget(self._btn_analyze)
         row4.addWidget(make_button("仅拉取 APK", self._pull_apks_only))
         row4.addWidget(make_button("重新扫描已拉取 APK", self._rescan_apks))
+        row4.addWidget(make_button("扫描脱壳 DEX", self._scan_dex_dumps))
         self._btn_cancel_analysis = make_button("取消", self._cancel_analysis, cls="danger")
         self._btn_cancel_analysis.setEnabled(False)
         row4.addWidget(self._btn_cancel_analysis)
@@ -2769,6 +2772,7 @@ class App(QMainWindow):
         spawn = self._mode_combo.currentIndex() == 0
         serial = self._serial
         adb_path = self._adb_path_ent.text().strip()
+        self._frida.dump_dir = os.path.join(self._analysis_target_dir(package), "dex_dump")
         scripts = []
         for hook in self._hooks:
             if hook.filename in self._auto_hooks:
@@ -3872,6 +3876,51 @@ class App(QMainWindow):
             root = os.path.join(BASE_DIR, root)
         return os.path.join(root, package)
 
+    def _dex_dump_dir(self, package: str) -> str:
+        return os.path.join(self._analysis_target_dir(package), "dex_dump")
+
+    def _dex_dump_paths(self, package: str) -> List[str]:
+        root = self._dex_dump_dir(package)
+        if not os.path.isdir(root):
+            return []
+        paths = []
+        for base, _dirs, names in os.walk(root):
+            for name in names:
+                if name.lower().endswith(".dex"):
+                    paths.append(os.path.join(base, name))
+        return sorted(paths)
+
+    def _open_dex_dump_dir(self) -> None:
+        package = self._analysis_package.currentText().strip()
+        if not valid_package(package):
+            self._log_add("error", "请输入有效包名。", "APK")
+            return
+        root = self._dex_dump_dir(package)
+        if not os.path.isdir(root):
+            self._log_add("warning", f"脱壳目录尚未生成: {root}", "脱壳")
+            return
+        self._open_dir(root)
+
+    def _scan_dex_dumps(self) -> None:
+        package = self._analysis_package.currentText().strip()
+        if not valid_package(package):
+            self._log_add("error", "请输入有效包名。", "APK")
+            return
+        target = self._analysis_target_dir(package)
+        if not self._dex_dump_paths(package):
+            self._log_add("error", f"没有找到脱壳 DEX: {self._dex_dump_dir(package)}", "脱壳")
+            return
+        self._analysis_cancel = threading.Event()
+        self._analysis_target = package
+        self._btn_save_source.setEnabled(False)
+        self._analysis_log.clear_all()
+        self._log_add("info", f"扫描脱壳 DEX: {package}", "脱壳")
+
+        def worker():
+            self._run_analysis_scan(package, [], target, "", False)
+
+        self._submit("analysis", worker)
+
     def _run_analysis(self) -> None:
         package = self._analysis_package.currentText().strip()
         if not valid_package(package):
@@ -3930,14 +3979,19 @@ class App(QMainWindow):
             os.path.join(apk_dir, name) for name in os.listdir(apk_dir)
             if name.lower().endswith(".apk")
         ) if os.path.isdir(apk_dir) else []
-        if not apks:
-            self._log_add("error", f"未找到已拉取的 APK: {apk_dir}", "APK")
+        dumped = self._dex_dump_paths(package)
+        if not apks and not dumped:
+            self._log_add("error", f"未找到已拉取的 APK 或脱壳 DEX: {target}", "APK")
             return
         self._analysis_cancel = threading.Event()
         self._analysis_target = package
         self._btn_save_source.setEnabled(False)
         self._analysis_log.clear_all()
-        self._log_add("info", f"重新扫描 {package} · {len(apks)} 个 APK", "APK")
+        self._log_add(
+            "info",
+            f"重新扫描 {package} · {len(apks)} 个 APK · {len(dumped)} 个脱壳 DEX",
+            "APK",
+        )
         jadx = self._jadx_path.text().strip()
         use_jadx = self._jadx_cb.isChecked()
 
@@ -3947,8 +4001,12 @@ class App(QMainWindow):
         self._submit("analysis", worker)
 
     def _run_analysis_scan(self, package, apks, target, jadx, use_jadx) -> None:
-        if not apks:
-            self._q.put({"kind": "analysis_error", "message": "没有可分析的 APK。"})
+        dump_dir = os.path.join(target, "dex_dump")
+        has_dumps = os.path.isdir(dump_dir) and any(
+            name.lower().endswith(".dex") for name in os.listdir(dump_dir)
+        )
+        if not apks and not has_dumps:
+            self._q.put({"kind": "analysis_error", "message": "没有可分析的 APK 或脱壳 DEX。"})
             return
         custom_rules = load_custom_rules(CUSTOM_RULES_FILE)
         if custom_rules:
@@ -3980,8 +4038,13 @@ class App(QMainWindow):
         self._findings = result.findings
         counts = result.counts()
         summary = " · ".join(f"{key} {value}" for key, value in counts.items()) or "无发现"
+        dumped_count = len(result.dumped_dex_files)
+        if dumped_count:
+            summary += f" · 脱壳 {dumped_count}"
         self._analysis_summary.setText(f"{len(result.findings)} 条 · {summary}")
         self._render_findings()
+        if dumped_count:
+            self._log_analysis(f"本次纳入 {dumped_count} 个运行时脱壳 DEX")
         json_path = os.path.join(target, "findings.json")
         html_path = os.path.join(target, "report.html")
         try:
@@ -4009,6 +4072,26 @@ class App(QMainWindow):
         self._log_add("error", f"分析失败: {message}", "APK")
         self._btn_cancel_analysis.setEnabled(False)
         self._btn_analyze.setEnabled(True)
+
+    def _on_dex_dump(self, event: dict) -> None:
+        path = str(event.get("path", ""))
+        error = str(event.get("error", ""))
+        if error:
+            self._log_add("warning", f"脱壳 DEX 未保存: {error}", "脱壳")
+            return
+        size = int(event.get("size", 0) or 0) / (1024 * 1024)
+        source = str(event.get("source", "") or "anonymous")
+        if len(source) > 120:
+            source = "…" + source[-119:]
+        if event.get("duplicate"):
+            self._log_add("info", f"脱壳 DEX 已存在: {path}", "脱壳")
+            return
+        if event.get("saved"):
+            message = f"脱壳 DEX 已保存: {path} · {size:.1f} MB · {source}"
+            self._log_add("success", message, "脱壳")
+            self._log_analysis(message)
+            return
+        self._log_add("warning", f"脱壳 DEX 消息未保存: {path or '无路径'}", "脱壳")
 
     def _log_analysis(self, message: str) -> None:
         if hasattr(self, "_analysis_log"):
@@ -4311,6 +4394,8 @@ class App(QMainWindow):
         kind = event.get("kind") or event.get("type")
         if kind == "log":
             self._log_add(event.get("level", "info"), event.get("msg", ""), event.get("tag", "Frida"))
+        elif kind == "dex_dump":
+            self._on_dex_dump(event)
         elif kind == "http":
             self._on_http(event)
         elif kind == "proxy_result":

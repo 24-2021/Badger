@@ -47,13 +47,14 @@
 - **控制台**：ADB 路径自动检测/手填、主动连接 ADB（主机:端口）、设备列表、Frida 连接、Spawn/Attach 会话、PID 与前台 Activity、frida-server 状态与一键部署。
 - **证书安装**：导入 Burp/Yakit 的 PEM/CRT/CER/DER，安装到 Android 系统信任库；无 root 回退用户库。侧边栏独立页面，控制台也保留快捷按钮。
 - **应用管理**：第三方/系统应用列表、版本、APK 路径、筛选、启动、强制停止、填入目标、复制包名。
-- **Hook 脚本**：12 个内置 Frida 脚本，按 TLS / 反检测 / 网络 / 数据 / 组件分类；支持自动注入勾选、即时注入、卸载、编辑。
+- **Hook 脚本**：14 个内置 Frida 脚本，按 TLS / 反检测 / 网络 / 数据 / 组件 / 逆向分类；支持自动注入勾选、即时注入、卸载、编辑。
 - **脚本编辑器**：内置与自定义脚本编辑、新建、保存、另存为、Ctrl+S、运行到当前会话。
 - **API 捕获**：OkHttp 请求/响应完整捕获；HttpURLConnection 记录 URL/状态；表格 + 详情、cURL 复制、JSON 导出。
 - **捕获页证书入口**：「API 捕获」页可直接生成并安装 Badger CA、导出 PEM/CER、导入 Burp/Yakit 证书，也可勾选「注入 SSL 绕过」对控制台所选包名注入 Frida 脚本。
 - **CA 切换安全**：代理叶子证书按当前 CA 指纹缓存；CA 被替换后不会复用旧 CA 签发的叶子证书。系统信任库安装会修正 SELinux 标签，但仍需强制停止并重启目标应用（包括 Chrome），因为 Android 在进程启动时缓存信任锚。
 - **外部流量捕获**：内置无第三方依赖的 HTTP/HTTPS MITM 代理；`adb reverse` + 全局代理抓取 App 的 OkHttp、WebView、原生网络请求，记录请求/响应头、Body、状态码与耗时，支持端点聚合与 HAR 导出。
 - **APK 分析**：按包名拉取 base/split APK，可选 jadx 反编译；内置规则扫描 AccessKey、私钥、JWT、数据库连接串、硬编码密码、Bearer、Firebase、身份证、URL/IP 等；自动生成 `findings.json` 与 `report.html`；支持自定义规则 `patterns.json`；反编译完成后可「保存源码」到任意目录，并可通过 MCP `analysis_*` 工具只读审计源码。
+- **运行时脱壳**：用 `dex_dump.js` 记录 `DexClassLoader` / `InMemoryDexClassLoader` 入口并扫描内存中的 DEX，宿主保存到 `analysis/<包名>/dex_dump/`；APK 分析页可「扫描脱壳 DEX」，即使没有 APK 也能把运行时解密的 DEX 纳入敏感信息扫描。`obfuscation_trace.js` 记录类加载、反射和动态代理元数据，辅助定位混淆入口。
 - **AI 自动化**：MCP 工具服务、AVD 启动、第三方模拟器连接、APK 安装、应用启动/停止、MCP 工作流提示。
 - **Logcat**：按 PID、Tag、文本、级别过滤，彩色显示，清空/导出。
 - **运行日志**：统一记录 ADB/Frida/Hook/分析事件，支持级别过滤、复制、导出。
@@ -242,14 +243,17 @@ python main.py
 
 ![Hook 脚本与自动注入](docs/screenshots/03-hooks.png)
 
-1. 进入「Hook 脚本」，共 12 个内置脚本，按 TLS、反检测、网络、数据、组件分类。
+1. 进入「Hook 脚本」，共 14 个内置脚本，按 TLS、反检测、网络、数据、组件、逆向分类。
 2. 抓 API 的最小组合是 `http_trace.js` + `universal_ssl_bypass.js`；需要看本地存储时再加
    `sharedprefs_trace.js` 或 `sqlite_trace.js`。
 3. 勾选「自动注入」列，脚本会在下一次启动会话时加载；不勾选也可以在会话建立后逐脚本
    注入、卸载。
 4. 不要一次勾选全部脚本。反调试、Native IO、SharedPreferences 读取等 Hook 可能改变
    目标行为或触发崩溃；优先保留与当前问题直接相关的脚本。
-5. 目标启动即崩溃时，先取消 `anti_debug.js`、`anti_emulator.js`、`native_io.js`、`sharedprefs_trace.js`，
+5. **脱壳 / 混淆脚本不要默认自动注入**。`dex_dump.js` 会扫描进程内存并回传二进制 DEX，
+   `obfuscation_trace.js` 会包装类加载和反射入口；两者都可能增加启动耗时，或在加固应用上
+   触发检测/崩溃。只在已授权目标上按需勾选，并先保留一份未注入的基线结果。
+6. 目标启动即崩溃时，先取消 `anti_debug.js`、`anti_emulator.js`、`native_io.js`、`sharedprefs_trace.js`，
    再逐个加回定位冲突。
 
 ### 4. 启动 Frida 会话
@@ -312,8 +316,14 @@ python main.py
    截图中的 1340 条结果来自演示应用，用于展示分级和筛选，不代表真实漏洞结论。
 5. 反编译成功后可点「保存源码」，把完整 `.java` 与资源复制到指定父目录；MCP 客户端可用
    `analysis_packages`、`analysis_search`、`analysis_read`、`analysis_findings` 只读审计。
-6. 静态正则扫描有误报和漏报；密钥、证书、导出组件等命中需要人工确认，混淆/加固/运行时
-   解密的内容不会被覆盖。
+6. **加固/壳应用先运行时脱壳**：在「Hook 脚本」只勾选 `dex_dump.js`（必要时加
+   `obfuscation_trace.js`），启动会话后等待日志出现「脱壳 DEX 已保存」。文件写入
+   `analysis/<包名>/dex_dump/`，不会写目标应用沙箱。回到「APK 分析」点「打开脱壳目录」
+   查看文件，点「扫描脱壳 DEX」用同一套规则扫描；没有 APK 也能单独执行。导出的 DEX 可
+   用 `tools/jadx/jadx-badger.cmd` 或任意 jadx 手工打开。
+7. 静态正则扫描有误报和漏报；密钥、证书、导出组件等命中需要人工确认。静态扫描不覆盖
+   运行时解密内容，第 6 步的脱壳只覆盖能在内存中定位到完整 DEX 的壳；VMP、Native 自解密、
+   服务端下发代码仍可能无法还原。
 
 ### 7. 通过 MCP / AI 客户端操作
 
@@ -832,10 +842,14 @@ MCP 调用示例：
 | `sqlite_trace.js` | SQLite 查询与写入 |
 | `webview_debug.js` | WebView 调试开关、URL、JS 接口 |
 | `intent_trace.js` | Activity/Service/Broadcast Intent |
+| `dex_dump.js` | `DexClassLoader` / `InMemoryDexClassLoader` 入口追踪 + 内存 DEX 扫描，导出到 `analysis/<包名>/dex_dump/` |
+| `obfuscation_trace.js` | 类加载、`Class.forName`、反射 Method/Constructor、动态代理元数据 |
 
 脚本的 `send({type: ...})` 消息会进入运行日志或 API 捕获。自定义脚本放入 `hook_scripts/` 即会自动出现在列表。
 
 反模拟器/Root 脚本只处理设备本地检测，无法绕过服务端 Play Integrity / SafetyNet 判定；模拟器上伪装 `Build` 不等于可运行 ARM 原生库，ABI 字段刻意未改。
+
+运行时脱壳只导出内存里结构完整的 DEX：外壳把多个 DEX 拆散、加密后延迟解密、或使用 VMP/Native 自解密时，可能只能拿到部分代码，甚至什么都拿不到。`obfuscation_trace.js` 只提供定位线索，不做控制流还原。两者都不要默认自动注入。
 
 ## 自定义扫描规则
 
@@ -938,7 +952,9 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 
 - **真机 `e95f450b` 仍为 offline**：AVD `badger-api34` 已在本机完成引导验证；真机应用列表、APK 安装与 Frida 注入仍需解锁手机并授权 USB 调试后复测。
 - SSL Pinning 绕过只覆盖常见 Java/OkHttp/OpenSSL 路径；证书固定写在 Native 自定义逻辑、双向认证或服务端校验时无效。
-- APK 分析是静态正则扫描，存在误报/漏报；混淆、加固、运行时解密的内容无法覆盖。
+- APK 分析是静态正则扫描，存在误报/漏报；静态流程不覆盖混淆、加固和运行时解密内容。
+- 运行时脱壳依赖目标进程里存在完整 DEX：只支持能通过 `DexClassLoader` / `InMemoryDexClassLoader` 或内存扫描发现的标准 DEX；VMP、Native 自解密、服务端下发代码不保证能还原。
+- `dex_dump.js` / `obfuscation_trace.js` 只应在已授权应用上手动注入；它们可能改变启动行为、增加内存开销或触发加固检测，不要默认自动加载。
 - jadx 反编译大 APK 可能耗时较长，取消操作只在扫描阶段立即生效，无法中断 jadx 子进程。
 - `Attach` 依赖目标进程可见且允许 ptrace；MuMu 本地化进程名已回退到应用表 PID，但应用反调试仍可能导致附加失败，建议改用 Spawn。
 - 仓库不提交 Android 系统镜像；`install_android.bat --check` 可检查，一键脚本把 JDK/SDK/emulator/system image 下载到 `android-sdk/`。x86_64 AVD 需要 BIOS 开启虚拟化。

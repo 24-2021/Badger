@@ -79,6 +79,7 @@ class AnalysisResult:
     apk_files: List[str] = field(default_factory=list)
     decompiled_dir: str = ""
     findings: List[Finding] = field(default_factory=list)
+    dumped_dex_files: List[str] = field(default_factory=list)
     scanned_files: int = 0
     errors: List[str] = field(default_factory=list)
     elapsed: float = 0.0
@@ -244,6 +245,59 @@ def scan_dex_bytes(
         if len(findings) >= MAX_FINDINGS:
             break
     return findings
+
+
+def scan_dex_directory(
+    root: str,
+    rules: Sequence[Tuple[Rule, re.Pattern]],
+    cancel=None,
+    on_progress: Optional[Callable[[str, int], None]] = None,
+) -> Tuple[List[Finding], int, List[str]]:
+    """Scan runtime-dumped DEX files under `root` as raw DEX bytes.
+
+    Runtime dumps are produced by `hook_scripts/dex_dump.js`.  This keeps the
+    static analysis useful even when the original APK is packed: decrypted
+    classes are found in memory and never appear in the APK's classes.dex.
+    """
+    findings: List[Finding] = []
+    errors: List[str] = []
+    scanned = 0
+    total_bytes = 0
+    if not os.path.isdir(root):
+        return findings, scanned, errors
+    paths = []
+    for base, _dirs, names in os.walk(root):
+        for name in names:
+            if name.lower().endswith(".dex"):
+                paths.append(os.path.join(base, name))
+    for path in sorted(paths):
+        if cancel is not None and cancel.is_set():
+            break
+        if total_bytes > MAX_TOTAL_BYTES or len(findings) >= MAX_FINDINGS:
+            break
+        try:
+            size = os.path.getsize(path)
+            if size > MAX_DEX_BYTES:
+                errors.append(f"{path}: DEX 超过 {MAX_DEX_BYTES // 1024 // 1024} MB，已跳过")
+                continue
+            if total_bytes + size > MAX_TOTAL_BYTES:
+                errors.append(f"{path}: 累计脱壳 DEX 超过 {MAX_TOTAL_BYTES // 1024 // 1024} MB，已停止")
+                break
+            with open(path, "rb") as handle:
+                data = handle.read()
+        except OSError as exc:
+            errors.append(f"{path}: {exc}")
+            continue
+        if not data.startswith(b"dex\n"):
+            errors.append(f"{path}: 不是 DEX 文件，已跳过")
+            continue
+        total_bytes += len(data)
+        scanned += 1
+        relative = os.path.join("dex_dump", os.path.relpath(path, root))
+        findings.extend(scan_dex_bytes(data, relative, rules))
+        if on_progress:
+            on_progress(relative, scanned)
+    return findings, scanned, errors
 
 
 def _walk_source_files(root: str) -> Iterable[str]:
@@ -438,12 +492,20 @@ def analyze(
     result = AnalysisResult(package=package, apk_files=list(apk_files))
     rules = compile_rules(custom_rules)
     decompiled = os.path.join(work_dir, "jadx")
+    dump_dir = os.path.join(work_dir, "dex_dump")
+    dumped_paths = []
+    if os.path.isdir(dump_dir):
+        for base, _dirs, names in os.walk(dump_dir):
+            for name in names:
+                if name.lower().endswith(".dex"):
+                    dumped_paths.append(os.path.join(base, name))
+        result.dumped_dex_files = sorted(dumped_paths)
     base_apk = next((path for path in apk_files if os.path.basename(path).startswith("base")), apk_files[0] if apk_files else "")
-    if not base_apk:
-        result.errors.append("没有 APK 可供分析")
+    if not base_apk and not dumped_paths:
+        result.errors.append("没有 APK 或脱壳 DEX 可供分析")
         return result
 
-    if use_jadx:
+    if base_apk and use_jadx:
         log("开始反编译 base APK…")
         if decompile(base_apk, decompiled, jadx_path, log):
             result.decompiled_dir = decompiled
@@ -460,7 +522,7 @@ def analyze(
         else:
             log("反编译失败，回退到原始 APK 扫描")
 
-    if not result.decompiled_dir:
+    if base_apk and not result.decompiled_dir:
         for apk in apk_files:
             if cancel is not None and cancel.is_set():
                 break
@@ -474,6 +536,18 @@ def analyze(
             result.findings.extend(findings)
             result.scanned_files += scanned
             result.errors.extend(errors)
+
+    if dumped_paths:
+        log(f"扫描运行时脱壳 DEX: {len(dumped_paths)} 个文件…")
+        findings, scanned, errors = scan_dex_directory(
+            dump_dir,
+            rules,
+            cancel=cancel,
+            on_progress=lambda name, count: log(f"扫描脱壳 DEX {count}: {name}"),
+        )
+        result.findings.extend(findings)
+        result.scanned_files += scanned
+        result.errors.extend(errors)
 
     unique: Dict[Tuple[str, str, str, int], Finding] = {}
     for finding in result.findings:
@@ -528,6 +602,7 @@ def export_json(result: AnalysisResult, path: str) -> None:
         "package": result.package,
         "apk_files": result.apk_files,
         "decompiled_dir": result.decompiled_dir,
+        "dumped_dex_files": result.dumped_dex_files,
         "scanned_files": result.scanned_files,
         "elapsed": result.elapsed,
         "counts": result.counts(),
@@ -574,7 +649,7 @@ code {{ word-break:break-all; }}
 .meta {{ color:#666; margin-bottom:16px; }}
 </style></head><body>
 <h1>Badger 敏感信息报告</h1>
-<p class="meta">包名: {html.escape(result.package)} · 文件: {result.scanned_files} · 命中: {len(result.findings)} · 耗时: {result.elapsed:.1f}s</p>
+<p class="meta">包名: {html.escape(result.package)} · 文件: {result.scanned_files} · 脱壳 DEX: {len(result.dumped_dex_files)} · 命中: {len(result.findings)} · 耗时: {result.elapsed:.1f}s</p>
 <table><thead><tr><th>级别</th><th>规则</th><th>位置</th><th>匹配</th><th>上下文</th></tr></thead>
 <tbody>{''.join(rows) or '<tr><td colspan="5">无命中</td></tr>'}</tbody></table>
 </body></html>"""

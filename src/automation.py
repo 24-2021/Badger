@@ -814,6 +814,7 @@ class AutomationSession:
         if auto_start_server:
             self.ensure_frida_server()
         script_pairs = self._scripts_for_names(scripts)
+        self.frida.dump_dir = os.path.join(self.analysis_dir, package, "dex_dump")
         if mode == "spawn":
             try:
                 adb.force_stop(package)

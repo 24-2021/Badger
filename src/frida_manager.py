@@ -6,10 +6,15 @@ and unloaded later without re-attaching.
 """
 from __future__ import annotations
 
+import hashlib
+import os
+import re
 import threading
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 _PAYLOAD_LIMIT = 64 * 1024
+_MAX_DEX_DUMP = 64 * 1024 * 1024
+_SAFE_DEX_NAME = re.compile(r"[^A-Za-z0-9_.-]+")
 
 
 class FridaError(RuntimeError):
@@ -82,7 +87,7 @@ def normalize_message(message: dict, script_name: str, data: Optional[bytes] = N
 
 
 class FridaManager:
-    def __init__(self, on_event: Callable[[dict], None]):
+    def __init__(self, on_event: Callable[[dict], None], dump_dir: str = ""):
         self._on_event = on_event
         self._lock = threading.RLock()
         self._frida = None
@@ -91,6 +96,14 @@ class FridaManager:
         self.package = ""
         self.pid: Optional[int] = None
         self.mode = ""
+        # Runtime DEX dumps are written here by the host, never by the target
+        # process: packed apps frequently make their sandbox read-only for the
+        # shell, and SELinux would otherwise reject the write.
+        self.dump_dir = dump_dir or os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "analysis",
+            "dex_dump",
+        )
         self._scripts: Dict[str, object] = {}
         self._sources: Dict[str, str] = {}
         self._merged_script = None
@@ -424,11 +437,87 @@ class FridaManager:
 
     def _on_message(self, script_name: str, message: dict, data: Optional[bytes]) -> None:
         event = normalize_message(message, script_name, data)
+        if event.get("kind") == "dex_dump":
+            event = self._save_dex_dump(event, data)
         if event.get("detail") and len(str(event["detail"])) > _PAYLOAD_LIMIT:
             event["detail"] = str(event["detail"])[:_PAYLOAD_LIMIT] + "\n...[truncated]"
         if event.get("msg") and len(str(event["msg"])) > _PAYLOAD_LIMIT:
             event["msg"] = str(event["msg"])[:_PAYLOAD_LIMIT] + "\n...[truncated]"
         self._emit(event)
+
+    def _save_dex_dump(self, event: dict, data: Optional[bytes]) -> dict:
+        """Persist a binary DEX message without trusting the script's filename."""
+        event = dict(event)
+        if data is None:
+            event["error"] = "脱壳消息缺少二进制数据"
+            return event
+        try:
+            raw = bytes(data)
+        except (TypeError, ValueError) as exc:
+            event["error"] = f"非法脱壳数据: {exc}"
+            return event
+        if len(raw) > _MAX_DEX_DUMP:
+            event["error"] = (
+                f"DEX 超过 {_MAX_DEX_DUMP // 1024 // 1024} MB，已拒绝保存"
+            )
+            return event
+        if len(raw) < 0x70 or not raw.startswith(b"dex\n"):
+            event["error"] = "不是有效 DEX 文件，已拒绝保存"
+            return event
+        try:
+            os.makedirs(self.dump_dir, exist_ok=True)
+        except OSError as exc:
+            event["error"] = f"无法创建脱壳目录: {exc}"
+            return event
+
+        base = os.path.basename(str(event.get("name", "dex_dump.dex")).replace("\\", "/"))
+        base = _SAFE_DEX_NAME.sub("_", base).strip("._") or "dex_dump.dex"
+        if not base.lower().endswith(".dex"):
+            base += ".dex"
+        digest = hashlib.sha256(raw).hexdigest()
+        path = os.path.join(self.dump_dir, base)
+        if os.path.exists(path):
+            try:
+                with open(path, "rb") as handle:
+                    existing = handle.read()
+            except OSError:
+                existing = b""
+            if existing == raw:
+                event.update(
+                    path=os.path.abspath(path),
+                    size=len(raw),
+                    sha256=digest,
+                    duplicate=True,
+                )
+                return event
+            stem, ext = os.path.splitext(base)
+            path = os.path.join(self.dump_dir, f"{stem}_{digest[:8]}{ext}")
+            counter = 2
+            while os.path.exists(path):
+                path = os.path.join(
+                    self.dump_dir, f"{stem}_{digest[:8]}_{counter}{ext}"
+                )
+                counter += 1
+
+        temporary = f"{path}.{os.getpid()}.part"
+        try:
+            with open(temporary, "wb") as handle:
+                handle.write(raw)
+            os.replace(temporary, path)
+        except OSError as exc:
+            try:
+                os.remove(temporary)
+            except OSError:
+                pass
+            event["error"] = f"写入脱壳 DEX 失败: {exc}"
+            return event
+        event.update(
+            path=os.path.abspath(path),
+            size=len(raw),
+            sha256=digest,
+            saved=True,
+        )
+        return event
 
     def list_applications(self) -> List[dict]:
         with self._lock:

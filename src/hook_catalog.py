@@ -9,7 +9,7 @@ import os
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
-CATEGORY_ORDER = ["TLS", "反检测", "网络", "数据", "组件", "自定义"]
+CATEGORY_ORDER = ["TLS", "反检测", "网络", "数据", "组件", "逆向", "自定义"]
 
 _BUILTINS: Dict[str, Dict[str, str]] = {
     "universal_ssl_bypass.js": {
@@ -71,6 +71,16 @@ _BUILTINS: Dict[str, Dict[str, str]] = {
         "title": "WebView 调试",
         "category": "组件",
         "description": "强制开启 chrome://inspect，记录 loadUrl 与 JS Bridge",
+    },
+    "dex_dump.js": {
+        "title": "运行时 DEX 脱壳",
+        "category": "逆向",
+        "description": "记录 DexClassLoader / InMemoryDexClassLoader 入口并扫描内存 DEX，保存到 analysis/<包名>/dex_dump；不保证覆盖 VMP/native 自解密",
+    },
+    "obfuscation_trace.js": {
+        "title": "混淆辅助追踪",
+        "category": "逆向",
+        "description": "记录类加载、Class.forName、反射 Method/Constructor、动态代理元数据；辅助定位混淆入口，不自动还原控制流",
     },
 }
 

@@ -19,6 +19,7 @@ from src.apk_analysis import (
     export_source_tree,
     load_custom_rules,
     scan_apk,
+    scan_dex_directory,
     scan_text,
 )
 
@@ -177,3 +178,50 @@ def test_export_source_tree_copies_complete_jadx_output(tmp_path):
         export_source_tree(str(source), str(source / "nested"))
     with pytest.raises(ValueError):
         export_source_tree(str(tmp_path / "missing"), str(tmp_path / "other"))
+
+
+def test_scan_dex_directory_reads_runtime_dumps(tmp_path):
+    dump = tmp_path / "dex_dump"
+    dump.mkdir()
+    payload = b"dex\n035\x00" + b"\x00" * 0x70 + b"AKIAABCDEFGHIJKLMNOP"
+    (dump / "badger_001.dex").write_bytes(payload)
+    (dump / "notes.txt").write_text("ignored", encoding="utf-8")
+
+    findings, scanned, errors = scan_dex_directory(str(dump), compile_rules())
+
+    assert scanned == 1
+    assert not errors
+    assert {finding.rule for finding in findings} >= {"AWS AccessKey"}
+    assert findings[0].file == os.path.join("dex_dump", "badger_001.dex")
+
+
+def test_analyze_accepts_dumped_dex_without_apk(tmp_path):
+    work = tmp_path / "work"
+    dump = work / "dex_dump"
+    dump.mkdir(parents=True)
+    (dump / "badger_001.dex").write_bytes(
+        b"dex\n035\x00" + b"\x00" * 0x70 + b"AKIAABCDEFGHIJKLMNOP"
+    )
+    logs = []
+
+    result = analyze(
+        "com.example.app",
+        [],
+        str(work),
+        use_jadx=False,
+        log=logs.append,
+    )
+
+    assert result.apk_files == []
+    assert result.dumped_dex_files == [str(dump / "badger_001.dex")]
+    assert result.findings
+    assert result.scanned_files == 1
+    assert any("扫描运行时脱壳 DEX" in line for line in logs)
+
+
+def test_analyze_reports_missing_apk_and_dumps(tmp_path):
+    work = tmp_path / "empty"
+    result = analyze("com.example.app", [], str(work), use_jadx=False)
+
+    assert result.findings == []
+    assert "没有 APK 或脱壳 DEX 可供分析" in result.errors
