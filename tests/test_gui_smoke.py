@@ -246,3 +246,49 @@ def test_control_adb_connect_saves_address_and_selects_serial(monkeypatch, tmp_p
     finally:
         window.close()
         app.processEvents()
+
+
+def test_app_refresh_stays_available_during_active_session(monkeypatch, tmp_path):
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / "gui_config.json"))
+    monkeypatch.setattr(gui.App, "_refresh_devices", lambda self, persist=True: None)
+    monkeypatch.setattr(gui.App, "_refresh_device_info", lambda self: None)
+    app = QApplication.instance() or QApplication([])
+    window = gui.App()
+    try:
+        window._device_timer.stop()
+        window._on_devices({"devices": [Device("e95f450b", "device", model="OnePlus")]})
+        window._session_active = True
+        window._update_buttons()
+        assert window._btn_load_packages.isEnabled()
+        assert window._btn_refresh_apps.isEnabled()
+        assert window._btn_refresh_apps.text() == "刷新列表"
+
+        window._busy.add("apps")
+        window._update_buttons()
+        assert not window._btn_load_packages.isEnabled()
+        assert not window._btn_refresh_apps.isEnabled()
+        assert window._btn_refresh_apps.text() == "刷新中…"
+        assert window._btn_load_packages.text() == "加载中…"
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_control_load_button_forces_fresh_package_query(monkeypatch, tmp_path):
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / "gui_config.json"))
+    monkeypatch.setattr(gui.App, "_refresh_devices", lambda self, persist=True: None)
+    monkeypatch.setattr(gui.App, "_refresh_device_info", lambda self: None)
+    calls = []
+    monkeypatch.setattr(
+        gui.App, "_load_packages", lambda self, force=False: calls.append(force)
+    )
+    app = QApplication.instance() or QApplication([])
+    window = gui.App()
+    try:
+        window._device_timer.stop()
+        window._on_devices({"devices": [Device("e95f450b", "device", model="OnePlus")]})
+        window._btn_load_packages.click()
+        assert calls == [True]
+    finally:
+        window.close()
+        app.processEvents()

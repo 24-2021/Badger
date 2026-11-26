@@ -16,8 +16,9 @@
 - 修复 **SharedPreferences 读取钩子导致高德启动 SIGSEGV**：写入钩子立即挂载，读取钩子延后 6 秒挂载，避开启动期原生网络线程竞态；实测高德 Spawn 稳定 30 秒、Attach 稳定 12 秒。
 - 新增 **HTTP/HTTPS MITM 代理**：纯 Python X.509 证书链，无 `cryptography` 依赖；`adb reverse` + 全局代理 + 临时系统 CA 挂载，实测捕获高德 25/25 个 HTTPS 请求；GUI 与 MCP 均支持启动/停止/端点/HAR。
 - 新增 **控制台主动连接 ADB**：填写 `主机:端口` 后点「连接 ADB」，自动轮询到设备真正 `device` 后刷新并选中；地址会记住，下次启动可直接复用。
+- 修复 **应用管理刷新按钮在调试会话运行中被禁用**：现在可在会话运行期间刷新/加载应用列表；加载中会禁用按钮并显示「刷新中… / 加载中…」。
 - 新增 **MCP 反编译源码审计**：`analysis_packages/files/read/search/findings`，带路径越界防护、行号范围、正则上下文与大小上限。
-- MCP 工具由 33 个增至 **43 个**；测试由 76 个增至 **91 个**，覆盖代理 HTTP/HTTPS 抓包与 HAR、源码索引、Frida Attach PID 回退、主动 ADB 连接与延迟注册等。
+- MCP 工具由 33 个增至 **43 个**；测试由 76 个增至 **93 个**，覆盖代理 HTTP/HTTPS 抓包与 HAR、源码索引、Frida Attach PID 回退、主动 ADB 连接与延迟注册等。
 - 统一版本号为 `1.2.0`：GUI 侧边栏、MCP `serverInfo`、`automation.status()` 与 `pyproject.toml`。
 - 文档：新增完整使用流程与 9 张真实界面截图；补齐 Claude Desktop、Cursor、Cline、VS Code 与 HTTP/SSE 的 MCP 配置、自检方法、故障排查和安全边界。
 

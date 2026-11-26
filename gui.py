@@ -618,7 +618,9 @@ class App(QMainWindow):
         self._package_combo.setCurrentText(self._cfg.get("last_package", ""))
         self._package_combo.currentTextChanged.connect(self._package_changed)
         row3.addWidget(self._package_combo, 1)
-        self._btn_load_packages = make_button("从设备加载", self._load_packages)
+        self._btn_load_packages = make_button(
+            "从设备加载", lambda: self._load_packages(force=True)
+        )
         row3.addWidget(self._btn_load_packages)
         row3.addWidget(make_button("选择应用", lambda: self._show("apps")))
         target_lay.addLayout(row3)
@@ -2789,10 +2791,15 @@ class App(QMainWindow):
             self._btn_frida_server.setEnabled(
                 online and not active and not server_busy and "start" not in busy
             )
+        apps_busy = "apps" in busy
         for name in ("_btn_load_packages", "_btn_refresh_apps"):
             button = getattr(self, name, None)
             if button:
-                button.setEnabled(online and not active)
+                button.setEnabled(online and not apps_busy)
+        if hasattr(self, "_btn_load_packages"):
+            self._btn_load_packages.setText("加载中…" if apps_busy else "从设备加载")
+        if hasattr(self, "_btn_refresh_apps"):
+            self._btn_refresh_apps.setText("刷新中…" if apps_busy else "刷新列表")
         if hasattr(self, "_app_table"):
             has_selection = bool(self._selected_app_package())
             for name in ("_btn_app_launch", "_btn_app_stop"):
@@ -2800,7 +2807,7 @@ class App(QMainWindow):
                 if button:
                     button.setEnabled(online and has_selection)
         if hasattr(self, "_app_system_cb"):
-            self._app_system_cb.setEnabled(online)
+            self._app_system_cb.setEnabled(online and not apps_busy)
         if hasattr(self, "_btn_analyze"):
             analysis_busy = "analysis" in busy
             self._btn_analyze.setEnabled(not analysis_busy and online)
