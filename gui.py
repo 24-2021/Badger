@@ -124,6 +124,9 @@ DEFAULT_CONFIG = {
     "spawn_mode": True,
     "auto_hooks": [],
     "logcat_level": "V",
+    "upstream_proxy_enabled": False,
+    "upstream_proxy_host": "127.0.0.1",
+    "upstream_proxy_port": 8080,
     "font_ui": "Microsoft YaHei UI" if sys.platform != "darwin" else "PingFang SC",
     "font_ui_size": 9,
     "font_mono": "Consolas" if sys.platform != "darwin" else "Menlo",
@@ -1038,8 +1041,11 @@ class App(QMainWindow):
         lay.setSpacing(10)
 
         bar = make_card()
-        bar_lay = QHBoxLayout(bar)
-        bar_lay.setContentsMargins(14, 10, 14, 10)
+        bar_outer = QVBoxLayout(bar)
+        bar_outer.setContentsMargins(14, 8, 14, 8)
+        bar_outer.setSpacing(6)
+        bar_lay = QHBoxLayout()
+        bar_lay.setContentsMargins(0, 0, 0, 0)
         bar_lay.setSpacing(8)
         bar_lay.addWidget(make_label("筛选", cls="muted"))
         self._capture_filter = make_entry("URL / 方法 / 来源")
@@ -1064,6 +1070,34 @@ class App(QMainWindow):
         bar_lay.addWidget(make_button("复制详情", self._copy_capture_detail))
         bar_lay.addWidget(make_button("导出 JSON", self._export_captures))
         bar_lay.addWidget(make_button("清空", self._clear_captures, cls="danger"))
+        bar_outer.addLayout(bar_lay)
+
+        upstream_lay = QHBoxLayout()
+        upstream_lay.setContentsMargins(0, 0, 0, 0)
+        upstream_lay.setSpacing(8)
+        self._upstream_proxy_enabled = QCheckBox("二级代理")
+        self._upstream_proxy_enabled.setToolTip(
+            "把 Badger 解密后的请求转发到 Burp/Yakit 等上游 HTTP 代理；默认关闭"
+        )
+        self._upstream_proxy_enabled.setChecked(bool(self._cfg.get("upstream_proxy_enabled", False)))
+        upstream_lay.addWidget(self._upstream_proxy_enabled)
+        upstream_lay.addWidget(make_label("转发到", cls="muted"))
+        self._upstream_proxy_host = make_entry("127.0.0.1")
+        self._upstream_proxy_host.setText(str(self._cfg.get("upstream_proxy_host", "127.0.0.1")))
+        self._upstream_proxy_host.setMaximumWidth(150)
+        self._upstream_proxy_host.setToolTip("Burp/Yakit 的 HTTP 代理监听地址")
+        upstream_lay.addWidget(self._upstream_proxy_host)
+        upstream_lay.addWidget(make_label(":", cls="muted"))
+        self._upstream_proxy_port = make_entry("8080")
+        self._upstream_proxy_port.setText(str(self._cfg.get("upstream_proxy_port", 8080)))
+        self._upstream_proxy_port.setMaximumWidth(64)
+        self._upstream_proxy_port.setToolTip("Burp 默认 8080；Yakit 请填其 HTTP 代理端口")
+        upstream_lay.addWidget(self._upstream_proxy_port)
+        upstream_lay.addWidget(make_label("Burp / Yakit HTTP 代理（默认关闭）", cls="muted"))
+        upstream_lay.addStretch()
+        bar_outer.addLayout(upstream_lay)
+        self._upstream_proxy_enabled.toggled.connect(self._upstream_proxy_toggled)
+        self._sync_upstream_proxy_state()
         lay.addWidget(bar)
 
         cert_bar = make_card()
@@ -3000,6 +3034,10 @@ class App(QMainWindow):
             )
         if hasattr(self, "_proxy_bypass"):
             self._proxy_bypass.setEnabled(not active and "proxy_start" not in busy)
+        if hasattr(self, "_upstream_proxy_enabled"):
+            upstream_editable = not active and not proxy_busy
+            self._upstream_proxy_enabled.setEnabled(upstream_editable)
+            self._sync_upstream_proxy_state()
         if hasattr(self, "_cert_page_status"):
             if not online:
                 self._cert_page_status.setText("请先在控制台连接在线设备。")
@@ -3478,6 +3516,12 @@ class App(QMainWindow):
     @staticmethod
     def _capture_request_target(record: dict) -> str:
         target = str(record.get("req_target") or "").strip()
+        if target.lower().startswith(("http://", "https://")):
+            parsed = urlsplit(target)
+            path = parsed.path or "/"
+            if parsed.query:
+                path += "?" + parsed.query
+            return path
         if target:
             return target
         parsed = urlsplit(str(record.get("url", "")))
@@ -3488,6 +3532,7 @@ class App(QMainWindow):
 
     @staticmethod
     def _raw_http_packet(record: dict, response: bool = False) -> str:
+        """Build a Burp-style raw message: start line, headers, blank line, body."""
         if response:
             try:
                 status = int(record.get("status", 0) or 0)
@@ -3505,11 +3550,21 @@ class App(QMainWindow):
             start = f"{record.get('method', 'GET')} {App._capture_request_target(record)} {version}"
             headers = record.get("req_headers", "")
             body = record.get("req_body", "")
-        lines = [start]
+
         header_text = str(headers or "").replace("\r\n", "\n").strip("\n")
-        if header_text:
-            lines.extend(header_text.split("\n"))
-        lines.append("")
+        header_lines = [line for line in header_text.split("\n") if line.strip()] if header_text else []
+        if not response:
+            header_lines = [
+                line
+                for line in header_lines
+                if not line.lower().startswith(("proxy-connection:", "proxy-authorization:"))
+            ]
+            if not any(line.lower().startswith("host:") for line in header_lines):
+                host = urlsplit(str(record.get("url", ""))).netloc
+                if host:
+                    header_lines.insert(0, f"Host: {host}")
+
+        lines = [start, *header_lines, ""]
         if body:
             lines.append(str(body))
         return "\n".join(lines)
@@ -3522,28 +3577,29 @@ class App(QMainWindow):
             "── 概要 ──",
             f"{record.get('method', '')} {record.get('url', '')}",
             f"状态: {record.get('status', '')}    耗时: {record.get('ms', 0)} ms    来源: {record.get('source', '')}",
-            "包视图: 由捕获字段重建；Body 可能已解压或截断",
+            "包视图: Burp 风格重建；Body 可能已解压或截断",
         ]
         if record.get("error"):
             parts += ["", "── 错误 ──", str(record.get("error"))]
         parts += [
             "",
-            "── 请求包（重建） ──",
+            "── 请求包（Burp 风格） ──",
             request_packet or "(空)",
             "",
-            "── 请求头 ──",
-            record.get("req_headers", "") or "(空)",
-            "",
-            "── 请求正文 / 请求体 ──",
-            record.get("req_body", "") or "(空)",
-            "",
-            "── 响应包（重建） ──",
+            "── 响应包（Burp 风格） ──",
             response_packet or "(未收到响应)",
             "",
-            "── 响应头 ──",
-            record.get("resp_headers", "") or "(空)",
+            "── 字段详情 ──",
+            "请求头:",
+            str(record.get("req_headers", "")).replace("\r\n", "\n") or "(空)",
             "",
-            "── 响应正文 / 响应体 ──",
+            "请求正文 / 请求体:",
+            record.get("req_body", "") or "(空)",
+            "",
+            "响应头:",
+            str(record.get("resp_headers", "")).replace("\r\n", "\n") or "(空)",
+            "",
+            "响应正文 / 响应体:",
             record.get("resp_body", "") or "(空)",
         ]
         return "\n".join(parts)
@@ -3694,6 +3750,18 @@ class App(QMainWindow):
             self._log_add("error", f"Badger CA 安装失败: {detail}", "CA")
         self._set_proxy_ca_state(result)
 
+    def _sync_upstream_proxy_state(self) -> None:
+        if not hasattr(self, "_upstream_proxy_enabled"):
+            return
+        enabled = self._upstream_proxy_enabled.isChecked() and self._upstream_proxy_enabled.isEnabled()
+        self._upstream_proxy_host.setEnabled(enabled)
+        self._upstream_proxy_port.setEnabled(enabled)
+
+    def _upstream_proxy_toggled(self, checked: bool) -> None:
+        self._cfg["upstream_proxy_enabled"] = bool(checked)
+        self._save_cfg()
+        self._sync_upstream_proxy_state()
+
     def _proxy_start(self) -> None:
         try:
             port = int(self._proxy_port.text().strip() or "8899")
@@ -3703,7 +3771,36 @@ class App(QMainWindow):
         if not 1 <= port <= 65535:
             self._log_add("error", "代理端口必须在 1-65535 之间。", "API")
             return
+
+        upstream_host = self._upstream_proxy_host.text().strip() if hasattr(self, "_upstream_proxy_host") else ""
+        upstream_enabled = bool(
+            hasattr(self, "_upstream_proxy_enabled") and self._upstream_proxy_enabled.isChecked()
+        )
+        upstream_proxy = None
+        if upstream_enabled:
+            try:
+                upstream_port = int(self._upstream_proxy_port.text().strip() or "8080")
+            except ValueError:
+                self._log_add("error", "二级代理端口必须是数字。", "API")
+                return
+            if not 1 <= upstream_port <= 65535:
+                self._log_add("error", "二级代理端口必须在 1-65535 之间。", "API")
+                return
+            if not upstream_host:
+                self._log_add("error", "二级代理地址不能为空。", "API")
+                return
+            if "://" in upstream_host:
+                self._log_add("error", "二级代理地址只填主机名或 IP，不要带 http://。", "API")
+                return
+            if upstream_host.lower() in {"127.0.0.1", "localhost", "::1", "[::1]"} and upstream_port == port:
+                self._log_add("error", "二级代理不能指向 Badger 自身的代理端口。", "API")
+                return
+            upstream_proxy = (upstream_host, upstream_port)
         self._cfg["proxy_port"] = port
+        self._cfg["upstream_proxy_enabled"] = upstream_enabled
+        self._cfg["upstream_proxy_host"] = upstream_host or "127.0.0.1"
+        if upstream_enabled:
+            self._cfg["upstream_proxy_port"] = upstream_port
         self._save_cfg()
         package = self._package_value()
         bypass = self._proxy_bypass.isChecked() if hasattr(self, "_proxy_bypass") else False
@@ -3723,6 +3820,7 @@ class App(QMainWindow):
                 install_ca=True,
                 set_proxy=True,
                 bypass_ssl=bypass,
+                upstream_proxy=upstream_proxy,
             )
             self._q.put({"kind": "proxy_result", "scope": "proxy_start", "result": result})
 
@@ -3793,9 +3891,15 @@ class App(QMainWindow):
                 ca_text = "仅用户 CA"
             else:
                 ca_text = "CA 未安装"
-            self._proxy_state.setText(f"代理: {state} · {ca_text}")
-            self._set_proxy_ca_state(ca)
             proxy = result.get("proxy", {})
+            upstream = proxy.get("upstream_proxy") or {}
+            upstream_text = (
+                f" · 二级 {upstream.get('address', '')}"
+                if upstream.get("enabled")
+                else " · 直连"
+            )
+            self._proxy_state.setText(f"代理: {state} · {ca_text}{upstream_text}")
+            self._set_proxy_ca_state(ca)
             if ca.get("trusted"):
                 ca_hint = " CA 已安装到系统信任库。"
             elif ca.get("installed"):
@@ -3804,7 +3908,7 @@ class App(QMainWindow):
                 ca_hint = " CA 未安装，HTTPS 将失败。"
             self._log_add(
                 "success",
-                f"代理 {proxy.get('address', '')} 已启动；HAR/端点可用。" + ca_hint,
+                f"代理 {proxy.get('address', '')} 已启动{upstream_text}；HAR/端点可用。" + ca_hint,
                 "API",
             )
             hint = result.get("hint", "")

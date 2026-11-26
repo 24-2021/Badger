@@ -18,7 +18,7 @@ import threading
 import traceback
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
 from src.automation import AutomationError, AutomationSession, MAX_TOOL_TEXT
@@ -183,7 +183,7 @@ TOOLS = [
     _tool("capture_stop", "Stop the Frida capture session (buffered events are kept).", _schema()),
     _tool(
         "proxy_start",
-        "Start a local HTTP/HTTPS MITM proxy, set the emulator global proxy via adb reverse, install the local CA, and optionally inject universal_ssl_bypass.js.",
+        "Start a local HTTP/HTTPS MITM proxy, set the emulator global proxy via adb reverse, install the local CA, optionally inject universal_ssl_bypass.js, and optionally chain to an upstream Burp/Yakit proxy.",
         _schema(
             {
                 "port": _int("host proxy port", 8899),
@@ -193,11 +193,17 @@ TOOLS = [
                 "set_proxy": _bool("set Android global http_proxy", True),
                 "bypass_ssl": _bool("inject universal_ssl_bypass.js when package is given", True),
                 "auto_start_server": _bool("deploy/start frida-server when bypassing", True),
+                "upstream_host": _str("optional Burp/Yakit HTTP proxy host; empty disables chaining"),
+                "upstream_port": _int("upstream proxy port; 0 disables chaining", 0),
             }
         ),
     ),
     _tool("proxy_stop", "Clear the Android global proxy, remove adb reverse and stop the MITM proxy.", _schema()),
-    _tool("proxy_status", "Return proxy address, CA path, record count and running state.", _schema()),
+    _tool(
+        "proxy_status",
+        "Return proxy address, CA path, upstream proxy state, record count and running state.",
+        _schema(),
+    ),
     _tool(
         "proxy_endpoints",
         "Group captured requests by method + host + path and return query keys, counts and sample URLs.",
@@ -347,6 +353,21 @@ class Client:
         self.session = session
         self.sources = SourceIndex(session.analysis_dir)
 
+    @staticmethod
+    def _upstream_proxy(args: Dict[str, Any]) -> Optional[Tuple[str, int]]:
+        host = str(args.get("upstream_host", "")).strip()
+        try:
+            port = int(args.get("upstream_port", 0) or 0)
+        except (TypeError, ValueError) as exc:
+            raise AutomationError("upstream_port 必须是数字") from exc
+        if not host and not port:
+            return None
+        if not host:
+            raise AutomationError("upstream_host 不能为空")
+        if not 1 <= port <= 65535:
+            raise AutomationError("upstream_port 必须在 1-65535 之间")
+        return host, port
+
     def dispatch(self, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         """Return an MCP tool result payload."""
         handlers: Dict[str, Callable[[], Dict[str, Any]]] = {
@@ -405,6 +426,7 @@ class Client:
                 bool(args.get("set_proxy", True)),
                 bool(args.get("bypass_ssl", True)),
                 bool(args.get("auto_start_server", True)),
+                upstream_proxy=self._upstream_proxy(args),
             ),
             "proxy_stop": lambda: self.session.proxy_stop(),
             "proxy_status": lambda: self.session.proxy_status(),

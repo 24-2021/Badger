@@ -31,6 +31,16 @@ def test_main_window_builds_all_pages(monkeypatch, tmp_path):
         assert window._btn_proxy_ca_install is not None
         assert window._btn_proxy_ca_export is not None
         assert window._proxy_bypass is not None
+        assert window._upstream_proxy_enabled is not None
+        assert not window._upstream_proxy_enabled.isChecked()
+        assert not window._upstream_proxy_host.isEnabled()
+        assert not window._upstream_proxy_port.isEnabled()
+        assert window._upstream_proxy_host.text() == "127.0.0.1"
+        assert window._upstream_proxy_port.text() == "8080"
+        window._upstream_proxy_enabled.setChecked(True)
+        assert window._upstream_proxy_host.isEnabled()
+        assert window._upstream_proxy_port.isEnabled()
+        window._upstream_proxy_enabled.setChecked(False)
         assert window._proxy_ca_state.text() == "CA: 未生成"
         window._on_http(
             {
@@ -66,17 +76,31 @@ def test_main_window_builds_all_pages(monkeypatch, tmp_path):
             }
         )
         detail = window._format_capture(window._captures[0])
-        assert "── 请求包（重建） ──" in detail
+        assert "── 请求包（Burp 风格） ──" in detail
         assert "POST /v1/login?x=1 HTTP/1.1" in detail
-        assert "── 请求头 ──" in detail
-        assert "Host: api.example.com" in detail
-        assert "── 请求正文 / 请求体 ──" in detail
-        assert '{"user":"alice"}' in detail
-        assert "── 响应包（重建） ──" in detail
+        assert "── 响应包（Burp 风格） ──" in detail
         assert "HTTP/1.1 201 Created" in detail
-        assert "── 响应头 ──" in detail
-        assert "── 响应正文 / 响应体 ──" in detail
+        assert "── 字段详情 ──" in detail
+        assert "请求头:" in detail
+        assert "Host: api.example.com" in detail
+        assert "请求正文 / 请求体:" in detail
+        assert '{"user":"alice"}' in detail
+        assert "响应头:" in detail
+        assert "响应正文 / 响应体:" in detail
         assert '{"ok":true}' in detail
+        packet = window._raw_http_packet(
+            {
+                "method": "GET",
+                "url": "http://api.example.com/v1/items?a=1",
+                "req_version": "HTTP/1.1",
+                "req_target": "http://api.example.com/v1/items?a=1",
+                "req_headers": "Proxy-Connection: keep-alive\r\nAccept: application/json",
+            }
+        )
+        assert packet.startswith(
+            "GET /v1/items?a=1 HTTP/1.1\nHost: api.example.com\nAccept: application/json"
+        )
+        assert "Proxy-Connection" not in packet
         assert window._avd_combo is not None
         assert not window._btn_save_source.isEnabled()
         assert "mcp_server.py" in window._mcp_cmd.text()

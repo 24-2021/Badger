@@ -220,6 +220,18 @@ def _header_value(headers: Sequence[Tuple[str, str]], name: str) -> str:
     return ""
 
 
+def _authority(host: str, port: int, scheme: str) -> str:
+    """Format an HTTP authority, omitting the default port."""
+    value = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    default = 443 if scheme == "https" else 80
+    return value if port == default else f"{value}:{port}"
+
+
+def _connect_authority(host: str, port: int) -> str:
+    value = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    return f"{value}:{port}"
+
+
 def _header_text(headers: Sequence[Tuple[str, str]]) -> str:
     return "\r\n".join(f"{key}: {value}" for key, value in headers)
 
@@ -311,6 +323,7 @@ class ApiProxy:
         max_records: int = 5000,
         on_record: Optional[Callable[[dict], None]] = None,
         verify_upstream: bool = True,
+        upstream_proxy: Optional[Tuple[str, int]] = None,
     ):
         if ca_dir is None:
             ca_dir = os.path.join(os.getcwd(), "analysis", "proxy")
@@ -320,6 +333,24 @@ class ApiProxy:
         self.ca = CertificateAuthority(ca_dir)
         self._on_record = on_record
         self.verify_upstream = bool(verify_upstream)
+        self.upstream_proxy: Optional[Tuple[str, int]] = None
+        if upstream_proxy is not None:
+            try:
+                upstream_host, upstream_port_raw = upstream_proxy
+            except (TypeError, ValueError) as exc:
+                raise ProxyError("upstream proxy must be a (host, port) pair") from exc
+            upstream_host = str(upstream_host).strip()
+            if upstream_host.startswith("[") and upstream_host.endswith("]"):
+                upstream_host = upstream_host[1:-1]
+            try:
+                upstream_port = int(upstream_port_raw)
+            except (TypeError, ValueError) as exc:
+                raise ProxyError("upstream proxy port must be a number") from exc
+            if not upstream_host:
+                raise ProxyError("upstream proxy host is empty")
+            if not 1 <= upstream_port <= 65535:
+                raise ProxyError("upstream proxy port must be between 1 and 65535")
+            self.upstream_proxy = (upstream_host, upstream_port)
         self._records: List[dict] = []
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -386,6 +417,7 @@ class ApiProxy:
         with self._lock:
             total = len(self._records)
             last = self._records[-1] if self._records else None
+        upstream = self.upstream_proxy
         return {
             "running": self.running,
             "address": self.address,
@@ -395,6 +427,12 @@ class ApiProxy:
             "records": total,
             "last": last,
             "started_at": self._started_at,
+            "upstream_proxy": {
+                "enabled": upstream is not None,
+                "host": upstream[0] if upstream else "",
+                "port": upstream[1] if upstream else 0,
+                "address": _connect_authority(upstream[0], upstream[1]) if upstream else "",
+            },
         }
 
     # ── records ──────────────────────────────────────────────────────
@@ -668,27 +706,18 @@ class ApiProxy:
             scheme = parsed.scheme or scheme
         else:
             path = target if target.startswith("/") else "/" + target
-        url = f"{scheme}://{host}"
-        if not ((scheme == "http" and port == 80) or (scheme == "https" and port == 443)):
-            url += f":{port}"
-        url += path
+        authority = _authority(host, port, scheme)
+        url = f"{scheme}://{authority}{path}"
 
         upstream: Optional[socket.socket] = None
         try:
-            upstream = socket.create_connection((host, port), timeout=30.0)
-            if scheme == "https":
-                context = ssl.create_default_context()
-                if not self.verify_upstream:
-                    context.check_hostname = False
-                    context.verify_mode = ssl.CERT_NONE
-                context.minimum_version = ssl.TLSVersion.TLSv1_2
-                try:
-                    context.set_alpn_protocols(["http/1.1"])
-                except NotImplementedError:
-                    pass
-                upstream = context.wrap_socket(upstream, server_hostname=host)
+            upstream = self._open_upstream(host, port, scheme)
             upstream.settimeout(30.0)
-            self._forward_request(upstream, request, host, path)
+            # A plain HTTP request sent through an upstream proxy uses
+            # absolute-form; HTTPS is tunneled with CONNECT first and then
+            # uses origin-form, exactly like a browser-to-proxy exchange.
+            request_target = url if self.upstream_proxy and scheme == "http" else path
+            self._forward_request(upstream, request, authority, request_target)
             status, reason, headers, body = self._read_response(upstream.makefile("rb"), request.method)
             self._send_response(client, status, reason, headers, body)
             elapsed = int((time.monotonic() - started) * 1000)
@@ -740,8 +769,96 @@ class ApiProxy:
                 except OSError:
                     pass
 
+    def _open_upstream(self, host: str, port: int, scheme: str) -> socket.socket:
+        """Open a connection to the origin or to the configured HTTP proxy.
+
+        For HTTPS through an upstream proxy the TCP stream is first tunneled
+        with ``CONNECT`` and then wrapped in TLS.  Burp/Yakit normally terminate
+        that TLS with their own CA, so certificate verification is disabled for
+        this leg only; the client-facing leg still uses Badger's CA.
+        """
+        if self.upstream_proxy is None:
+            sock = socket.create_connection((host, port), timeout=30.0)
+            if scheme == "https":
+                return self._wrap_tls(sock, host, self.verify_upstream)
+            return sock
+
+        proxy_host, proxy_port = self.upstream_proxy
+        sock = socket.create_connection((proxy_host, proxy_port), timeout=30.0)
+        if scheme != "https":
+            return sock
+
+        authority = _connect_authority(host, port)
+        connect = (
+            f"CONNECT {authority} HTTP/1.1\r\n"
+            f"Host: {authority}\r\n"
+            "Proxy-Connection: keep-alive\r\n"
+            "\r\n"
+        ).encode("latin-1")
+        try:
+            sock.sendall(connect)
+            status, reason = self._read_connect_response(sock)
+            if status != 200:
+                raise ProxyError(
+                    f"upstream proxy CONNECT {authority} failed: {status} {reason}".strip()
+                )
+            return self._wrap_tls(sock, host, verify=False)
+        except Exception:
+            try:
+                sock.close()
+            except OSError:
+                pass
+            raise
+
     @staticmethod
-    def _forward_request(upstream: socket.socket, request: _Request, host: str, path: str) -> None:
+    def _wrap_tls(sock: socket.socket, host: str, verify: bool) -> ssl.SSLSocket:
+        context = ssl.create_default_context()
+        if not verify:
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        try:
+            context.set_alpn_protocols(["http/1.1"])
+        except NotImplementedError:
+            pass
+        try:
+            return context.wrap_socket(sock, server_hostname=host)
+        except Exception:
+            try:
+                sock.close()
+            except OSError:
+                pass
+            raise
+
+    @staticmethod
+    def _read_connect_response(sock: socket.socket) -> Tuple[int, str]:
+        """Read a proxy's CONNECT response without consuming tunneled bytes."""
+        data = bytearray()
+        while not data.endswith(b"\r\n\r\n"):
+            chunk = sock.recv(1)
+            if not chunk:
+                raise ProxyError("upstream proxy closed during CONNECT")
+            data.extend(chunk)
+            if len(data) > MAX_HEADER:
+                raise ProxyError("upstream proxy CONNECT response headers too large")
+        text = bytes(data).decode("latin-1")
+        parts = text.split("\r\n", 1)[0].split(" ", 2)
+        if len(parts) < 2 or not parts[0].startswith("HTTP/"):
+            raise ProxyError(f"invalid upstream CONNECT status line: {parts[0][:80]!r}")
+        try:
+            status = int(parts[1])
+        except ValueError as exc:
+            raise ProxyError(f"invalid upstream CONNECT status: {parts[1]!r}") from exc
+        reason = parts[2].strip() if len(parts) > 2 else ""
+        return status, reason
+
+    @staticmethod
+    def _forward_request(
+        upstream: socket.socket,
+        request: _Request,
+        host_header: str,
+        request_target: str,
+    ) -> None:
         blocked = {"proxy-connection", "proxy-authorization", "transfer-encoding", "content-length"}
         headers = [
             (key, value)
@@ -749,10 +866,10 @@ class ApiProxy:
             if key.lower() not in blocked
         ]
         if not any(key.lower() == "host" for key, _ in headers):
-            headers.append(("Host", host))
+            headers.append(("Host", host_header))
         headers.append(("Content-Length", str(len(request.body))))
         headers.append(("Connection", "close"))
-        raw = f"{request.method} {path} HTTP/1.1\r\n".encode("latin-1")
+        raw = f"{request.method} {request_target} HTTP/1.1\r\n".encode("latin-1")
         raw += b"".join(f"{key}: {value}\r\n".encode("latin-1") for key, value in headers)
         raw += b"\r\n" + request.body
         upstream.sendall(raw)

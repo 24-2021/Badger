@@ -149,6 +149,96 @@ def test_https_proxy_terminates_tls_and_captures_post(tmp_path):
         upstream.shutdown()
 
 
+def test_http_upstream_proxy_forwards_absolute_form(tmp_path):
+    server = _http_server()
+    server_port = server.server_address[1]
+    upstream_records = []
+    upstream_proxy = ApiProxy(
+        port=0,
+        ca_dir=str(tmp_path / "upstream-ca"),
+        on_record=upstream_records.append,
+    )
+    upstream_proxy.start()
+    records = []
+    proxy = ApiProxy(
+        port=0,
+        ca_dir=str(tmp_path / "downstream-ca"),
+        on_record=records.append,
+        upstream_proxy=("127.0.0.1", upstream_proxy.port),
+    )
+    proxy.start()
+    try:
+        status = proxy.status()
+        assert status["upstream_proxy"]["enabled"] is True
+        assert status["upstream_proxy"]["address"] == f"127.0.0.1:{upstream_proxy.port}"
+        sock = socket.create_connection(("127.0.0.1", proxy.port), timeout=10)
+        sock.sendall(
+            f"GET http://127.0.0.1:{server_port}/api/user?x=1 HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{server_port}\r\n\r\n".encode("ascii")
+        )
+        response = _read_all(sock)
+        sock.close()
+        assert response.startswith(b"HTTP/1.1 200")
+        assert b'"ok": true' in response
+        assert records and records[0]["status"] == 200
+        assert upstream_records and upstream_records[0]["status"] == 200
+        assert upstream_records[0]["req_target"] == (
+            f"http://127.0.0.1:{server_port}/api/user?x=1"
+        )
+    finally:
+        proxy.stop()
+        upstream_proxy.stop()
+        server.shutdown()
+
+
+def test_https_upstream_proxy_uses_connect_and_tls(tmp_path):
+    ca = CertificateAuthority(str(tmp_path / "origin-ca"))
+    origin = _https_server(ca.server_context("127.0.0.1"))
+    origin_port = origin.server_address[1]
+    upstream_records = []
+    upstream_proxy = ApiProxy(
+        port=0,
+        ca_dir=str(tmp_path / "upstream-ca"),
+        on_record=upstream_records.append,
+        verify_upstream=False,
+    )
+    upstream_proxy.start()
+    records = []
+    proxy = ApiProxy(
+        port=0,
+        ca_dir=str(tmp_path / "downstream-ca"),
+        on_record=records.append,
+        verify_upstream=False,
+        upstream_proxy=("127.0.0.1", upstream_proxy.port),
+    )
+    proxy.start()
+    try:
+        sock = socket.create_connection(("127.0.0.1", proxy.port), timeout=10)
+        sock.sendall(
+            f"CONNECT 127.0.0.1:{origin_port} HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{origin_port}\r\n\r\n".encode("ascii")
+        )
+        head = _read_headers(sock)
+        assert b"200 Connection Established" in head
+        tls = ssl._create_unverified_context().wrap_socket(sock, server_hostname="127.0.0.1")
+        tls.sendall(
+            f"POST /api/login HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\n"
+            "Content-Type: application/json\r\nContent-Length: 16\r\n\r\n"
+            '{"user":"alice"}'.encode("ascii")
+        )
+        response = _read_all(tls)
+        tls.close()
+        assert response.startswith(b"HTTP/1.1 201")
+        assert records and records[0]["status"] == 201
+        assert upstream_records and upstream_records[0]["status"] == 201
+        assert upstream_records[0]["req_target"] == "/api/login"
+        assert upstream_records[0]["source"] == "proxy"
+    finally:
+        proxy.stop()
+        upstream_proxy.stop()
+        origin.shutdown()
+
+
 def test_export_har_writes_entries(tmp_path):
     proxy = ApiProxy(port=0, ca_dir=str(tmp_path))
     proxy._publish(

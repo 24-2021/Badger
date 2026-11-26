@@ -17,12 +17,14 @@
 - 修复 **Attach 模式在 MuMu 上按包名找不到进程**：部分模拟器把进程名上报为应用标签（如“高德地图”），现在从 `enumerate_applications()` 的 `identifier` 回退解析 PID；Attach 超时会提示改用 Spawn。
 - 修复 **SharedPreferences 读取钩子导致高德启动 SIGSEGV**：写入钩子立即挂载，读取钩子延后 6 秒挂载，避开启动期原生网络线程竞态；实测高德 Spawn 稳定 30 秒、Attach 稳定 12 秒。
 - 新增 **HTTP/HTTPS MITM 代理**：纯 Python X.509 证书链，无 `cryptography` 依赖；`adb reverse` + 全局代理 + 临时系统 CA 挂载，实测捕获高德 25/25 个 HTTPS 请求；GUI 与 MCP 均支持启动/停止/端点/HAR。
+- 新增 **API 捕获二级代理**：默认关闭，可把 Badger 解密后的请求转发到 Burp/Yakit 等上游 HTTP 代理；HTTP 使用 absolute-form，HTTPS 使用 `CONNECT` + TLS，并跳过上游证书校验以兼容 MITM CA。GUI 勾选即可启用，MCP `proxy_start` 支持 `upstream_host` / `upstream_port`。
+- **API 捕获详情改为 Burp 风格**：请求包、响应包按起始行 + 头部 + 空行 + Body 展示；请求行归一化为 origin-form，缺失 `Host` 自动补全，隐藏代理专用头；原头部与 Body 仍保留在「字段详情」。
 - 新增 **一键安装 Burp/Yakit CA**：侧边栏「证书安装」或控制台「安装证书」支持 PEM、CRT、CER、DER 与 PEM 证书包，自动推送到模拟器并合并挂载到 `/system` 与 Android 14+ 的 APEX 信任库；无 root 时回退用户证书库并提示限制。停止代理只卸载 Badger 临时 CA，手动证书继续保留。
 - 新增 **控制台主动连接 ADB**：填写 `主机:端口` 后点「连接 ADB」，自动轮询到设备真正 `device` 后刷新并选中；地址会记住，下次启动可直接复用。
 - 修复 **应用管理刷新按钮在调试会话运行中被禁用**：现在可在会话运行期间刷新/加载应用列表；加载中会禁用按钮并显示「刷新中… / 加载中…」。
 - 新增 **MCP 反编译源码审计**：`analysis_packages/files/read/search/findings`，带路径越界防护、行号范围、正则上下文与大小上限。
 - **安装脚本按公网地区选源**：创建项目内 `android-sdk/`、`android-avd/`；中国大陆自动使用腾讯云 Android SDK/清华 TUNA JDK 镜像，其他地区或检测失败使用 Google/Adoptium 官方源，镜像失败自动回退；支持 `--region CN` 覆盖检测。
-- MCP 工具由 33 个增至 **43 个**；测试由 76 个增至 **104 个**，覆盖代理 HTTP/HTTPS 抓包与 HAR、CA 证书解析/安装/CA 轮换、源码索引、Frida Attach PID 回退、主动 ADB 连接与延迟注册、安装源地区选择与回退等。
+- MCP 工具由 33 个增至 **43 个**；测试由 76 个增至 **111 个**，覆盖代理 HTTP/HTTPS 抓包、二级代理链与 HAR、CA 证书解析/安装/CA 轮换、源码索引、Frida Attach PID 回退、主动 ADB 连接与延迟注册、安装源地区选择与回退等。
 - 统一版本号为 `1.2.0`：GUI 侧边栏、MCP `serverInfo`、`automation.status()` 与 `pyproject.toml`。
 - 文档：新增完整使用流程与 9 张真实界面截图；补齐 Claude Desktop、Cursor、Cline、VS Code 与 HTTP/SSE 的 MCP 配置、自检方法、故障排查和安全边界。
 
@@ -49,10 +51,10 @@
 - **应用管理**：第三方/系统应用列表、版本、APK 路径、筛选、启动、强制停止、填入目标、复制包名。
 - **Hook 脚本**：15 个内置 Frida 脚本，按 TLS / 反检测 / 网络 / 数据 / 组件 / 逆向分类；支持全选/全不选自动注入、即时注入、卸载、编辑。
 - **脚本编辑器**：内置与自定义脚本编辑、新建、保存、另存为、Ctrl+S、运行到当前会话。
-- **API 捕获**：OkHttp 请求/响应完整捕获；HttpURLConnection 记录 URL/状态；表格 + 详情、cURL 复制、JSON 导出。
+- **API 捕获**：OkHttp 请求/响应完整捕获；HttpURLConnection 记录 URL/状态；表格 + Burp 风格请求/响应包、字段详情、cURL 复制、JSON 导出。
 - **捕获页证书入口**：「API 捕获」页可直接生成并安装 Badger CA、导出 PEM/CER、导入 Burp/Yakit 证书，也可勾选「注入 SSL 绕过」对控制台所选包名注入 Frida 脚本。
 - **CA 切换安全**：代理叶子证书按当前 CA 指纹缓存；CA 被替换后不会复用旧 CA 签发的叶子证书。系统信任库安装会修正 SELinux 标签，但仍需强制停止并重启目标应用（包括 Chrome），因为 Android 在进程启动时缓存信任锚。
-- **外部流量捕获**：内置无第三方依赖的 HTTP/HTTPS MITM 代理；`adb reverse` + 全局代理抓取 App 的 OkHttp、WebView、原生网络请求，记录请求/响应头、Body、状态码与耗时，支持端点聚合与 HAR 导出。
+- **外部流量捕获**：内置无第三方依赖的 HTTP/HTTPS MITM 代理；`adb reverse` + 全局代理抓取 App 的 OkHttp、WebView、原生网络请求，记录请求/响应头、Body、状态码与耗时，支持端点聚合与 HAR 导出；可选把解密流量转发到 Burp/Yakit 二级代理。
 - **APK 分析**：按包名拉取 base/split APK，可选 jadx 反编译；内置规则扫描 AccessKey、私钥、JWT、数据库连接串、硬编码密码、Bearer、Firebase、身份证、URL/IP 等；自动生成 `findings.json` 与 `report.html`；支持自定义规则 `patterns.json`；反编译完成后可「保存源码」到任意目录，并可通过 MCP `analysis_*` 工具只读审计源码。
 - **运行时脱壳**：用 `dex_dump.js` 记录 `DexClassLoader` / `InMemoryDexClassLoader` 入口并扫描内存中的 DEX，宿主保存到 `analysis/<包名>/dex_dump/`；APK 分析页可「扫描脱壳 DEX」，即使没有 APK 也能把运行时解密的 DEX 纳入敏感信息扫描。`obfuscation_trace.js` 记录类加载、反射和动态代理元数据，辅助定位混淆入口。
 - **AI 自动化**：MCP 工具服务、AVD 启动、第三方模拟器连接、APK 安装、应用启动/停止、MCP 工作流提示。
@@ -285,6 +287,10 @@ python main.py
 - **外部 MITM 代理**：在「API 捕获」页填写端口（默认 `8899`）并点击「开始代理」。程序会
   启动本机 HTTP/HTTPS MITM、执行 `adb reverse`、设置全局代理并尝试安装临时 CA；重启目标
   App 后，WebView、原生网络和第三方 SDK 的请求也会经过代理。来源列显示 `proxy`。
+- **二级代理**：默认关闭。勾选「二级代理」并填写 Burp/Yakit 的 HTTP 代理地址与端口
+  （Burp 常见为 `127.0.0.1:8080`），Badger 解密后的请求会继续转发到上游代理。HTTP 使用
+  absolute-form，HTTPS 使用 `CONNECT` + TLS；为兼容 Burp/Yakit 的 MITM 证书，Badger 不校验
+  上游证书。不要把二级代理指向 Badger 自身端口。
 - **导入 Burp/Yakit 证书**：在侧边栏「证书安装」点「选择证书并安装」，或从「控制台」点「安装证书」，选择工具导出的 `.pem`、`.crt`、
   `.cer` 或 `.der`（也支持包含多张证书的 PEM 包）。程序计算 `<subject_hash_old>.0` 后推送
   到设备，有 root 时合并挂载 `/system/etc/security/cacerts` 与
@@ -292,9 +298,10 @@ python main.py
 
 操作要点：
 
-1. 选中一行，下方按「请求包（重建）、请求头、请求正文/请求体、响应包（重建）、响应头、
-   响应正文/响应体」分段显示；重建包包含请求行/状态行、全部头部和 Body。右侧按钮可复制
-   cURL、复制详情、导出 JSON 或 HAR。
+1. 选中一行，下方以 Burp 风格显示「请求包」和「响应包」：起始行、全部头部、一个空行、
+   Body；随后「字段详情」再列出请求头/正文、响应头/正文。重建包会补全缺失的 `Host`，
+   移除 `Proxy-Connection`，但 Body 可能已解压或截断。右侧按钮可复制 cURL、复制详情、
+   导出 JSON 或 HAR。
 2. 只捕获需要的流量时，先在顶部筛选框输入域名或 API 路径，再操作 App。
 3. 截图中的 `api.github.com`、`httpbin.org` 是通过本机代理实际抓取的示例 HTTPS 请求，
    不是业务数据；真实项目请替换成授权目标。
@@ -401,6 +408,12 @@ GUI「API 捕获」页填写端口（默认 8899）后点击 **开始代理**；
 {"name":"proxy_start","arguments":{"port":8899,"package":"com.example.target","mode":"spawn","install_ca":true}}
 ```
 
+需要转发到 Burp/Yakit 时，再传上游 HTTP 代理（默认关闭）：
+
+```json
+{"name":"proxy_start","arguments":{"port":8899,"upstream_host":"127.0.0.1","upstream_port":8080}}
+```
+
 启动流程：
 
 1. 本机 `127.0.0.1:<port>` 启动 HTTP/1.1 MITM 代理，首次运行在 `analysis/proxy/` 生成 CA（`badger-ca.pem/.cer`）与共享叶子密钥。
@@ -410,6 +423,8 @@ GUI「API 捕获」页填写端口（默认 8899）后点击 **开始代理**；
 5. 安装 CA 后**强制停止并重启目标应用**（Chrome 同样需要），因为 Android 在进程启动时缓存信任锚；仅重新发请求不会加载新 CA。
 
 「API 捕获」页提供 **生成并安装 CA**、**导出 CA**、**导入证书** 和 **证书页** 快捷入口；代理启动时也会自动安装 Badger CA。CA 叶子证书按当前 CA 指纹缓存，CA 更换后不会复用旧 CA 签发的叶子证书。
+
+「二级代理」默认关闭。开启后 Badger 先完成客户端侧 MITM 解密，再把明文请求转发给 Burp/Yakit：HTTP 使用 absolute-form 请求行，HTTPS 先向上游发送 `CONNECT host:port`，再在隧道内建立 TLS。上游代理通常会用自己的 CA 二次 MITM，因此 Badger 对上游这一跳不校验证书；`proxy_status` 的 `upstream_proxy` 返回是否启用及地址。
 
 抓到的记录包含 `method`、`url`、`host`、`status`、`ms`、请求/响应头与 Body；`proxy_endpoints` 按 host+path 聚合，`proxy_export_har` 导出 HAR 1.2。通过「证书安装」页或「控制台 → 安装证书」上传的 Burp/Yakit CA 保存在 `/data/local/tmp/badger-user-certs`，每次重建信任库时与代理 CA 合并。停止代理只卸载代理 CA，手动证书继续挂载；设备重启后挂载失效，需重新安装。`proxy_stop` 会清空全局代理、移除 reverse，并在没有手动证书时卸载 bind mount 与清理暂存目录。
 

@@ -877,13 +877,16 @@ class AutomationSession:
         set_proxy: bool = True,
         bypass_ssl: bool = True,
         auto_start_server: bool = True,
+        upstream_proxy: Optional[Tuple[str, int]] = None,
     ) -> Dict[str, object]:
         """Start the local MITM proxy and point the emulator at it.
 
         Device traffic reaches the host through ``adb reverse``; the global
         proxy is set to ``127.0.0.1:<port>``.  When ``package`` is supplied,
         ``universal_ssl_bypass.js`` is injected so apps that pin certificates
-        still complete the TLS handshake with the local CA.
+        still complete the TLS handshake with the local CA.  When
+        ``upstream_proxy`` is set, decrypted requests are forwarded to that
+        Burp/Yakit HTTP proxy.
         """
         if not 1 <= int(port) <= 65535:
             raise AutomationError("代理端口必须在 1-65535 之间")
@@ -899,6 +902,7 @@ class AutomationSession:
             port=int(port),
             ca_dir=os.path.join(self.analysis_dir, "proxy"),
             on_record=self._on_proxy_record,
+            upstream_proxy=upstream_proxy,
         )
         status = proxy.start()
         self.proxy = proxy
