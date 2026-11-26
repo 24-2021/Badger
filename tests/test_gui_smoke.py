@@ -100,6 +100,7 @@ def test_offline_device_disables_actions_and_selection_is_consistent(monkeypatch
         assert not window._btn_start.isEnabled()
         assert not window._btn_load_packages.isEnabled()
         assert not window._btn_frida_server.isEnabled()
+        assert not window._btn_install_cert.isEnabled()
 
         window._on_devices({"devices": [Device("e95f450b", "device", model="OnePlus")]})
         assert window._serial == "e95f450b"
@@ -108,6 +109,7 @@ def test_offline_device_disables_actions_and_selection_is_consistent(monkeypatch
         assert window._btn_start.isEnabled()
         assert window._btn_load_packages.isEnabled()
         assert window._btn_frida_server.isEnabled()
+        assert window._btn_install_cert.isEnabled()
 
         window._busy.add("frida_server")
         window._update_buttons()
@@ -115,6 +117,14 @@ def test_offline_device_disables_actions_and_selection_is_consistent(monkeypatch
         assert not window._btn_start.isEnabled()
         window._busy.discard("frida_server")
         window._update_buttons()
+
+        window._busy.add("cert_install")
+        window._update_buttons()
+        assert not window._btn_install_cert.isEnabled()
+        assert window._btn_install_cert.text() == "安装中…"
+        window._busy.discard("cert_install")
+        window._update_buttons()
+        assert window._btn_install_cert.isEnabled()
 
         window._on_devices({"devices": []})
         window._on_devices({"devices": []})

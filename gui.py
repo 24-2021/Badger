@@ -667,6 +667,11 @@ class App(QMainWindow):
         status_lay.addWidget(self._session_detail)
         tool_row = QHBoxLayout()
         tool_row.addStretch()
+        self._btn_install_cert = make_button("安装证书", self._install_ca_certificate)
+        self._btn_install_cert.setToolTip(
+            "选择 Burp / Yakit 等导出的 PEM、CRT、CER 或 DER 证书，自动安装到系统信任库"
+        )
+        tool_row.addWidget(self._btn_install_cert)
         self._btn_frida_server = make_button(
             "推送并启动 frida-server", self._deploy_frida_server
         )
@@ -684,6 +689,7 @@ class App(QMainWindow):
             "2. Spawn 模式会先挂起应用、注入脚本、再恢复，适合绕过启动时的检测。",
             "3. Attach 模式要求目标应用已在运行；部分应用会主动阻止 ptrace。",
             "4. SSL 绕过仅对本地校验有效，服务端证书校验无法绕过。",
+            "5. 安装证书支持 Burp/Yakit 的 PEM、CRT、CER、DER；Android 14+ 会同时挂载 APEX 证书库。",
         ]:
             label = make_label("• " + text, cls="muted")
             label.setWordWrap(True)
@@ -2595,6 +2601,56 @@ class App(QMainWindow):
             self._log_add("info", f"frida-server 已在运行: {result.get('message', '')}", "Frida")
         self._refresh_device_info()
 
+    def _install_ca_certificate(self) -> None:
+        if not self._device_online or not self._serial:
+            self._log_add("warning", "请先选择在线设备。", "CA")
+            return
+        if self._session_active:
+            self._log_add("warning", "请先停止调试会话，再安装证书。", "CA")
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "选择 CA 证书（Burp / Yakit 等）",
+            "",
+            "CA 证书 (*.pem *.crt *.cer *.der);;所有文件 (*)",
+        )
+        if not path:
+            return
+        self._log_add("info", f"正在解析并安装证书: {os.path.basename(path)}…", "CA")
+
+        def worker():
+            session = self._proxy_worker_session()
+            if session is None:
+                return
+            result = session.install_ca_certificate(path)
+            self._q.put({"kind": "cert_result", "path": path, "result": result})
+
+        self._submit("cert_install", worker)
+
+    def _on_cert_result(self, event: dict) -> None:
+        result = event.get("result", {})
+        certificates = result.get("certificates", [])
+        names = ", ".join(
+            str(item.get("name", "")) for item in certificates if item.get("name")
+        )
+        detail = str(result.get("detail", ""))
+        if result.get("installed"):
+            store = str(result.get("store", ""))
+            if store == "user":
+                self._log_add(
+                    "warning",
+                    f"证书已写入用户库: {names}。{detail}",
+                    "CA",
+                )
+            else:
+                self._log_add(
+                    "success",
+                    f"证书已安装到系统信任库: {names}。{detail}",
+                    "CA",
+                )
+        else:
+            self._log_add("error", f"证书安装失败: {detail}", "CA")
+
     def _start_session(self) -> None:
         if self._session_active:
             self._log_add("warning", "已有会话在运行，请先停止。", "Frida")
@@ -2791,6 +2847,18 @@ class App(QMainWindow):
             self._btn_frida_server.setEnabled(
                 online and not active and not server_busy and "start" not in busy
             )
+        if hasattr(self, "_btn_install_cert"):
+            cert_busy = "cert_install" in busy
+            proxy_busy = "proxy_start" in busy or "proxy_stop" in busy
+            self._btn_install_cert.setEnabled(
+                online
+                and not active
+                and not cert_busy
+                and not proxy_busy
+                and "start" not in busy
+                and not server_busy
+            )
+            self._btn_install_cert.setText("安装中…" if cert_busy else "安装证书")
         apps_busy = "apps" in busy
         for name in ("_btn_load_packages", "_btn_refresh_apps"):
             button = getattr(self, name, None)
@@ -3414,7 +3482,15 @@ class App(QMainWindow):
                 self._log_add("info", hint, "API")
         else:
             self._proxy_state.setText("代理: 未运行")
-            self._log_add("info", "代理已停止，全局代理与临时 CA 已清理。", "API")
+            ca = result.get("ca", {})
+            if ca.get("active"):
+                self._log_add(
+                    "info",
+                    "代理已停止；手动安装的证书仍在系统信任库中。",
+                    "API",
+                )
+            else:
+                self._log_add("info", "代理已停止，全局代理与临时 CA 已清理。", "API")
 
     # ──────────────────────────────────────────────────────────────
     # APK analysis actions
@@ -3996,6 +4072,8 @@ class App(QMainWindow):
             self._on_http(event)
         elif kind == "proxy_result":
             self._on_proxy_result(event)
+        elif kind == "cert_result":
+            self._on_cert_result(event)
         elif kind == "script_loaded":
             self._on_script_loaded(event)
         elif kind == "script_unloaded":

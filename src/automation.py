@@ -65,6 +65,22 @@ _ABI_ALIASES = {
     "x86": "x86",
 }
 MAX_TOOL_TEXT = 512 * 1024
+MAX_CERT_BYTES = 4 * 1024 * 1024
+
+# Android system trust store.  Android 14+ serves the same certificates from
+# an APEX, so both paths have to be covered by the bind mount.
+CA_SYSTEM_STORES = (
+    "/system/etc/security/cacerts",
+    "/apex/com.android.conscrypt/cacerts",
+)
+CA_STAGE_DIR = "/data/local/tmp/appkai-cacerts"
+CA_UPLOAD_DIR = "/data/local/tmp/appkai-user-certs"
+CA_PROXY_DIR = "/data/local/tmp/appkai-proxy-certs"
+_PEM_CERT_RE = re.compile(
+    rb"-----BEGIN (?:TRUSTED )?CERTIFICATE-----(.*?)"
+    rb"-----END (?:TRUSTED )?CERTIFICATE-----",
+    re.DOTALL,
+)
 
 
 class AutomationError(RuntimeError):
@@ -76,6 +92,50 @@ def _truncate(value: object, limit: int = MAX_TOOL_TEXT) -> str:
     if len(text) > limit:
         return text[:limit] + f"\n...[truncated {len(text) - limit} chars]"
     return text
+
+
+def _shell_single(command: str) -> str:
+    """Quote one command for ``su -c`` without invoking a host shell."""
+    return "'" + command.replace("'", "'\\''") + "'"
+
+
+def parse_certificate_file(data: bytes) -> List[bytes]:
+    """Return DER blobs from a PEM bundle or a single DER certificate.
+
+    Burp exports ``cacert.der``; Yakit and most other tools export PEM/CRT
+    text.  A PEM file may contain a chain, so every CERTIFICATE block is
+    decoded and validated independently.
+    """
+    if not data:
+        raise AutomationError("证书文件为空")
+    if len(data) > MAX_CERT_BYTES:
+        raise AutomationError(f"证书文件超过 {MAX_CERT_BYTES // 1024 // 1024} MB")
+
+    blocks = _PEM_CERT_RE.findall(data)
+    candidates: List[bytes] = []
+    if blocks:
+        for index, block in enumerate(blocks, 1):
+            body = re.sub(rb"\s+", b"", block)
+            try:
+                candidates.append(base64.b64decode(body, validate=True))
+            except Exception as exc:
+                raise AutomationError(f"第 {index} 个 PEM 证书不是有效的 Base64") from exc
+    else:
+        candidates.append(data)
+
+    certificates: List[bytes] = []
+    for index, der in enumerate(candidates, 1):
+        try:
+            _subject_hash_old(der)
+        except Exception as exc:
+            raise AutomationError(
+                f"证书解析失败（第 {index} 个）：请选择 PEM、CRT、CER 或 DER 格式的 X.509 证书"
+            ) from exc
+        if der not in certificates:
+            certificates.append(der)
+    if not certificates:
+        raise AutomationError("证书文件中没有可用的 X.509 证书")
+    return certificates
 
 
 def _package_payload(item: PackageInfo) -> Dict[str, object]:
@@ -910,9 +970,10 @@ class AutomationSession:
             adb.shell("settings put global http_proxy :0", timeout=15)
         except Exception as exc:
             errors.append(f"清除代理失败: {exc}")
+        ca_result: Dict[str, object] = {}
         try:
-            self._cleanup_ca_mounts(self.adb)
-            self.adb.shell("rm -f /data/local/tmp/appkai-ca.cer", timeout=10)
+            self.adb.shell(f"rm -rf {CA_PROXY_DIR}", timeout=10)
+            ca_result = self._rebuild_ca_store(self.adb, include_proxy=False)
         except Exception as exc:
             errors.append(f"清理 CA 失败: {exc}")
         try:
@@ -930,7 +991,13 @@ class AutomationSession:
             errors.append(f"停止代理失败: {exc}")
         self._proxy_active = False
         self._proxy_frida = False
-        return {"stopped": True, "active": False, "port": port, "errors": errors}
+        return {
+            "stopped": True,
+            "active": False,
+            "port": port,
+            "ca": ca_result,
+            "errors": errors,
+        }
 
     def proxy_status(self) -> Dict[str, object]:
         if self.proxy is None:
@@ -988,15 +1055,232 @@ class AutomationSession:
         self._proxy_ca_mounts = []
         return removed
 
-    def _install_proxy_ca(self, adb: Adb, der_path: str) -> Dict[str, object]:
-        """Install the local CA for the current session.
+    @staticmethod
+    def _ca_files(adb: Adb, directory: str) -> List[str]:
+        try:
+            text = adb.shell(f"ls {directory}/*.0 2>/dev/null || true", timeout=10)
+        except AdbError:
+            return []
+        return [line.strip() for line in text.splitlines() if line.strip().endswith(".0")]
 
-        Android 14+ keeps the system trust store on a read-only APEX.  With
-        root we bind-mount a directory that mirrors the stock certificates plus
-        the app-kai CA over both known trust-store paths; that is the only way
-        an app with ``targetSdk >= 24`` trusts it without a Frida hook.  The
-        mounts are removed by :meth:`proxy_stop`.
+    def _root_available(self, adb: Adb) -> bool:
+        try:
+            if adb.shell("id -u", timeout=10).strip() == "0":
+                return True
+        except AdbError:
+            return False
+        try:
+            adb.run("root", timeout=20)
+            self._wait_online(adb.serial, 30.0)
+        except AdbError:
+            return False
+        try:
+            return adb.shell("id -u", timeout=10).strip() == "0"
+        except AdbError:
+            return False
+
+    def _rebuild_ca_store(self, adb: Adb, include_proxy: bool) -> Dict[str, object]:
+        """Rebuild and bind-mount one trust store containing all custom CAs.
+
+        The staging directory is rebuilt from the stock store plus every
+        uploaded certificate (and the proxy CA while a proxy session is
+        active).  Unmounting first is important: deleting files in a mounted
+        staging directory would empty the live trust store.
         """
+        uploads = self._ca_files(adb, CA_UPLOAD_DIR)
+        proxies = self._ca_files(adb, CA_PROXY_DIR) if include_proxy else []
+
+        if not uploads and not proxies:
+            self._cleanup_ca_mounts(adb)
+            if self._ca_mounts(adb):
+                return {
+                    "active": False,
+                    "mounted": [],
+                    "detail": "旧证书挂载卸载失败；未删除暂存目录，请重启设备后重试",
+                }
+            try:
+                adb.shell(f"rm -rf {CA_STAGE_DIR}", timeout=20)
+            except AdbError:
+                pass
+            return {"active": False, "mounted": [], "detail": "没有需要挂载的证书"}
+
+        self._cleanup_ca_mounts(adb)
+        if self._ca_mounts(adb):
+            return {
+                "active": False,
+                "mounted": [],
+                "detail": "旧证书挂载卸载失败；为保护系统信任库已中止，请重启设备后重试",
+            }
+        try:
+            adb.shell(f"rm -rf {CA_STAGE_DIR} && mkdir -p {CA_STAGE_DIR}", timeout=20)
+            for store in CA_SYSTEM_STORES:
+                adb.shell(f"cp {store}/*.0 {CA_STAGE_DIR}/ 2>/dev/null || true", timeout=30)
+            for directory, files in ((CA_UPLOAD_DIR, uploads), (CA_PROXY_DIR, proxies)):
+                if files:
+                    adb.shell(f"cp {directory}/*.0 {CA_STAGE_DIR}/ 2>/dev/null || true", timeout=30)
+            adb.shell(f"chmod 644 {CA_STAGE_DIR}/*.0 2>/dev/null || true", timeout=20)
+        except AdbError as exc:
+            return {"active": False, "mounted": [], "detail": f"准备证书目录失败: {exc}"}
+
+        names = [os.path.basename(item) for item in uploads + proxies]
+        verify_name = names[0] if names else ""
+        mounted: List[str] = []
+        for store in CA_SYSTEM_STORES:
+            try:
+                adb.shell(f"mount --bind {CA_STAGE_DIR} {store}", timeout=20)
+                check = adb.shell(f"ls {store}/{verify_name} 2>/dev/null || true", timeout=10)
+            except AdbError:
+                check = ""
+            if verify_name and verify_name in check:
+                mounted.append(store)
+
+        if not mounted:
+            self._cleanup_ca_mounts(adb)
+            return {
+                "active": False,
+                "mounted": [],
+                "detail": "root 可用但 bind mount 失败；请确认模拟器允许 adb root。",
+            }
+        detail = "系统信任库已临时挂载；重启目标 App 后生效"
+        if len(mounted) < len(CA_SYSTEM_STORES):
+            detail += "（部分系统路径不可用）"
+        return {"active": True, "mounted": mounted, "detail": detail}
+
+    def _install_user_certs(
+        self, adb: Adb, names: Sequence[str], source_dir: str = CA_UPLOAD_DIR
+    ) -> Dict[str, object]:
+        installed = []
+        errors = []
+        for name in names:
+            source = f"{source_dir}/{name}"
+            target = f"/data/misc/user/0/cacerts-added/{name}"
+            command = (
+                "mkdir -p /data/misc/user/0/cacerts-added && "
+                f"cp {source} {target} && chmod 644 {target}"
+            )
+            try:
+                adb.shell("su -c " + _shell_single(command), timeout=20)
+                check = adb.shell(f"ls {target} 2>/dev/null || true", timeout=10)
+                if name in check:
+                    installed.append(name)
+                else:
+                    errors.append(name)
+            except AdbError as exc:
+                errors.append(f"{name}: {exc}")
+        if installed:
+            detail = (
+                "已写入用户 CA 库；Android 7+ 的 targetSdk>=24 应用默认不信任，"
+                "建议使用系统证书或启用 Frida SSL 绕过。"
+            )
+            if errors:
+                detail += "；部分证书失败: " + "；".join(errors)
+            return {
+                "installed": True,
+                "store": "user",
+                "names": installed,
+                "detail": detail,
+            }
+        return {
+            "installed": False,
+            "store": "user",
+            "names": [],
+            "detail": "无法写入用户 CA 库（需要 root 或可用的 su）"
+            + ("；" + "；".join(errors) if errors else ""),
+        }
+
+    def install_ca_certificate(self, cert_path: str) -> Dict[str, object]:
+        """Install one or more user-supplied CA certificates into Android.
+
+        Accepts PEM/CRT/CER/DER.  With adb root the certificates are merged
+        with the stock store and bind-mounted over both
+        ``/system/etc/security/cacerts`` and the Android 14+ APEX store.  The
+        uploaded files are kept in ``CA_UPLOAD_DIR`` so starting or stopping
+        the app-kai proxy rebuilds the same combined store instead of hiding
+        the user's Burp/Yakit CA.
+        """
+        path = os.path.abspath(cert_path)
+        if not os.path.isfile(path):
+            raise AutomationError(f"证书文件不存在: {cert_path}")
+        if os.path.getsize(path) > MAX_CERT_BYTES:
+            raise AutomationError(f"证书文件超过 {MAX_CERT_BYTES // 1024 // 1024} MB")
+        try:
+            with open(path, "rb") as handle:
+                certificates = parse_certificate_file(handle.read())
+        except OSError as exc:
+            raise AutomationError(f"读取证书失败: {exc}") from exc
+
+        adb = self._ensure_device()
+        try:
+            adb.shell(f"mkdir -p {CA_UPLOAD_DIR}", timeout=20)
+        except AdbError as exc:
+            raise AutomationError(f"创建证书目录失败: {exc}") from exc
+
+        entries = []
+        try:
+            with tempfile.TemporaryDirectory(prefix="appkai-cert-") as temp_dir:
+                for der in certificates:
+                    name = _subject_hash_old(der) + ".0"
+                    if any(item["name"] == name for item in entries):
+                        continue
+                    local_path = os.path.join(temp_dir, name)
+                    with open(local_path, "wb") as handle:
+                        handle.write(der)
+                    adb.push(local_path, f"{CA_UPLOAD_DIR}/{name}", timeout=30)
+                    entries.append({"name": name, "hash": name[:-2]})
+        except (OSError, AdbError) as exc:
+            raise AutomationError(f"推送证书失败: {exc}") from exc
+
+        if not entries:
+            raise AutomationError("证书文件中没有可安装的证书")
+        names = [item["name"] for item in entries]
+        store_error = ""
+        root = self._root_available(adb)
+        if root:
+            store = self._rebuild_ca_store(
+                adb, include_proxy=bool(self.proxy is not None and self._proxy_active)
+            )
+            if store.get("active"):
+                detail = str(store.get("detail", ""))
+                detail += "；设备重启后需重新安装"
+                for item in entries:
+                    item["store"] = ",".join(store.get("mounted", []))
+                return {
+                    "installed": True,
+                    "store": ",".join(store.get("mounted", [])),
+                    "certificates": entries,
+                    "count": len(entries),
+                    "detail": detail,
+                }
+            store_error = str(store.get("detail", ""))
+
+        user = self._install_user_certs(adb, names)
+        if user.get("installed"):
+            installed_names = set(user.get("names", []))
+            entries = [item for item in entries if item["name"] in installed_names]
+            for item in entries:
+                item["store"] = "user"
+            detail = str(user.get("detail", ""))
+            if len(entries) < len(names):
+                detail += f"；{len(names) - len(entries)} 张证书写入失败"
+            if root and store_error:
+                detail = f"{detail}；系统挂载失败: {store_error}"
+            return {
+                "installed": True,
+                "store": "user",
+                "certificates": entries,
+                "count": len(entries),
+                "detail": detail,
+            }
+        return {
+            "installed": False,
+            "store": "",
+            "certificates": entries,
+            "count": len(entries),
+            "detail": str(user.get("detail", "证书安装失败")),
+        }
+
+    def _install_proxy_ca(self, adb: Adb, der_path: str) -> Dict[str, object]:
+        """Install the local proxy CA alongside any uploaded certificates."""
         if not os.path.isfile(der_path):
             return {"installed": False, "detail": "CA 文件不存在"}
         hash_name = "app-kai-ca.0"
@@ -1005,90 +1289,41 @@ class AutomationSession:
                 hash_name = _subject_hash_old(handle.read()) + ".0"
         except Exception:
             pass
-        remote_tmp = "/data/local/tmp/appkai-ca.cer"
-        ca_dir = "/data/local/tmp/appkai-cacerts"
         try:
-            adb.push(der_path, remote_tmp, timeout=30)
+            adb.shell(f"rm -rf {CA_PROXY_DIR} && mkdir -p {CA_PROXY_DIR}", timeout=20)
+            adb.push(der_path, f"{CA_PROXY_DIR}/{hash_name}", timeout=30)
         except AdbError as exc:
             return {"installed": False, "detail": f"推送 CA 失败: {exc}"}
 
-        root = False
-        try:
-            uid = adb.shell("id -u", timeout=10).strip()
-            if uid != "0":
-                adb.run("root", timeout=20)
-                self._wait_online(adb.serial, 30.0)
-            root = adb.shell("id -u", timeout=10).strip() == "0"
-        except AdbError:
-            root = False
-
-        if root:
-            self._cleanup_ca_mounts(adb)
-            try:
-                adb.shell(f"rm -rf {ca_dir} && mkdir -p {ca_dir}", timeout=20)
-                adb.shell(
-                    f"cp /system/etc/security/cacerts/*.0 {ca_dir}/ 2>/dev/null || true",
-                    timeout=30,
-                )
-                adb.shell(
-                    f"cp /apex/com.android.conscrypt/cacerts/*.0 {ca_dir}/ 2>/dev/null || true",
-                    timeout=30,
-                )
-                adb.shell(f"cp {remote_tmp} {ca_dir}/{hash_name}", timeout=20)
-                adb.shell(f"chmod 644 {ca_dir}/{hash_name}", timeout=20)
-            except AdbError as exc:
-                return {"installed": False, "detail": f"准备 CA 目录失败: {exc}"}
-
-            mounted = []
-            for store in ("/system/etc/security/cacerts", "/apex/com.android.conscrypt/cacerts"):
-                try:
-                    adb.shell(f"mount --bind {ca_dir} {store}", timeout=20)
-                    check = adb.shell(f"ls {store}/{hash_name} 2>/dev/null || true", timeout=10)
-                except AdbError:
-                    check = ""
-                if hash_name in check:
-                    mounted.append(store)
-            self._proxy_ca_mounts = mounted
-            if mounted:
+        if self._root_available(adb):
+            store = self._rebuild_ca_store(adb, include_proxy=True)
+            self._proxy_ca_mounts = list(store.get("mounted", []))
+            if store.get("active"):
                 return {
                     "installed": True,
-                    "store": ",".join(mounted),
+                    "store": ",".join(store.get("mounted", [])),
                     "name": hash_name,
-                    "detail": "系统信任库已临时挂载；重启目标 App 后生效，proxy_stop 会卸载。",
+                    "detail": "系统信任库已临时挂载；重启目标 App 后生效，"
+                    "停止代理会卸载 app-kai CA，手动安装的证书会保留。",
                 }
             return {
                 "installed": False,
                 "name": hash_name,
-                "detail": "root 可用但 bind mount 失败；可依赖 Frida SSL 绕过或手动安装 CA。",
+                "detail": str(store.get("detail", "root 可用但 bind mount 失败")),
             }
 
-        try:
-            user_cmds = [
-                "mkdir -p /data/misc/user/0/cacerts-added",
-                f"cp {remote_tmp} /data/misc/user/0/cacerts-added/{hash_name}",
-                f"chmod 644 /data/misc/user/0/cacerts-added/{hash_name}",
-            ]
-            for command in user_cmds:
-                adb.shell("su -c " + _shell_single(command), timeout=20)
-            check = adb.shell(
-                f"ls /data/misc/user/0/cacerts-added/{hash_name} 2>/dev/null || true",
-                timeout=10,
-            )
-            if hash_name in check:
-                return {
-                    "installed": True,
-                    "store": "user",
-                    "name": hash_name,
-                    "detail": "已写入用户 CA 库；Android 7+ 的 targetSdk>=24 应用默认不信任，建议启用 Frida SSL 绕过。",
-                }
-        except AdbError as exc:
-            return {"installed": False, "name": hash_name, "detail": f"用户 CA 安装失败: {exc}"}
+        user = self._install_user_certs(adb, [hash_name], source_dir=CA_PROXY_DIR)
+        if user.get("installed"):
+            return {
+                "installed": True,
+                "store": "user",
+                "name": hash_name,
+                "detail": str(user.get("detail", "")),
+            }
         return {
             "installed": False,
             "name": hash_name,
-            "detail": "无法写入系统/用户 CA 库（需要 root/可写 system）；可手动安装 "
-            + der_path
-            + "，或依赖 universal_ssl_bypass.js。",
+            "detail": str(user.get("detail", "无法写入系统/用户 CA 库")),
         }
 
     def stop_capture(self) -> Dict[str, object]:

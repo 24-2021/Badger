@@ -266,3 +266,157 @@ def test_wait_emulator_fails_when_started_process_exits(monkeypatch, tmp_path):
         assert "code 2" in str(exc.value)
     finally:
         session.close()
+
+
+from src.api_proxy import CertificateAuthority, subject_hash_old
+from src.automation import (
+    CA_PROXY_DIR,
+    CA_STAGE_DIR,
+    CA_SYSTEM_STORES,
+    CA_UPLOAD_DIR,
+    parse_certificate_file,
+)
+
+
+class _CertAdb:
+    adb_path = sys.executable
+    serial = "emulator-5554"
+
+    def __init__(self, root=True):
+        self.root = root
+        self.commands = []
+        self.upload_names = []
+        self.proxy_names = []
+        self.uploaded = {}
+
+    def shell(self, command, timeout=None):
+        self.commands.append(command)
+        if command == "id -u":
+            return "0" if self.root else "2000"
+        if command.startswith("ls "):
+            if CA_UPLOAD_DIR in command:
+                return "\n".join(self.upload_names)
+            if CA_PROXY_DIR in command:
+                return "\n".join(self.proxy_names)
+            for name in self.upload_names + self.proxy_names:
+                if command.rstrip().endswith(name) or f"/{name} " in command:
+                    return name + "\n"
+            return ""
+        return ""
+
+    def run(self, *args, timeout=None):
+        if args and args[0] == "root":
+            if self.root:
+                return "adbd is already running as root"
+            raise AdbError("adbd cannot run as root in production builds")
+        return ""
+
+    def push(self, local, remote, timeout=300):
+        with open(local, "rb") as handle:
+            data = handle.read()
+        self.uploaded[remote] = data
+        name = os.path.basename(remote)
+        target = self.upload_names if remote.startswith(CA_UPLOAD_DIR) else self.proxy_names
+        if name not in target:
+            target.append(name)
+        return ""
+
+
+def _write_ca(ca, path):
+    with open(ca.cert_path, "rb") as source, open(path, "wb") as target:
+        target.write(source.read())
+
+
+def test_parse_certificate_pem_der_and_bundle(tmp_path):
+    first = CertificateAuthority(str(tmp_path / "ca-one"))
+    second = CertificateAuthority(str(tmp_path / "ca-two"))
+    with open(first.cert_path, "rb") as handle:
+        pem_one = handle.read()
+    with open(second.cert_path, "rb") as handle:
+        pem_two = handle.read()
+    with open(first.der_path, "rb") as handle:
+        der_one = handle.read()
+
+    assert parse_certificate_file(pem_one) == [der_one]
+    assert parse_certificate_file(der_one) == [der_one]
+    assert parse_certificate_file(pem_one + b"\n" + pem_two) == [
+        der_one,
+        parse_certificate_file(pem_two)[0],
+    ]
+    assert parse_certificate_file(pem_one + pem_one) == [der_one]
+    with pytest.raises(AutomationError, match="证书解析失败"):
+        parse_certificate_file(b"not a certificate")
+
+
+def test_install_certificate_bind_mounts_system_and_apex(tmp_path):
+    ca = CertificateAuthority(str(tmp_path / "ca"))
+    cert_path = tmp_path / "burp.pem"
+    _write_ca(ca, cert_path)
+    with open(ca.der_path, "rb") as handle:
+        der = handle.read()
+    adb = _CertAdb(root=True)
+    session = AutomationSession(adb_path=sys.executable, analysis_dir=str(tmp_path / "analysis"))
+    session._ensure_device = lambda: adb
+    try:
+        result = session.install_ca_certificate(str(cert_path))
+    finally:
+        session.close()
+
+    expected_name = subject_hash_old(der) + ".0"
+    assert result["installed"] is True
+    assert result["count"] == 1
+    assert "/system/etc/security/cacerts" in result["store"]
+    assert "/apex/com.android.conscrypt/cacerts" in result["store"]
+    assert adb.upload_names == [expected_name]
+    assert any(
+        command.startswith(f"cp {CA_SYSTEM_STORES[1]}/*.0 {CA_STAGE_DIR}/")
+        for command in adb.commands
+    )
+    for store in CA_SYSTEM_STORES:
+        assert f"mount --bind {CA_STAGE_DIR} {store}" in adb.commands
+
+
+def test_install_certificate_falls_back_to_user_store_without_root(tmp_path):
+    ca = CertificateAuthority(str(tmp_path / "ca"))
+    cert_path = tmp_path / "yakit.cer"
+    _write_ca(ca, cert_path)
+    adb = _CertAdb(root=False)
+    session = AutomationSession(adb_path=sys.executable, analysis_dir=str(tmp_path / "analysis"))
+    session._ensure_device = lambda: adb
+    try:
+        result = session.install_ca_certificate(str(cert_path))
+    finally:
+        session.close()
+
+    assert result["installed"] is True
+    assert result["store"] == "user"
+    assert any(command.startswith("su -c ") for command in adb.commands)
+    assert "targetSdk>=24" in result["detail"]
+
+
+def test_rebuild_ca_store_keeps_uploaded_and_proxy_certificates(tmp_path):
+    adb = _CertAdb(root=True)
+    adb.upload_names = ["aaaaaaaa.0"]
+    adb.proxy_names = ["bbbbbbbb.0"]
+    session = AutomationSession(adb_path=sys.executable, analysis_dir=str(tmp_path / "analysis"))
+    try:
+        combined = session._rebuild_ca_store(adb, include_proxy=True)
+        assert combined["active"] is True
+        assert any(
+            command.startswith(f"cp {CA_UPLOAD_DIR}/*.0") for command in adb.commands
+        )
+        assert any(
+            command.startswith(f"cp {CA_PROXY_DIR}/*.0") for command in adb.commands
+        )
+
+        adb.commands.clear()
+        kept = session._rebuild_ca_store(adb, include_proxy=False)
+        assert kept["active"] is True
+        assert any(
+            command.startswith(f"cp {CA_UPLOAD_DIR}/*.0") for command in adb.commands
+        )
+        assert not any(
+            command.startswith(f"cp {CA_PROXY_DIR}/*.0") for command in adb.commands
+        )
+    finally:
+        session.close()

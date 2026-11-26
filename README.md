@@ -15,10 +15,11 @@
 - 修复 **Attach 模式在 MuMu 上按包名找不到进程**：部分模拟器把进程名上报为应用标签（如“高德地图”），现在从 `enumerate_applications()` 的 `identifier` 回退解析 PID；Attach 超时会提示改用 Spawn。
 - 修复 **SharedPreferences 读取钩子导致高德启动 SIGSEGV**：写入钩子立即挂载，读取钩子延后 6 秒挂载，避开启动期原生网络线程竞态；实测高德 Spawn 稳定 30 秒、Attach 稳定 12 秒。
 - 新增 **HTTP/HTTPS MITM 代理**：纯 Python X.509 证书链，无 `cryptography` 依赖；`adb reverse` + 全局代理 + 临时系统 CA 挂载，实测捕获高德 25/25 个 HTTPS 请求；GUI 与 MCP 均支持启动/停止/端点/HAR。
+- 新增 **一键安装 Burp/Yakit CA**：控制台「安装证书」支持 PEM、CRT、CER、DER 与 PEM 证书包，自动推送到模拟器并合并挂载到 `/system` 与 Android 14+ 的 APEX 信任库；无 root 时回退用户证书库并提示限制。停止代理只卸载 app-kai 临时 CA，手动证书继续保留。
 - 新增 **控制台主动连接 ADB**：填写 `主机:端口` 后点「连接 ADB」，自动轮询到设备真正 `device` 后刷新并选中；地址会记住，下次启动可直接复用。
 - 修复 **应用管理刷新按钮在调试会话运行中被禁用**：现在可在会话运行期间刷新/加载应用列表；加载中会禁用按钮并显示「刷新中… / 加载中…」。
 - 新增 **MCP 反编译源码审计**：`analysis_packages/files/read/search/findings`，带路径越界防护、行号范围、正则上下文与大小上限。
-- MCP 工具由 33 个增至 **43 个**；测试由 76 个增至 **93 个**，覆盖代理 HTTP/HTTPS 抓包与 HAR、源码索引、Frida Attach PID 回退、主动 ADB 连接与延迟注册等。
+- MCP 工具由 33 个增至 **43 个**；测试由 76 个增至 **97 个**，覆盖代理 HTTP/HTTPS 抓包与 HAR、CA 证书解析/安装、源码索引、Frida Attach PID 回退、主动 ADB 连接与延迟注册等。
 - 统一版本号为 `1.2.0`：GUI 侧边栏、MCP `serverInfo`、`automation.status()` 与 `pyproject.toml`。
 - 文档：新增完整使用流程与 9 张真实界面截图；补齐 Claude Desktop、Cursor、Cline、VS Code 与 HTTP/SSE 的 MCP 配置、自检方法、故障排查和安全边界。
 
@@ -263,6 +264,10 @@ python main.py
 - **外部 MITM 代理**：在「API 捕获」页填写端口（默认 `8899`）并点击「开始代理」。程序会
   启动本机 HTTP/HTTPS MITM、执行 `adb reverse`、设置全局代理并尝试安装临时 CA；重启目标
   App 后，WebView、原生网络和第三方 SDK 的请求也会经过代理。来源列显示 `proxy`。
+- **导入 Burp/Yakit 证书**：在「控制台」点「安装证书」，选择工具导出的 `.pem`、`.crt`、
+  `.cer` 或 `.der`（也支持包含多张证书的 PEM 包）。程序计算 `<subject_hash_old>.0` 后推送
+  到设备，有 root 时合并挂载 `/system/etc/security/cacerts` 与
+  `/apex/com.android.conscrypt/cacerts`；无 root 时写入 `/data/misc/user/0/cacerts-added`。
 
 操作要点：
 
@@ -272,8 +277,10 @@ python main.py
 3. 截图中的 `api.github.com`、`httpbin.org` 是通过本机代理实际抓取的示例 HTTPS 请求，
    不是业务数据；真实项目请替换成授权目标。
 4. `http_trace.js` 对 `HttpURLConnection` 只记录 URL 和状态码；需要完整 Body 时用代理。
-5. 停止代理会自动清理全局代理、CA 挂载和 `adb reverse`；异常退出后可在设备上执行
+5. 停止代理会清理全局代理和 `adb reverse`，并卸载 app-kai 临时 CA；通过「安装证书」
+   上传的 Burp/Yakit 证书会继续保留。异常退出后可在设备上执行
    `adb shell settings put global http_proxy :0` 兜底。
+6. 证书挂载在设备重启后失效；重新启动 App 或重新点「安装证书」即可恢复。
 
 ### 6. 分析 APK
 
@@ -370,10 +377,10 @@ GUI「API 捕获」页填写端口（默认 8899）后点击 **开始代理**；
 
 1. 本机 `127.0.0.1:<port>` 启动 HTTP/1.1 MITM 代理，首次运行在 `analysis/proxy/` 生成 CA（`app-kai-ca.pem/.cer`）与共享叶子密钥。
 2. `adb reverse tcp:<port> tcp:<port>`，再 `settings put global http_proxy 127.0.0.1:<port>`；设备侧流量经 USB/adb 回到本机。
-3. 推送 CA 到设备。Android 7+ 且 `targetSdk>=24` 的 App 默认不信任用户 CA；有 root 时把合并后的 CA 目录 bind-mount 到 `/system/etc/security/cacerts` 与 `/apex/com.android.conscrypt/cacerts`，使系统信任库临时包含该 CA。
+3. 推送 CA 到设备，并与「安装证书」上传的手动 CA 合并。Android 7+ 且 `targetSdk>=24` 的 App 默认不信任用户 CA；有 root 时把合并后的 CA 目录 bind-mount 到 `/system/etc/security/cacerts` 与 `/apex/com.android.conscrypt/cacerts`，使系统信任库临时包含这些 CA。
 4. 可选同时启动 Frida + `universal_ssl_bypass.js`，用于绕过部分证书锁定；强 pinning 仍需专门脚本。
 
-抓到的记录包含 `method`、`url`、`host`、`status`、`ms`、请求/响应头与 Body；`proxy_endpoints` 按 host+path 聚合，`proxy_export_har` 导出 HAR 1.2。停止时 `proxy_stop` 会清空全局代理、卸载 CA bind mount、删除临时证书并移除 reverse；重启目标 App 后 CA 生效。
+抓到的记录包含 `method`、`url`、`host`、`status`、`ms`、请求/响应头与 Body；`proxy_endpoints` 按 host+path 聚合，`proxy_export_har` 导出 HAR 1.2。通过「控制台 → 安装证书」上传的 Burp/Yakit CA 保存在 `/data/local/tmp/appkai-user-certs`，每次重建信任库时与代理 CA 合并。停止代理只卸载代理 CA，手动证书继续挂载；设备重启后挂载失效，需重新安装。`proxy_stop` 会清空全局代理、移除 reverse，并在没有手动证书时卸载 bind mount 与清理暂存目录。
 
 > 仅对已授权设备/应用使用。无 root 的模拟器只能写入用户 CA，Android 14+ 目标可能仍不信任；此时需 root 或改用 Frida 绕过。
 
@@ -895,7 +902,8 @@ app-kai/
 - MCP 子进程 `initialize` / `tools/list` / `tools/call` 的真实 JSON-RPC 往返，以及 HTTP `/health`、`/mcp` 往返。
 - MuMu 动态端口解析与 Qt 环境隔离。
 - jadx 部分反编译（退出码非 0 但已生成 `.java`）不丢结果。
-- GUI 9 页构建、主题切换、MCP 命令与客户端 JSON 配置生成。
+- CA 证书 PEM/DER/多证书解析、系统双路径 bind mount、无 root 用户库回退、停止代理后保留手动证书。
+- GUI 9 页构建、主题切换、证书安装按钮状态、MCP 命令与客户端 JSON 配置生成。
 
 GUI 冒烟测试使用 Qt offscreen 平台，无需显示器：
 
