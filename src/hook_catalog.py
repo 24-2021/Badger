@@ -17,10 +17,15 @@ _BUILTINS: Dict[str, Dict[str, str]] = {
         "category": "TLS",
         "description": "TrustManager / OkHttp CertificatePinner / HostnameVerifier / OpenSSL 原生校验",
     },
+    "anti_emulator.js": {
+        "title": "模拟器检测绕过",
+        "category": "反检测",
+        "description": "伪装 Build/SystemProperties/电话标识，隐藏模拟器文件与包（Java + native）",
+    },
     "root_bypass.js": {
         "title": "Root 检测绕过",
         "category": "反检测",
-        "description": "隐藏 su/Magisk 路径、伪装 Build 属性、拦截 root 包查询",
+        "description": "隐藏 su/Magisk/KernelSU 路径与包、伪装 Build 属性、拦截 root 命令",
     },
     "anti_debug.js": {
         "title": "反调试绕过",

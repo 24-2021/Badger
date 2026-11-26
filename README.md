@@ -47,7 +47,7 @@
 - **控制台**：ADB 路径自动检测/手填、主动连接 ADB（主机:端口）、设备列表、Frida 连接、Spawn/Attach 会话、PID 与前台 Activity、frida-server 状态与一键部署。
 - **证书安装**：导入 Burp/Yakit 的 PEM/CRT/CER/DER，安装到 Android 系统信任库；无 root 回退用户库。侧边栏独立页面，控制台也保留快捷按钮。
 - **应用管理**：第三方/系统应用列表、版本、APK 路径、筛选、启动、强制停止、填入目标、复制包名。
-- **Hook 脚本**：11 个内置 Frida 脚本，按 TLS / 反检测 / 网络 / 数据 / 组件分类；支持自动注入勾选、即时注入、卸载、编辑。
+- **Hook 脚本**：12 个内置 Frida 脚本，按 TLS / 反检测 / 网络 / 数据 / 组件分类；支持自动注入勾选、即时注入、卸载、编辑。
 - **脚本编辑器**：内置与自定义脚本编辑、新建、保存、另存为、Ctrl+S、运行到当前会话。
 - **API 捕获**：OkHttp 请求/响应完整捕获；HttpURLConnection 记录 URL/状态；表格 + 详情、cURL 复制、JSON 导出。
 - **捕获页证书入口**：「API 捕获」页可直接生成并安装 Badger CA、导出 PEM/CER、导入 Burp/Yakit 证书，也可勾选「注入 SSL 绕过」对控制台所选包名注入 Frida 脚本。
@@ -242,14 +242,14 @@ python main.py
 
 ![Hook 脚本与自动注入](docs/screenshots/03-hooks.png)
 
-1. 进入「Hook 脚本」，共 11 个内置脚本，按 TLS、反检测、网络、数据、组件分类。
+1. 进入「Hook 脚本」，共 12 个内置脚本，按 TLS、反检测、网络、数据、组件分类。
 2. 抓 API 的最小组合是 `http_trace.js` + `universal_ssl_bypass.js`；需要看本地存储时再加
    `sharedprefs_trace.js` 或 `sqlite_trace.js`。
 3. 勾选「自动注入」列，脚本会在下一次启动会话时加载；不勾选也可以在会话建立后逐脚本
    注入、卸载。
 4. 不要一次勾选全部脚本。反调试、Native IO、SharedPreferences 读取等 Hook 可能改变
    目标行为或触发崩溃；优先保留与当前问题直接相关的脚本。
-5. 目标启动即崩溃时，先取消 `anti_debug.js`、`native_io.js`、`sharedprefs_trace.js`，
+5. 目标启动即崩溃时，先取消 `anti_debug.js`、`anti_emulator.js`、`native_io.js`、`sharedprefs_trace.js`，
    再逐个加回定位冲突。
 
 ### 4. 启动 Frida 会话
@@ -821,7 +821,8 @@ MCP 调用示例：
 | 脚本 | 作用 |
 |---|---|
 | `universal_ssl_bypass.js` | TrustManager / OkHttp CertificatePinner / HostnameVerifier / OpenSSL 校验绕过 |
-| `root_bypass.js` | su/Magisk 路径、Build 属性、root 包查询隐藏 |
+| `anti_emulator.js` | Build/SystemProperties/电话标识伪装，模拟器文件与包隐藏（含 native 属性） |
+| `root_bypass.js` | su/Magisk/KernelSU 路径与包隐藏、Build 属性伪装、root 命令拦截 |
 | `anti_debug.js` | `isDebuggerConnected` / `waitForDebugger` / 调试属性 |
 | `http_trace.js` | OkHttp 完整请求响应；HttpURLConnection 记录 |
 | `ssl_plaintext.js` | `SSL_read` / `SSL_write` 明文（Flutter/Cronet/BoringSSL） |
@@ -833,6 +834,8 @@ MCP 调用示例：
 | `intent_trace.js` | Activity/Service/Broadcast Intent |
 
 脚本的 `send({type: ...})` 消息会进入运行日志或 API 捕获。自定义脚本放入 `hook_scripts/` 即会自动出现在列表。
+
+反模拟器/Root 脚本只处理设备本地检测，无法绕过服务端 Play Integrity / SafetyNet 判定；模拟器上伪装 `Build` 不等于可运行 ARM 原生库，ABI 字段刻意未改。
 
 ## 自定义扫描规则
 
