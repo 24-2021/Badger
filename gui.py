@@ -13,7 +13,9 @@ import time
 import traceback
 import urllib.request
 from datetime import datetime
+from http.client import responses as HTTP_REASONS
 from typing import List
+from urllib.parse import urlsplit
 
 from PySide6.QtCore import QStandardPaths, QTimer, Qt, QUrl
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QShortcut
@@ -1115,9 +1117,9 @@ class App(QMainWindow):
         self._capture_detail = QPlainTextEdit()
         self._capture_detail.setReadOnly(True)
         self._capture_detail.setFont(mono_font())
-        self._capture_detail.setPlaceholderText("选择一条请求查看完整头部与 Body")
+        self._capture_detail.setPlaceholderText("选择一条请求查看完整请求包、响应包、头部与 Body")
         split.addWidget(self._capture_detail)
-        split.setSizes([300, 260])
+        split.setSizes([280, 420])
         lay.addWidget(split, 1)
 
         hint = make_label(
@@ -3396,8 +3398,12 @@ class App(QMainWindow):
             "status": event.get("status", ""),
             "ms": event.get("ms", 0),
             "source": str(event.get("source", "okhttp")),
+            "req_version": str(event.get("req_version", "HTTP/1.1")),
+            "req_target": str(event.get("req_target", "")),
             "req_headers": str(event.get("req_headers", "")),
             "req_body": str(event.get("req_body", "")),
+            "resp_version": str(event.get("resp_version", "HTTP/1.1")),
+            "resp_reason": str(event.get("resp_reason", "")),
             "resp_headers": str(event.get("resp_headers", "")),
             "resp_body": str(event.get("resp_body", "")),
             "error": str(event.get("error", "")),
@@ -3470,25 +3476,74 @@ class App(QMainWindow):
         self._capture_detail.setPlainText(self._format_capture(record))
 
     @staticmethod
+    def _capture_request_target(record: dict) -> str:
+        target = str(record.get("req_target") or "").strip()
+        if target:
+            return target
+        parsed = urlsplit(str(record.get("url", "")))
+        path = parsed.path or "/"
+        if parsed.query:
+            path += "?" + parsed.query
+        return path
+
+    @staticmethod
+    def _raw_http_packet(record: dict, response: bool = False) -> str:
+        if response:
+            try:
+                status = int(record.get("status", 0) or 0)
+            except (TypeError, ValueError):
+                status = 0
+            if status <= 0:
+                return ""
+            version = str(record.get("resp_version") or "HTTP/1.1")
+            reason = str(record.get("resp_reason") or HTTP_REASONS.get(status, ""))
+            start = f"{version} {status} {reason}".rstrip()
+            headers = record.get("resp_headers", "")
+            body = record.get("resp_body", "")
+        else:
+            version = str(record.get("req_version") or "HTTP/1.1")
+            start = f"{record.get('method', 'GET')} {App._capture_request_target(record)} {version}"
+            headers = record.get("req_headers", "")
+            body = record.get("req_body", "")
+        lines = [start]
+        header_text = str(headers or "").replace("\r\n", "\n").strip("\n")
+        if header_text:
+            lines.extend(header_text.split("\n"))
+        lines.append("")
+        if body:
+            lines.append(str(body))
+        return "\n".join(lines)
+
+    @staticmethod
     def _format_capture(record: dict) -> str:
+        request_packet = App._raw_http_packet(record)
+        response_packet = App._raw_http_packet(record, response=True)
         parts = [
+            "── 概要 ──",
             f"{record.get('method', '')} {record.get('url', '')}",
             f"状态: {record.get('status', '')}    耗时: {record.get('ms', 0)} ms    来源: {record.get('source', '')}",
+            "包视图: 由捕获字段重建；Body 可能已解压或截断",
         ]
         if record.get("error"):
             parts += ["", "── 错误 ──", str(record.get("error"))]
         parts += [
             "",
+            "── 请求包（重建） ──",
+            request_packet or "(空)",
+            "",
             "── 请求头 ──",
             record.get("req_headers", "") or "(空)",
             "",
-            "── 请求体 ──",
+            "── 请求正文 / 请求体 ──",
             record.get("req_body", "") or "(空)",
+            "",
+            "── 响应包（重建） ──",
+            response_packet or "(未收到响应)",
             "",
             "── 响应头 ──",
             record.get("resp_headers", "") or "(空)",
             "",
-            "── 响应体 ──",
+            "── 响应正文 / 响应体 ──",
             record.get("resp_body", "") or "(空)",
         ]
         return "\n".join(parts)

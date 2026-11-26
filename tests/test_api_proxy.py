@@ -102,6 +102,9 @@ def test_http_proxy_captures_request_and_endpoints(tmp_path):
         assert b'"ok": true' in response
         assert records and records[0]["method"] == "GET"
         assert records[0]["status"] == 200
+        assert records[0]["req_version"] == "HTTP/1.1"
+        assert records[0]["req_target"].endswith("/api/user?x=1")
+        assert records[0]["resp_reason"] == "OK"
         assert "/api/user" in records[0]["url"]
         endpoints = proxy.endpoints()
         assert endpoints[0]["endpoint"].endswith("127.0.0.1:%d/api/user" % port)

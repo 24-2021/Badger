@@ -47,6 +47,36 @@ def test_main_window_builds_all_pages(monkeypatch, tmp_path):
         window._show("capture")
         assert window._capture_table.item(0, 3).text() == "ERR"
         assert "TLS handshake failed" in window._format_capture(window._captures[0])
+        window._on_http(
+            {
+                "kind": "http",
+                "source": "proxy",
+                "method": "POST",
+                "url": "https://api.example.com/v1/login?x=1",
+                "status": 201,
+                "ms": 12,
+                "req_version": "HTTP/1.1",
+                "req_target": "/v1/login?x=1",
+                "req_headers": "Host: api.example.com\r\nContent-Type: application/json",
+                "req_body": '{"user":"alice"}',
+                "resp_version": "HTTP/1.1",
+                "resp_reason": "Created",
+                "resp_headers": "Content-Type: application/json",
+                "resp_body": '{"ok":true}',
+            }
+        )
+        detail = window._format_capture(window._captures[0])
+        assert "── 请求包（重建） ──" in detail
+        assert "POST /v1/login?x=1 HTTP/1.1" in detail
+        assert "── 请求头 ──" in detail
+        assert "Host: api.example.com" in detail
+        assert "── 请求正文 / 请求体 ──" in detail
+        assert '{"user":"alice"}' in detail
+        assert "── 响应包（重建） ──" in detail
+        assert "HTTP/1.1 201 Created" in detail
+        assert "── 响应头 ──" in detail
+        assert "── 响应正文 / 响应体 ──" in detail
+        assert '{"ok":true}' in detail
         assert window._avd_combo is not None
         assert not window._btn_save_source.isEnabled()
         assert "mcp_server.py" in window._mcp_cmd.text()

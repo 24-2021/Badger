@@ -558,7 +558,14 @@ class ApiProxy:
             tls = context.wrap_socket(client, server_side=True)
         except (ssl.SSLError, OSError) as exc:
             self._publish(
-                _record_error("CONNECT", f"https://{host}:{port}/", host, port, "TLS handshake with client failed: " + str(exc))
+                _record_error(
+                    "CONNECT",
+                    f"https://{host}:{port}/",
+                    host,
+                    port,
+                    "TLS handshake with client failed: " + str(exc),
+                    req_target=target,
+                )
             )
             return
         tls.settimeout(30.0)
@@ -568,7 +575,16 @@ class ApiProxy:
             if request is not None:
                 self._serve(tls, request, "https", host, port)
         except (OSError, ssl.SSLError, ProxyError, ValueError) as exc:
-            self._publish(_record_error("CONNECT", f"https://{host}:{port}/", host, port, str(exc)))
+            self._publish(
+                _record_error(
+                    "CONNECT",
+                    f"https://{host}:{port}/",
+                    host,
+                    port,
+                    str(exc),
+                    req_target=target,
+                )
+            )
         finally:
             try:
                 tls.close()
@@ -689,8 +705,12 @@ class ApiProxy:
                     "host": host,
                     "status": status,
                     "ms": elapsed,
+                    "req_version": request.version,
+                    "req_target": request.target,
                     "req_headers": _safe_text(_header_text(request.headers), 16384),
                     "req_body": _decode_body(request.body, request.headers, 65536),
+                    "resp_version": "HTTP/1.1",
+                    "resp_reason": reason,
                     "resp_headers": _safe_text(_header_text(headers), 16384),
                     "resp_body": _decode_body(body, headers, 131072),
                 }
@@ -705,6 +725,8 @@ class ApiProxy:
                     str(exc),
                     req_headers=_header_text(request.headers),
                     req_body=_decode_body(request.body, request.headers, 65536),
+                    req_version=request.version,
+                    req_target=request.target,
                 )
             )
             try:
@@ -810,6 +832,8 @@ def _record_error(
     error: str,
     req_headers: str = "",
     req_body: str = "",
+    req_version: str = "HTTP/1.1",
+    req_target: str = "",
 ) -> dict:
     parsed = urlsplit(url)
     return {
@@ -824,8 +848,12 @@ def _record_error(
         "host": host,
         "status": 0,
         "ms": 0,
+        "req_version": req_version,
+        "req_target": req_target,
         "req_headers": req_headers,
         "req_body": req_body,
+        "resp_version": "HTTP/1.1",
+        "resp_reason": "",
         "resp_headers": "",
         "resp_body": "",
         "error": error,
