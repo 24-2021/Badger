@@ -288,17 +288,34 @@ class _CertAdb:
         self.upload_names = []
         self.proxy_names = []
         self.uploaded = {}
+        self.mounted = set()
 
     def shell(self, command, timeout=None):
         self.commands.append(command)
         if command == "id -u":
             return "0" if self.root else "2000"
+        if command.startswith("mount --bind "):
+            parts = command.split()
+            if len(parts) >= 4:
+                self.mounted.add(parts[-1])
+            return ""
+        if command.startswith("umount "):
+            self.mounted.discard(command.split()[-1])
+            return ""
+        if command.startswith("cat /proc/self/mountinfo"):
+            return "\n".join(
+                f"1 1 0:1 / {store} rw - none {CA_STAGE_DIR} rw"
+                for store in sorted(self.mounted)
+            )
         if command.startswith("ls "):
             if CA_UPLOAD_DIR in command:
                 return "\n".join(self.upload_names)
             if CA_PROXY_DIR in command:
                 return "\n".join(self.proxy_names)
-            for name in self.upload_names + self.proxy_names:
+            names = self.upload_names + self.proxy_names
+            if command.startswith("ls -1 "):
+                return "\n".join(names)
+            for name in names:
                 if command.rstrip().endswith(name) or f"/{name} " in command:
                     return name + "\n"
             return ""
@@ -364,6 +381,8 @@ def test_install_certificate_bind_mounts_system_and_apex(tmp_path):
 
     expected_name = subject_hash_old(der) + ".0"
     assert result["installed"] is True
+    assert result["trusted"] is True
+    assert result["store_kind"] == "system"
     assert result["count"] == 1
     assert "/system/etc/security/cacerts" in result["store"]
     assert "/apex/com.android.conscrypt/cacerts" in result["store"]
@@ -389,6 +408,8 @@ def test_install_certificate_falls_back_to_user_store_without_root(tmp_path):
         session.close()
 
     assert result["installed"] is True
+    assert result["trusted"] is False
+    assert result["store_kind"] == "user"
     assert result["store"] == "user"
     assert any(command.startswith("su -c ") for command in adb.commands)
     assert "targetSdk>=24" in result["detail"]
@@ -418,5 +439,28 @@ def test_rebuild_ca_store_keeps_uploaded_and_proxy_certificates(tmp_path):
         assert not any(
             command.startswith(f"cp {CA_PROXY_DIR}/*.0") for command in adb.commands
         )
+    finally:
+        session.close()
+
+
+def test_proxy_ca_info_and_export(tmp_path):
+    session = AutomationSession(
+        adb_path=sys.executable, analysis_dir=str(tmp_path / "analysis")
+    )
+    try:
+        info = session.proxy_ca_info()
+        assert os.path.isfile(info["cert"])
+        assert os.path.isfile(info["der"])
+        assert info["hash"]
+        assert info["fingerprint"]
+
+        pem = session.proxy_export_ca(str(tmp_path / "exported.pem"))
+        assert pem["format"] == "pem"
+        assert os.path.isfile(pem["path"])
+
+        der = session.proxy_export_ca(str(tmp_path / "exported"))
+        assert der["format"] == "der"
+        assert der["path"].endswith(".cer")
+        assert os.path.isfile(der["path"])
     finally:
         session.close()

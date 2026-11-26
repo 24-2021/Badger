@@ -28,6 +28,25 @@ def test_main_window_builds_all_pages(monkeypatch, tmp_path):
             assert window._stack.currentWidget() is not None
             assert window._page_map[key] is not None
         assert window._btn_install_cert_page is not None
+        assert window._btn_proxy_ca_install is not None
+        assert window._btn_proxy_ca_export is not None
+        assert window._proxy_bypass is not None
+        assert window._proxy_ca_state.text() == "CA: 未生成"
+        window._on_http(
+            {
+                "kind": "http",
+                "source": "proxy",
+                "time": "00:00:00",
+                "method": "CONNECT",
+                "url": "https://example.com:443/",
+                "status": 0,
+                "ms": 0,
+                "error": "TLS handshake failed",
+            }
+        )
+        window._show("capture")
+        assert window._capture_table.item(0, 3).text() == "ERR"
+        assert "TLS handshake failed" in window._format_capture(window._captures[0])
         assert window._avd_combo is not None
         assert not window._btn_save_source.isEnabled()
         assert "mcp_server.py" in window._mcp_cmd.text()

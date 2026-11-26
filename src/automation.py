@@ -23,7 +23,7 @@ from collections import deque
 from typing import Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
 from .adb import Adb, AdbError, PackageInfo, find_adb, valid_package
-from .api_proxy import ApiProxy, ProxyError
+from .api_proxy import ApiProxy, CertificateAuthority, ProxyError
 from .pure_x509 import subject_hash_old as _subject_hash_old
 from .apk_analysis import (
     AnalysisResult,
@@ -889,6 +889,11 @@ class AutomationSession:
         adb = self._ensure_device()
         if self.proxy is not None:
             self.proxy_stop()
+        # adb root may restart adbd and clear reverse forwards.  Obtain root
+        # before creating the reverse tunnel, and verify it again after CA
+        # installation below.
+        if install_ca:
+            self._root_available(adb)
         proxy = ApiProxy(
             port=int(port),
             ca_dir=os.path.join(self.analysis_dir, "proxy"),
@@ -903,8 +908,9 @@ class AutomationSession:
         reverse_ok = False
         reverse_error = ""
         try:
-            adb.run("reverse", f"tcp:{proxy.port}", f"tcp:{proxy.port}", timeout=20)
-            reverse_ok = True
+            reverse_ok = self._ensure_reverse(adb, proxy.port)
+            if not reverse_ok:
+                reverse_error = "adb reverse 未出现在 --list 输出中"
         except AdbError as exc:
             reverse_error = str(exc)
 
@@ -925,6 +931,24 @@ class AutomationSession:
         ca_info: Dict[str, object] = {"installed": False}
         if install_ca:
             ca_info = self._install_proxy_ca(adb, proxy.ca.der_path)
+            # _install_proxy_ca can invoke adb root (restarting adbd) on a
+            # device that was not rooted yet; a restart silently drops every
+            # reverse forward.  Re-create it and re-check the global proxy.
+            try:
+                reverse_ok = self._ensure_reverse(adb, proxy.port)
+                if not reverse_ok:
+                    reverse_error = "安装 CA 后 adb reverse 丢失且无法恢复"
+            except AdbError as exc:
+                reverse_ok = False
+                reverse_error = str(exc)
+            if not reverse_ok:
+                self.proxy_stop()
+                raise AutomationError(reverse_error)
+            if set_proxy:
+                try:
+                    adb.shell(f"settings put global http_proxy 127.0.0.1:{proxy.port}", timeout=20)
+                except AdbError as exc:
+                    proxy_error = str(exc)
 
         frida_info: Dict[str, object] = {}
         if package and bypass_ssl:
@@ -1007,6 +1031,58 @@ class AutomationSession:
         status["endpoints"] = len(self.proxy.endpoints())
         return status
 
+    def _proxy_ca(self) -> CertificateAuthority:
+        if self.proxy is not None:
+            return self.proxy.ca
+        return CertificateAuthority(os.path.join(self.analysis_dir, "proxy"))
+
+    def proxy_ca_info(self) -> Dict[str, object]:
+        """Return (and lazily generate) the local proxy CA used for HTTPS."""
+        ca = self._proxy_ca()
+        return {
+            "cert": ca.cert_path,
+            "der": ca.der_path,
+            "hash": _subject_hash_old(ca.cert_der),
+            "fingerprint": ca.ca_id,
+            "subject": "Badger Local CA",
+            "active": bool(self._proxy_active and self.proxy is not None),
+        }
+
+    def proxy_install_ca(self) -> Dict[str, object]:
+        """Install the Badger proxy CA into the device trust store."""
+        adb = self._ensure_device()
+        ca = self._proxy_ca()
+        result = self._install_proxy_ca(adb, ca.der_path)
+        result["cert"] = ca.cert_path
+        result["der"] = ca.der_path
+        result["hash"] = _subject_hash_old(ca.cert_der)
+        result["fingerprint"] = ca.ca_id
+        return result
+
+    def proxy_export_ca(self, path: str = "") -> Dict[str, object]:
+        """Export the proxy CA as PEM or DER based on the target suffix."""
+        ca = self._proxy_ca()
+        target = os.path.abspath(path.strip()) if path.strip() else os.path.join(
+            self.analysis_dir, "badger-ca.cer"
+        )
+        os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+        if target.lower().endswith((".pem", ".crt")):
+            with open(ca.cert_path, "rb") as source, open(target, "wb") as handle:
+                handle.write(source.read())
+            fmt = "pem"
+        else:
+            if not target.lower().endswith(".cer"):
+                target += ".cer"
+            with open(ca.der_path, "rb") as source, open(target, "wb") as handle:
+                handle.write(source.read())
+            fmt = "der"
+        return {
+            "path": target,
+            "format": fmt,
+            "hash": _subject_hash_old(ca.cert_der),
+            "fingerprint": ca.ca_id,
+        }
+
     def proxy_endpoints(self) -> Dict[str, object]:
         if self.proxy is None:
             return {"endpoints": [], "count": 0, "active": False}
@@ -1079,6 +1155,23 @@ class AutomationSession:
         except AdbError:
             return False
 
+    @staticmethod
+    def _reverse_present(adb: Adb, port: int) -> bool:
+        try:
+            listing = adb.run("reverse", "--list", timeout=10)
+        except AdbError:
+            return False
+        return f"tcp:{int(port)}" in listing
+
+    def _ensure_reverse(self, adb: Adb, port: int) -> bool:
+        if self._reverse_present(adb, port):
+            return True
+        try:
+            adb.run("reverse", f"tcp:{int(port)}", f"tcp:{int(port)}", timeout=20)
+        except AdbError:
+            return False
+        return self._reverse_present(adb, port)
+
     def _rebuild_ca_store(self, adb: Adb, include_proxy: bool) -> Dict[str, object]:
         """Rebuild and bind-mount one trust store containing all custom CAs.
 
@@ -1119,19 +1212,33 @@ class AutomationSession:
                 if files:
                     adb.shell(f"cp {directory}/*.0 {CA_STAGE_DIR}/ 2>/dev/null || true", timeout=30)
             adb.shell(f"chmod 644 {CA_STAGE_DIR}/*.0 2>/dev/null || true", timeout=20)
+            # Files copied into /data/local/tmp get shell_data_file.  Chrome
+            # and system_app are denied reading that label when SELinux is
+            # enforcing, so match the stock trust-store label before mounting.
+            adb.shell(
+                f"chcon u:object_r:system_file:s0 {CA_STAGE_DIR} {CA_STAGE_DIR}/*.0 "
+                "2>/dev/null || true",
+                timeout=20,
+            )
         except AdbError as exc:
             return {"active": False, "mounted": [], "detail": f"准备证书目录失败: {exc}"}
 
-        names = [os.path.basename(item) for item in uploads + proxies]
-        verify_name = names[0] if names else ""
+        names = []
+        for item in uploads + proxies:
+            name = os.path.basename(item)
+            if name and name not in names:
+                names.append(name)
         mounted: List[str] = []
         for store in CA_SYSTEM_STORES:
             try:
                 adb.shell(f"mount --bind {CA_STAGE_DIR} {store}", timeout=20)
-                check = adb.shell(f"ls {store}/{verify_name} 2>/dev/null || true", timeout=10)
+                listing = adb.shell(f"ls -1 {store} 2>/dev/null || true", timeout=10)
+                live = store in self._ca_mounts(adb)
             except AdbError:
-                check = ""
-            if verify_name and verify_name in check:
+                listing = ""
+                live = False
+            present = set(line.strip() for line in listing.splitlines() if line.strip())
+            if live and names and all(name in present for name in names):
                 mounted.append(store)
 
         if not mounted:
@@ -1246,7 +1353,9 @@ class AutomationSession:
                     item["store"] = ",".join(store.get("mounted", []))
                 return {
                     "installed": True,
+                    "trusted": True,
                     "store": ",".join(store.get("mounted", [])),
+                    "store_kind": "system",
                     "certificates": entries,
                     "count": len(entries),
                     "detail": detail,
@@ -1266,13 +1375,16 @@ class AutomationSession:
                 detail = f"{detail}；系统挂载失败: {store_error}"
             return {
                 "installed": True,
+                "trusted": False,
                 "store": "user",
+                "store_kind": "user",
                 "certificates": entries,
                 "count": len(entries),
                 "detail": detail,
             }
         return {
             "installed": False,
+            "trusted": False,
             "store": "",
             "certificates": entries,
             "count": len(entries),
@@ -1301,13 +1413,16 @@ class AutomationSession:
             if store.get("active"):
                 return {
                     "installed": True,
+                    "trusted": True,
                     "store": ",".join(store.get("mounted", [])),
+                    "store_kind": "system",
                     "name": hash_name,
                     "detail": "系统信任库已临时挂载；重启目标 App 后生效，"
                     "停止代理会卸载 Badger CA，手动安装的证书会保留。",
                 }
             return {
                 "installed": False,
+                "trusted": False,
                 "name": hash_name,
                 "detail": str(store.get("detail", "root 可用但 bind mount 失败")),
             }
@@ -1316,12 +1431,15 @@ class AutomationSession:
         if user.get("installed"):
             return {
                 "installed": True,
+                "trusted": False,
                 "store": "user",
+                "store_kind": "user",
                 "name": hash_name,
                 "detail": str(user.get("detail", "")),
             }
         return {
             "installed": False,
+            "trusted": False,
             "name": hash_name,
             "detail": str(user.get("detail", "无法写入系统/用户 CA 库")),
         }

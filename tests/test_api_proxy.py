@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import ssl
 import threading
@@ -166,3 +167,19 @@ def test_export_har_writes_entries(tmp_path):
         data = json.load(handle)
     assert data["log"]["entries"][0]["request"]["url"].endswith("/v1/items?a=1")
     assert data["log"]["entries"][0]["response"]["status"] == 200
+
+
+def test_leaf_cache_is_scoped_to_ca_and_rotates(tmp_path):
+    first = CertificateAuthority(str(tmp_path))
+    first_ca = first.cert_der
+    first_leaf, _ = first.leaf_for("example.com")
+    assert os.path.isfile(first_leaf)
+
+    for name in ("badger-ca.pem", "badger-ca.key", "badger-ca.cer", "leaf-shared.key"):
+        os.remove(tmp_path / name)
+
+    second = CertificateAuthority(str(tmp_path))
+    assert second.cert_der != first_ca
+    second_leaf, _ = second.leaf_for("example.com")
+    assert second_leaf != first_leaf
+    assert os.path.isfile(second_leaf)

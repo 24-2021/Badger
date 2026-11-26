@@ -94,9 +94,11 @@ class CertificateAuthority:
         self._cache: Dict[str, Tuple[str, str]] = {}
         self._lock = threading.Lock()
         self.cert_der: bytes = b""
+        self.ca_id: str = ""
         self.key: pure_x509.RSAKey
         self.leaf_key: pure_x509.RSAKey
         self._load_or_create()
+        self.ca_id = hashlib.sha256(self.cert_der).hexdigest()[:12]
 
     def _load_or_create(self) -> None:
         leaf_key_path = os.path.join(self.directory, "leaf-shared.key")
@@ -135,7 +137,7 @@ class CertificateAuthority:
             if cached and all(os.path.isfile(path) for path in cached):
                 return cached
 
-            token = hashlib.sha256(host.encode("utf-8")).hexdigest()[:20]
+            token = hashlib.sha256(f"{self.ca_id}:{host}".encode("utf-8")).hexdigest()[:20]
             cert_path = os.path.join(self.directory, f"leaf-{token}.pem")
             key_path = os.path.join(self.directory, "leaf-shared.key")
             if not os.path.isfile(cert_path):

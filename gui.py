@@ -749,6 +749,7 @@ class App(QMainWindow):
             "Android 14+ 的系统证书库位于 APEX；有 root 时会同时挂载 /system 与 /apex 两个路径。",
             "无 root 设备只能写入用户证书库，targetSdk >= 24 的应用可能不信任；优先使用带 root 的模拟器。",
             "安装后重启目标 App 生效；模拟器重启后挂载失效，需要重新安装。",
+            "Android 会在进程启动时缓存信任锚；已运行的应用（包括 Chrome）必须先强制停止再启动。",
             "代理运行中安装的证书会与 Badger 代理 CA 合并，停止代理不会删除手动安装的证书。",
         ]:
             label = make_label("• " + text, cls="muted")
@@ -1055,6 +1056,34 @@ class App(QMainWindow):
         bar_lay.addWidget(make_button("清空", self._clear_captures, cls="danger"))
         lay.addWidget(bar)
 
+        cert_bar = make_card()
+        cert_lay = QHBoxLayout(cert_bar)
+        cert_lay.setContentsMargins(14, 10, 14, 10)
+        cert_lay.setSpacing(8)
+        cert_lay.addWidget(make_label("代理证书", cls="muted"))
+        self._proxy_ca_state = make_label("CA: 未生成", cls="muted")
+        cert_lay.addWidget(self._proxy_ca_state)
+        self._btn_proxy_ca_install = make_button(
+            "生成并安装 CA", self._proxy_ca_install, cls="primary"
+        )
+        self._btn_proxy_ca_install.setToolTip(
+            "生成 Badger 本地 CA 并安装到系统信任库；HTTPS 抓包需要此步骤"
+        )
+        cert_lay.addWidget(self._btn_proxy_ca_install)
+        self._btn_proxy_ca_export = make_button("导出 CA", self._proxy_ca_export)
+        self._btn_proxy_ca_export.setToolTip("导出 PEM / CER，可交给其他设备或手动安装")
+        cert_lay.addWidget(self._btn_proxy_ca_export)
+        cert_lay.addWidget(make_button("导入证书", self._install_ca_certificate))
+        cert_lay.addWidget(make_button("证书页", lambda: self._show("certs")))
+        cert_lay.addStretch()
+        self._proxy_bypass = QCheckBox("注入 SSL 绕过")
+        self._proxy_bypass.setToolTip(
+            "对控制台所选包名注入 universal_ssl_bypass.js；用于证书锁定（pinning）"
+            "或 targetSdk>=24 的用户证书限制，需要 Frida"
+        )
+        cert_lay.addWidget(self._proxy_bypass)
+        lay.addWidget(cert_bar)
+
         split = QSplitter(Qt.Orientation.Vertical)
         self._capture_table = QTableWidget(0, 6)
         self._capture_table.setHorizontalHeaderLabels(["时间", "方法", "URL", "状态", "耗时", "来源"])
@@ -1084,9 +1113,13 @@ class App(QMainWindow):
         lay.addWidget(split, 1)
 
         hint = make_label(
-            "提示：OkHttp 请求由 http_trace.js 捕获；URLConnection 只捕获响应流。",
+            "提示：系统代理只能捕获遵守 HTTP 代理的流量；安装 CA 后 HTTPS 才能解密。"
+            "已运行的应用会缓存旧信任库，需强制停止后重启（Chrome 也要重启）。"
+            "证书锁定（pinning）的应用需勾选「注入 SSL 绕过」并选择目标包名。"
+            "QUIC/HTTP3、原始 socket 不会经过代理。",
             cls="muted",
         )
+        hint.setWordWrap(True)
         lay.addWidget(hint)
 
         self._stack.addWidget(page)
@@ -2934,6 +2967,26 @@ class App(QMainWindow):
                     if cert_busy
                     else ("选择证书并安装" if name == "_btn_install_cert_page" else "安装证书")
                 )
+        ca_busy = "proxy_ca_install" in busy or "proxy_ca_export" in busy
+        if hasattr(self, "_btn_proxy_ca_install"):
+            self._btn_proxy_ca_install.setEnabled(
+                online
+                and not active
+                and not proxy_busy
+                and not ca_busy
+                and "start" not in busy
+                and not server_busy
+            )
+            self._btn_proxy_ca_install.setText(
+                "安装中…" if "proxy_ca_install" in busy else "生成并安装 CA"
+            )
+        if hasattr(self, "_btn_proxy_ca_export"):
+            self._btn_proxy_ca_export.setEnabled(not ca_busy)
+            self._btn_proxy_ca_export.setText(
+                "导出中…" if "proxy_ca_export" in busy else "导出 CA"
+            )
+        if hasattr(self, "_proxy_bypass"):
+            self._proxy_bypass.setEnabled(not active and "proxy_start" not in busy)
         if hasattr(self, "_cert_page_status"):
             if not online:
                 self._cert_page_status.setText("请先在控制台连接在线设备。")
@@ -3313,11 +3366,12 @@ class App(QMainWindow):
             "req_body": str(event.get("req_body", "")),
             "resp_headers": str(event.get("resp_headers", "")),
             "resp_body": str(event.get("resp_body", "")),
+            "error": str(event.get("error", "")),
         }
         self._captures.insert(0, record)
-        if len(self._captures) > 500:
+        if len(self._captures) > 2000:
             self._captures.pop()
-            if self._capture_table.rowCount() > 500:
+            if self._capture_table.rowCount() > 2000:
                 self._capture_table.removeRow(self._capture_table.rowCount() - 1)
         needle = self._capture_filter.text().strip().lower()
         haystack = f"{record['method']} {record['url']} {record['source']}".lower()
@@ -3328,18 +3382,23 @@ class App(QMainWindow):
 
     def _fill_capture_row(self, row: int, record: dict) -> None:
         status = str(record.get("status", ""))
+        if record.get("error") and (not status or status == "0"):
+            status = "ERR"
         values = [
             record["time"], record["method"], record["url"], status,
             f"{record['ms']} ms" if record.get("ms") else "-", record["source"],
         ]
         for col, value in enumerate(values):
             item = QTableWidgetItem(value)
-            item.setToolTip(value)
+            item.setToolTip(value if col != 3 else (record.get("error") or value))
             if col == 0:
                 item.setData(Qt.ItemDataRole.UserRole, record)
             self._capture_table.setItem(row, col, item)
         status_item = self._capture_table.item(row, 3)
         if status_item:
+            if status == "ERR":
+                status_item.setForeground(QBrush(QColor("#f87171")))
+                return
             try:
                 code = int(status)
             except (TypeError, ValueError):
@@ -3381,6 +3440,10 @@ class App(QMainWindow):
         parts = [
             f"{record.get('method', '')} {record.get('url', '')}",
             f"状态: {record.get('status', '')}    耗时: {record.get('ms', 0)} ms    来源: {record.get('source', '')}",
+        ]
+        if record.get("error"):
+            parts += ["", "── 错误 ──", str(record.get("error"))]
+        parts += [
             "",
             "── 请求头 ──",
             record.get("req_headers", "") or "(空)",
@@ -3449,11 +3512,11 @@ class App(QMainWindow):
         if self._api_session is not None:
             self._api_session.capture.clear()
 
-    def _proxy_worker_session(self) -> AutomationSession | None:
+    def _api_session_for(self, require_device: bool = True) -> AutomationSession:
         serial = self._serial or self._adb.serial
-        if not serial:
+        if require_device and not serial:
             self._log_add("warning", "请先选择在线设备。", "API")
-            return None
+            raise AutomationError("没有在线设备")
         if self._api_session is None:
             self._api_session = AutomationSession(
                 adb_path=self._adb.adb_path,
@@ -3461,9 +3524,86 @@ class App(QMainWindow):
                 analysis_dir=ANALYSIS_DIR,
                 on_event=self._q.put,
             )
-        elif self._api_session.serial != serial:
+        elif serial and self._api_session.serial != serial:
             self._api_session.set_serial(serial)
         return self._api_session
+
+    def _proxy_worker_session(self) -> AutomationSession | None:
+        try:
+            return self._api_session_for(require_device=True)
+        except AutomationError:
+            return None
+
+    def _proxy_ca_install(self) -> None:
+        if not self._device_online or not self._serial:
+            self._log_add("warning", "请先选择在线设备。", "CA")
+            return
+
+        def job() -> None:
+            session = self._api_session_for(require_device=True)
+            result = session.proxy_install_ca()
+            self._q.put({"kind": "proxy_ca_result", "scope": "install", "result": result})
+
+        self._submit("proxy_ca_install", job)
+
+    def _proxy_ca_export(self) -> None:
+        default = os.path.join(ANALYSIS_DIR, "badger-ca.cer")
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "导出 Badger 代理 CA",
+            default,
+            "CA 证书 (*.cer *.pem *.crt);;所有文件 (*)",
+        )
+        if not path:
+            return
+
+        def job() -> None:
+            session = self._api_session_for(require_device=False)
+            result = session.proxy_export_ca(path)
+            self._q.put({"kind": "proxy_ca_result", "scope": "export", "result": result})
+
+        self._submit("proxy_ca_export", job)
+
+    def _set_proxy_ca_state(self, ca: dict) -> None:
+        if not hasattr(self, "_proxy_ca_state"):
+            return
+        if ca.get("trusted"):
+            text = "CA: 系统信任库"
+        elif ca.get("installed"):
+            text = "CA: 仅用户库"
+        elif ca.get("detail"):
+            text = "CA: 未安装"
+        else:
+            text = "CA: 未生成"
+        self._proxy_ca_state.setText(text)
+
+    def _on_proxy_ca_result(self, event: dict) -> None:
+        result = event.get("result", {})
+        scope = event.get("scope", "")
+        if scope == "export":
+            if result.get("path"):
+                self._log_add(
+                    "success",
+                    f"代理 CA 已导出（{result.get('format', '')}）: {result.get('path')}",
+                    "CA",
+                )
+            else:
+                self._log_add("error", "代理 CA 导出失败。", "CA")
+            return
+        installed = bool(result.get("installed"))
+        trusted = bool(result.get("trusted"))
+        detail = str(result.get("detail", ""))
+        if trusted:
+            self._log_add("success", f"Badger CA 已安装到系统信任库。{detail}", "CA")
+        elif installed:
+            self._log_add(
+                "warning",
+                f"Badger CA 仅写入用户库，targetSdk>=24 应用可能不信任。{detail}",
+                "CA",
+            )
+        else:
+            self._log_add("error", f"Badger CA 安装失败: {detail}", "CA")
+        self._set_proxy_ca_state(result)
 
     def _proxy_start(self) -> None:
         try:
@@ -3476,6 +3616,12 @@ class App(QMainWindow):
             return
         self._cfg["proxy_port"] = port
         self._save_cfg()
+        package = self._package_value()
+        bypass = self._proxy_bypass.isChecked() if hasattr(self, "_proxy_bypass") else False
+        if bypass and not valid_package(package):
+            self._log_add("warning", "启用 SSL 绕过前请先在控制台选择有效包名。", "API")
+            bypass = False
+        mode = "spawn" if self._mode_combo.currentIndex() == 0 else "attach"
 
         def job() -> None:
             session = self._proxy_worker_session()
@@ -3483,10 +3629,11 @@ class App(QMainWindow):
                 return
             result = session.proxy_start(
                 port=port,
-                package="",
+                package=package if bypass else "",
+                mode=mode,
                 install_ca=True,
                 set_proxy=True,
-                bypass_ssl=False,
+                bypass_ssl=bypass,
             )
             self._q.put({"kind": "proxy_result", "scope": "proxy_start", "result": result})
 
@@ -3551,14 +3698,24 @@ class App(QMainWindow):
         if scope == "proxy_start":
             ca = result.get("ca", {})
             state = "已运行" if result.get("active") else "未运行"
-            self._proxy_state.setText(
-                f"代理: {state} · CA {'已安装' if ca.get('installed') else '未安装'}"
-            )
+            if ca.get("trusted"):
+                ca_text = "系统 CA"
+            elif ca.get("installed"):
+                ca_text = "仅用户 CA"
+            else:
+                ca_text = "CA 未安装"
+            self._proxy_state.setText(f"代理: {state} · {ca_text}")
+            self._set_proxy_ca_state(ca)
             proxy = result.get("proxy", {})
+            if ca.get("trusted"):
+                ca_hint = " CA 已安装到系统信任库。"
+            elif ca.get("installed"):
+                ca_hint = " CA 仅写入用户库，HTTPS 可能仍失败；请使用 root 或 SSL 绕过。"
+            else:
+                ca_hint = " CA 未安装，HTTPS 将失败。"
             self._log_add(
                 "success",
-                f"代理 {proxy.get('address', '')} 已启动；HAR/端点可用。"
-                + ("" if ca.get("installed") else " CA 未安装，HTTPS 可能失败。"),
+                f"代理 {proxy.get('address', '')} 已启动；HAR/端点可用。" + ca_hint,
                 "API",
             )
             hint = result.get("hint", "")
@@ -3574,6 +3731,8 @@ class App(QMainWindow):
                     "API",
                 )
             else:
+                if hasattr(self, "_proxy_ca_state"):
+                    self._proxy_ca_state.setText("CA: 未安装")
                 self._log_add("info", "代理已停止，全局代理与临时 CA 已清理。", "API")
 
     # ──────────────────────────────────────────────────────────────
@@ -4156,6 +4315,8 @@ class App(QMainWindow):
             self._on_http(event)
         elif kind == "proxy_result":
             self._on_proxy_result(event)
+        elif kind == "proxy_ca_result":
+            self._on_proxy_ca_result(event)
         elif kind == "cert_result":
             self._on_cert_result(event)
         elif kind == "script_loaded":
