@@ -1,4 +1,4 @@
-"""Shared theme, widgets and small helpers for the app-kai GUI."""
+"""Shared theme, widgets and small helpers for the Badger GUI."""
 from __future__ import annotations
 
 import html

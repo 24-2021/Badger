@@ -1,5 +1,5 @@
 /**
- * app-kai — root / environment detection bypass
+ * Badger — root / environment detection bypass
  *
  * Hides the usual su/Magisk paths, spoofs build properties used by local
  * root checks and blocks PackageManager lookups for common root packages.

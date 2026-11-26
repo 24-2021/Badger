@@ -563,7 +563,7 @@ def export_html(result: AnalysisResult, path: str) -> None:
         )
     content = f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
-<title>app-kai 报告 — {html.escape(result.package)}</title>
+<title>Badger 报告 — {html.escape(result.package)}</title>
 <style>
 body {{ font-family: -apple-system, "Segoe UI", sans-serif; background:#f6f6f8; color:#1a1a22; padding:24px; }}
 h1 {{ font-size:20px; }}
@@ -573,7 +573,7 @@ th {{ background:#eee; }}
 code {{ word-break:break-all; }}
 .meta {{ color:#666; margin-bottom:16px; }}
 </style></head><body>
-<h1>app-kai 敏感信息报告</h1>
+<h1>Badger 敏感信息报告</h1>
 <p class="meta">包名: {html.escape(result.package)} · 文件: {result.scanned_files} · 命中: {len(result.findings)} · 耗时: {result.elapsed:.1f}s</p>
 <table><thead><tr><th>级别</th><th>规则</th><th>位置</th><th>匹配</th><th>上下文</th></tr></thead>
 <tbody>{''.join(rows) or '<tr><td colspan="5">无命中</td></tr>'}</tbody></table>

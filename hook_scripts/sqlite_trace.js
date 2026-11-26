@@ -1,5 +1,5 @@
 /**
- * app-kai — SQLite tracer
+ * Badger — SQLite tracer
  *
  * Logs SQL text and bind arguments.  Results are not logged to avoid
  * dumping entire databases into the console.

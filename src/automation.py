@@ -73,9 +73,9 @@ CA_SYSTEM_STORES = (
     "/system/etc/security/cacerts",
     "/apex/com.android.conscrypt/cacerts",
 )
-CA_STAGE_DIR = "/data/local/tmp/appkai-cacerts"
-CA_UPLOAD_DIR = "/data/local/tmp/appkai-user-certs"
-CA_PROXY_DIR = "/data/local/tmp/appkai-proxy-certs"
+CA_STAGE_DIR = "/data/local/tmp/badger-cacerts"
+CA_UPLOAD_DIR = "/data/local/tmp/badger-user-certs"
+CA_PROXY_DIR = "/data/local/tmp/badger-proxy-certs"
 _PEM_CERT_RE = re.compile(
     rb"-----BEGIN (?:TRUSTED )?CERTIFICATE-----(.*?)"
     rb"-----END (?:TRUSTED )?CERTIFICATE-----",
@@ -476,7 +476,7 @@ class AutomationSession:
             adb_error = str(exc)
         emulator = find_emulator(self.emulator_path)
         return {
-            "name": "app-kai",
+            "name": "Badger",
             "version": "1.2.0",
             "adb_path": self.adb_path,
             "adb_version": adb_version,
@@ -1032,7 +1032,7 @@ class AutomationSession:
     def _ca_mounts(adb: Adb) -> List[str]:
         try:
             text = adb.shell(
-                "cat /proc/self/mountinfo 2>/dev/null | grep appkai-cacerts || true",
+                "cat /proc/self/mountinfo 2>/dev/null | grep badger-cacerts || true",
                 timeout=10,
             )
         except AdbError:
@@ -1195,7 +1195,7 @@ class AutomationSession:
         with the stock store and bind-mounted over both
         ``/system/etc/security/cacerts`` and the Android 14+ APEX store.  The
         uploaded files are kept in ``CA_UPLOAD_DIR`` so starting or stopping
-        the app-kai proxy rebuilds the same combined store instead of hiding
+        the Badger proxy rebuilds the same combined store instead of hiding
         the user's Burp/Yakit CA.
         """
         path = os.path.abspath(cert_path)
@@ -1217,7 +1217,7 @@ class AutomationSession:
 
         entries = []
         try:
-            with tempfile.TemporaryDirectory(prefix="appkai-cert-") as temp_dir:
+            with tempfile.TemporaryDirectory(prefix="badger-cert-") as temp_dir:
                 for der in certificates:
                     name = _subject_hash_old(der) + ".0"
                     if any(item["name"] == name for item in entries):
@@ -1283,7 +1283,7 @@ class AutomationSession:
         """Install the local proxy CA alongside any uploaded certificates."""
         if not os.path.isfile(der_path):
             return {"installed": False, "detail": "CA 文件不存在"}
-        hash_name = "app-kai-ca.0"
+        hash_name = "badger-ca.0"
         try:
             with open(der_path, "rb") as handle:
                 hash_name = _subject_hash_old(handle.read()) + ".0"
@@ -1304,7 +1304,7 @@ class AutomationSession:
                     "store": ",".join(store.get("mounted", [])),
                     "name": hash_name,
                     "detail": "系统信任库已临时挂载；重启目标 App 后生效，"
-                    "停止代理会卸载 app-kai CA，手动安装的证书会保留。",
+                    "停止代理会卸载 Badger CA，手动安装的证书会保留。",
                 }
             return {
                 "installed": False,
@@ -1387,7 +1387,7 @@ class AutomationSession:
             except Exception as exc:
                 self._log( "warning", f"Logcat 结束: {exc}", "Logcat")
 
-        thread = threading.Thread(target=worker, name="appkai-logcat", daemon=True)
+        thread = threading.Thread(target=worker, name="badger-logcat", daemon=True)
         self._logcat_thread = thread
         thread.start()
         time.sleep(0.3)
@@ -1511,7 +1511,7 @@ class AutomationSession:
         work = os.path.join(self.analysis_dir, "ui")
         os.makedirs(work, exist_ok=True)
         local = os.path.join(work, "window.xml")
-        remote = "/sdcard/appkai_window.xml"
+        remote = "/sdcard/badger_window.xml"
         adb.shell(f"uiautomator dump {remote}", timeout=60)
         adb.pull(remote, local, timeout=60)
         try:

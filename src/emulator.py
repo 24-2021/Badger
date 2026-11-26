@@ -1,4 +1,4 @@
-"""Android emulator discovery and lifecycle helpers for app-kai.
+"""Android emulator discovery and lifecycle helpers for Badger.
 
 The repository can host a project-local Android SDK under ``android-sdk/`` and
 AVDs under ``android-avd/``; ``scripts/setup_android.py`` downloads and creates

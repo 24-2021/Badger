@@ -1,4 +1,4 @@
-"""Local JADX installation for app-kai.
+"""Local JADX installation for Badger.
 
 The project keeps its decompiler under ``tools/jadx`` and a matching Java
 runtime under ``tools/jre17`` so APK analysis works without a system-wide
@@ -29,8 +29,8 @@ _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 def _launcher_names() -> List[str]:
     if os.name == "nt":
-        return ["jadx-appkai.cmd", "bin/jadx.bat", "bin/jadx.cmd", "jadx.bat"]
-    return ["jadx-appkai", "bin/jadx"]
+        return ["jadx-badger.cmd", "bin/jadx.bat", "bin/jadx.cmd", "jadx.bat"]
+    return ["jadx-badger", "bin/jadx"]
 
 
 def find_bundled_jadx(root: str = PROJECT_ROOT) -> str:
@@ -58,7 +58,7 @@ def write_launcher(jadx_dir: str = JADX_DIR, jre_dir: str = JRE_DIR) -> str:
     java_name = "java.exe" if os.name == "nt" else "java"
     relative = os.path.relpath(jre_dir, jadx_dir)
     if os.name == "nt":
-        path = os.path.join(jadx_dir, "jadx-appkai.cmd")
+        path = os.path.join(jadx_dir, "jadx-badger.cmd")
         win_rel = relative.replace("/", "\\")
         lines = [
             "@echo off",
@@ -72,7 +72,7 @@ def write_launcher(jadx_dir: str = JADX_DIR, jre_dir: str = JRE_DIR) -> str:
             "exit /b %ERRORLEVEL%",
         ]
     else:
-        path = os.path.join(jadx_dir, "jadx-appkai")
+        path = os.path.join(jadx_dir, "jadx-badger")
         posix_rel = relative.replace("\\", "/")
         lines = [
             "#!/bin/sh",
@@ -114,7 +114,7 @@ def _download(url: str, destination: str, log: Callable[[str], None]) -> None:
 
 
 def _extract_flatten(archive: str, target: str, log: Callable[[str], None]) -> None:
-    with tempfile.TemporaryDirectory(prefix="appkai-jadx-") as temp:
+    with tempfile.TemporaryDirectory(prefix="badger-jadx-") as temp:
         with zipfile.ZipFile(archive) as bundle:
             bundle.extractall(temp)
         entries = [os.path.join(temp, name) for name in os.listdir(temp)]
@@ -139,7 +139,7 @@ def install(
     """Download JADX (and JRE 17) into the project and return the launcher."""
     existing = find_bundled_jadx()
     os.makedirs(os.path.join(PROJECT_ROOT, "tools"), exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="appkai-jadx-dl-") as temp:
+    with tempfile.TemporaryDirectory(prefix="badger-jadx-dl-") as temp:
         if existing and not force:
             log(f"已存在本地 jadx: {existing}")
         else:

@@ -1,4 +1,4 @@
-"""ADB helpers for app-kai.
+"""ADB helpers for Badger.
 
 All parsing lives in module-level functions so it can be tested without a
 device.  `Adb` only adds process execution on top of those functions.
@@ -78,7 +78,7 @@ def _decode(data: bytes) -> str:
 
 
 def project_dir() -> str:
-    """Return the app-kai checkout directory (parent of ``src``)."""
+    """Return the Badger checkout directory (parent of ``src``)."""
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 

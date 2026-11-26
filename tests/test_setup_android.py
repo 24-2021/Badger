@@ -73,7 +73,7 @@ def test_check_archive_member_rejects_escape(tmp_path):
 
 
 def test_avd_problem_requires_directory_and_config(tmp_path):
-    name = "app-kai-api34"
+    name = "badger-api34"
     assert _avd_problem(tmp_path, name) == "缺少 .ini"
     (tmp_path / f"{name}.ini").write_text("target=android-34\n", encoding="utf-8")
     assert _avd_problem(tmp_path, name) == "缺少 .avd 目录"
@@ -99,16 +99,16 @@ def test_check_requires_image_and_complete_avd(tmp_path, monkeypatch):
     assert check(sdk, avd, 34) == 0
     assert check(sdk, avd, 34, require_avd=True) == 1
     avd.mkdir()
-    (avd / "app-kai-api34.ini").write_text("", encoding="utf-8")
-    (avd / "app-kai-api34.avd").mkdir()
-    (avd / "app-kai-api34.avd" / "config.ini").write_text("", encoding="utf-8")
+    (avd / "badger-api34.ini").write_text("", encoding="utf-8")
+    (avd / "badger-api34.avd").mkdir()
+    (avd / "badger-api34.avd" / "config.ini").write_text("", encoding="utf-8")
     assert check(sdk, avd, 34, require_avd=True) == 0
 
 
 def test_create_avd_replaces_incomplete_config(tmp_path, monkeypatch):
     sdk = tmp_path / "sdk"
     avd = tmp_path / "avd"
-    name = "app-kai-api34"
+    name = "badger-api34"
     avd.mkdir()
     (avd / f"{name}.ini").write_text("target=android-34\n", encoding="utf-8")
     (avd / f"{name}.avd").mkdir()

@@ -143,7 +143,7 @@ def test_status_without_device_is_safe(tmp_path):
     session = AutomationSession(adb_path=sys.executable, analysis_dir=str(tmp_path))
     try:
         status = session.status()
-        assert status["name"] == "app-kai"
+        assert status["name"] == "Badger"
         assert status["version"] == "1.2.0"
         assert status["adb_path"] == sys.executable
         assert isinstance(status["devices"], list)
@@ -219,12 +219,12 @@ def test_wait_emulator_uses_requested_serial_not_first(monkeypatch, tmp_path):
     monkeypatch.setattr(
         automation,
         "emulator_avd_name",
-        lambda adb: seen.append(adb.serial) or "app-kai-api34",
+        lambda adb: seen.append(adb.serial) or "badger-api34",
     )
     session = AutomationSession(adb_path="adb", analysis_dir=str(tmp_path))
     try:
         result = session.wait_emulator(
-            timeout=10, serial="emulator-5556", avd="app-kai-api34"
+            timeout=10, serial="emulator-5556", avd="badger-api34"
         )
         assert result["serial"] == "emulator-5556"
         assert result["booted"] is True
@@ -241,10 +241,10 @@ def test_wait_emulator_rejects_wrong_avd(monkeypatch, tmp_path):
     try:
         with pytest.raises(Exception) as exc:
             session.wait_emulator(
-                timeout=10, serial="emulator-5556", avd="app-kai-api34"
+                timeout=10, serial="emulator-5556", avd="badger-api34"
             )
         assert "other-avd" in str(exc.value)
-        assert "app-kai-api34" in str(exc.value)
+        assert "badger-api34" in str(exc.value)
     finally:
         session.close()
 

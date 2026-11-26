@@ -1,5 +1,5 @@
 /**
- * app-kai — SharedPreferences tracer
+ * Badger — SharedPreferences tracer
  *
  * Logs SharedPreferences writes immediately and reads after startup.
  */

@@ -88,9 +88,9 @@ class CertificateAuthority:
     def __init__(self, directory: str):
         self.directory = os.path.abspath(directory)
         os.makedirs(self.directory, exist_ok=True)
-        self.cert_path = os.path.join(self.directory, "app-kai-ca.pem")
-        self.key_path = os.path.join(self.directory, "app-kai-ca.key")
-        self.der_path = os.path.join(self.directory, "app-kai-ca.cer")
+        self.cert_path = os.path.join(self.directory, "badger-ca.pem")
+        self.key_path = os.path.join(self.directory, "badger-ca.key")
+        self.der_path = os.path.join(self.directory, "badger-ca.cer")
         self._cache: Dict[str, Tuple[str, str]] = {}
         self._lock = threading.Lock()
         self.cert_der: bytes = b""
@@ -148,7 +148,7 @@ class CertificateAuthority:
                     self.leaf_key,
                     self.key,
                     self.cert_der,
-                    "app-kai Local CA",
+                    "Badger Local CA",
                     host,
                     is_ip,
                 )
@@ -353,7 +353,7 @@ class ApiProxy:
         self.port = int(listener.getsockname()[1])
         self._stop.clear()
         self._started_at = time.time()
-        self._thread = threading.Thread(target=self._accept_loop, name="app-kai-proxy", daemon=True)
+        self._thread = threading.Thread(target=self._accept_loop, name="badger-proxy", daemon=True)
         self._thread.start()
         return self.status()
 
@@ -496,7 +496,7 @@ class ApiProxy:
         return {
             "log": {
                 "version": "1.2",
-                "creator": {"name": "app-kai", "version": "1.2"},
+                "creator": {"name": "Badger", "version": "1.2"},
                 "pages": [],
                 "entries": entries,
             }
@@ -550,7 +550,7 @@ class ApiProxy:
 
     def _handle_connect(self, client: socket.socket, target: str) -> None:
         host, port = _split_authority(target, 443)
-        client.sendall(b"HTTP/1.1 200 Connection Established\r\nProxy-Agent: app-kai\r\n\r\n")
+        client.sendall(b"HTTP/1.1 200 Connection Established\r\nProxy-Agent: Badger\r\n\r\n")
         try:
             context = self.ca.server_context(host)
             tls = context.wrap_socket(client, server_side=True)

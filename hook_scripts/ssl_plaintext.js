@@ -1,5 +1,5 @@
 /**
- * app-kai — native TLS plaintext dump
+ * Badger — native TLS plaintext dump
  *
  * Hooks OpenSSL/BoringSSL SSL_read / SSL_write.  Works for apps that link
  * their own libssl (Flutter, Cronet, native SDKs); Java TLS stacks are not

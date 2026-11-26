@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install a project-local Android SDK, emulator and AVD for app-kai.
+"""Install a project-local Android SDK, emulator and AVD for Badger.
 
 The download is intentionally kept inside ``android-sdk/`` and the AVD inside
 ``android-avd/``.  Both directories are gitignored, so the repository stays
@@ -106,7 +106,7 @@ def download(
     if proxy:
         handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
     opener = urllib.request.build_opener(*handlers)
-    request = urllib.request.Request(url, headers={"User-Agent": "app-kai-setup/1.1"})
+    request = urllib.request.Request(url, headers={"User-Agent": "badger-setup/1.1"})
     last_error: Optional[BaseException] = None
     for attempt in range(1, 4):
         try:
@@ -254,7 +254,7 @@ def ensure_java(sdk_root: Path, *, proxy: str, dry_run: bool) -> Path:
     download(adoptium_url(), archive, proxy=proxy, force=False, dry_run=dry_run)
     if dry_run:
         return local_home
-    with tempfile.TemporaryDirectory(prefix="appkai-jdk-") as temp:
+    with tempfile.TemporaryDirectory(prefix="badger-jdk-") as temp:
         extracted = Path(temp)
         extract_archive(archive, extracted)
         java = child_with_file(extracted, "java.exe" if os.name == "nt" else "java")
@@ -298,7 +298,7 @@ def ensure_cmdline_tools(sdk_root: Path, *, proxy: str, force: bool, dry_run: bo
     download(cmdline_archive_url(), archive, proxy=proxy, force=force, dry_run=dry_run)
     if dry_run:
         return manager
-    with tempfile.TemporaryDirectory(prefix="appkai-cmdline-") as temp:
+    with tempfile.TemporaryDirectory(prefix="badger-cmdline-") as temp:
         extracted = Path(temp)
         extract_archive(archive, extracted)
         sdkmanager = child_with_file(extracted, "sdkmanager.bat" if os.name == "nt" else "sdkmanager")
@@ -513,15 +513,15 @@ def write_env_files(sdk_root: Path, avd_home: Path, java_home: Path) -> None:
     )
     avd_sh = avd_rel.replace("\\", "/")
     java_sh = java_rel.replace("\\", "/")
-    avd_sh_value = avd_sh if os.path.isabs(avd_sh) else f"$APPKAI_SDK_ROOT/{avd_sh}"
-    java_sh_value = java_sh if os.path.isabs(java_sh) else f"$APPKAI_SDK_ROOT/{java_sh}"
+    avd_sh_value = avd_sh if os.path.isabs(avd_sh) else f"$BADGER_SDK_ROOT/{avd_sh}"
+    java_sh_value = java_sh if os.path.isabs(java_sh) else f"$BADGER_SDK_ROOT/{java_sh}"
     env_sh = sdk_root / "env.sh"
     _write_text(
         env_sh,
         "#!/usr/bin/env bash\n"
-        'APPKAI_SDK_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\n'
-        'export ANDROID_SDK_ROOT="$APPKAI_SDK_ROOT"\n'
-        'export ANDROID_HOME="$APPKAI_SDK_ROOT"\n'
+        'BADGER_SDK_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"\n'
+        'export ANDROID_SDK_ROOT="$BADGER_SDK_ROOT"\n'
+        'export ANDROID_HOME="$BADGER_SDK_ROOT"\n'
         f'export ANDROID_AVD_HOME="{avd_sh_value}"\n'
         f'export JAVA_HOME="{java_sh_value}"\n'
         'export PATH="$JAVA_HOME/bin:$ANDROID_SDK_ROOT/platform-tools:$ANDROID_SDK_ROOT/emulator:$PATH"\n',
@@ -570,11 +570,11 @@ def check(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="安装 app-kai 的项目内 Android SDK / AVD")
+    parser = argparse.ArgumentParser(description="安装 Badger 的项目内 Android SDK / AVD")
     parser.add_argument("--sdk-root", default=str(DEFAULT_SDK), help="项目内 SDK 目录")
     parser.add_argument("--avd-home", default=str(DEFAULT_AVD), help="项目内 AVD 目录")
     parser.add_argument("--api", type=int, default=DEFAULT_API, help="system image API 级别")
-    parser.add_argument("--avd-name", default="app-kai-api34", help="创建的 AVD 名称")
+    parser.add_argument("--avd-name", default="badger-api34", help="创建的 AVD 名称")
     parser.add_argument("--proxy", default="", help="下载代理，例如 http://127.0.0.1:7897")
     parser.add_argument("--no-avd", dest="with_avd", action="store_false", help="只安装 SDK，不创建 AVD")
     parser.add_argument("--force", action="store_true", help="强制重新下载/覆盖")

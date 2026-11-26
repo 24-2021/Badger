@@ -232,7 +232,7 @@ def _sign(key: RSAKey, data: bytes) -> bytes:
 # ── names and extensions ─────────────────────────────────────────────
 
 
-def _name(cn: str, organization: str = "app-kai") -> bytes:
+def _name(cn: str, organization: str = "Badger") -> bytes:
     common = der_set(der_sequence(der_oid(OID_CN), der_utf8(cn)))
     org = der_set(der_sequence(der_oid(OID_O), der_utf8(organization)))
     return der_sequence(common, org)
@@ -317,7 +317,7 @@ def _new_serial() -> int:
     return secrets.randbits(63) | 1
 
 
-def create_ca(key: RSAKey, cn: str = "app-kai Local CA") -> bytes:
+def create_ca(key: RSAKey, cn: str = "Badger Local CA") -> bytes:
     now = _dt.datetime.now(_dt.timezone.utc)
     return _certificate(
         subject_cn=cn,

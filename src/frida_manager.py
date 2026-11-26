@@ -1,4 +1,4 @@
-"""Frida session management for app-kai.
+"""Frida session management for Badger.
 
 The GUI calls these methods from short-lived worker threads.  A single
 manager keeps the device/session/script handles so hooks can be injected
@@ -373,8 +373,8 @@ class FridaManager:
         merged = "\n".join(
             "(function(){\n" + source + "\n})();" for source in self._sources.values()
         )
-        script = self.session.create_script(merged, name="app-kai-hooks")  # type: ignore[attr-defined]
-        script.on("message", lambda message, data: self._on_message("app-kai-hooks", message, data))
+        script = self.session.create_script(merged, name="badger-hooks")  # type: ignore[attr-defined]
+        script.on("message", lambda message, data: self._on_message("badger-hooks", message, data))
         try:
             script.load()
         except Exception:

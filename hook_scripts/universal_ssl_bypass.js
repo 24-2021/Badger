@@ -1,5 +1,5 @@
 /**
- * app-kai — universal TLS / certificate pinning bypass
+ * Badger — universal TLS / certificate pinning bypass
  *
  * Covers the common Java trust managers used by OkHttp, HttpURLConnection,
  * Volley, Retrofit and WebView, plus the native OpenSSL/BoringSSL verify
@@ -27,7 +27,7 @@ Java.perform(function () {
     var X509TrustManager = Java.use('javax.net.ssl.X509TrustManager');
     var SSLContext = Java.use('javax.net.ssl.SSLContext');
     var TrustAll = Java.registerClass({
-        name: 'appkai.TrustAllManager',
+        name: 'badger.TrustAllManager',
         implements: [X509TrustManager],
         methods: {
             checkClientTrusted: function (chain, authType) {},
@@ -69,7 +69,7 @@ Java.perform(function () {
         var HostnameVerifier = Java.use('javax.net.ssl.HostnameVerifier');
         var HttpsURLConnection = Java.use('javax.net.ssl.HttpsURLConnection');
         var AcceptAll = Java.registerClass({
-            name: 'appkai.AcceptAllHostnameVerifier',
+            name: 'badger.AcceptAllHostnameVerifier',
             implements: [HostnameVerifier],
             methods: {
                 verify: function (hostname, session) {

@@ -1,5 +1,5 @@
 /**
- * app-kai — IPC / component tracer
+ * Badger — IPC / component tracer
  *
  * Logs activity launches, broadcasts, services and bound services, including
  * data URIs and a short extras preview.

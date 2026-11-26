@@ -1,5 +1,5 @@
 /**
- * app-kai — crypto API tracer
+ * Badger — crypto API tracer
  *
  * Logs symmetric/asymmetric operations, digests, MACs and Base64 calls.
  * Values are truncated so large payloads do not flood the console.

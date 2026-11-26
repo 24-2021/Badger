@@ -1,4 +1,4 @@
-"""Entry point for app-kai."""
+"""Entry point for Badger."""
 import multiprocessing
 import os
 import sys
@@ -10,7 +10,7 @@ def main() -> None:
         try:
             import ctypes
 
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("app-kai.security")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Badger.security")
         except Exception:
             pass
 
@@ -19,9 +19,9 @@ def main() -> None:
     from gui import App
 
     app = QApplication(sys.argv)
-    app.setApplicationName("app-kai")
-    app.setApplicationDisplayName("app-kai · Android 安全调试")
-    app.setOrganizationName("app-kai")
+    app.setApplicationName("Badger")
+    app.setApplicationDisplayName("Badger · Android 安全调试")
+    app.setOrganizationName("Badger")
     app.setStyle("Fusion")
     window = App()
     window.show()

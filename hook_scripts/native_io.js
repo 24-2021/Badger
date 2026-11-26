@@ -1,5 +1,5 @@
 /**
- * app-kai — native file / socket tracer
+ * Badger — native file / socket tracer
  *
  * Hooks libc at the native boundary.  File logs are filtered to paths that
  * usually carry credentials or application data; socket connects are logged

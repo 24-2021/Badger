@@ -1,4 +1,4 @@
-"""app-kai — Android application security debugging GUI."""
+"""Badger — Android application security debugging GUI."""
 from __future__ import annotations
 
 import json
@@ -137,7 +137,7 @@ def mcp_probe(python: str, server: str, cwd: str = BASE_DIR, timeout: int = 30) 
             "params": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {},
-                "clientInfo": {"name": "app-kai-gui", "version": "1.2.0"},
+                "clientInfo": {"name": "badger-gui", "version": "1.2.0"},
             },
         },
         {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
@@ -290,7 +290,7 @@ class App(QMainWindow):
         if self._theme_name not in THEMES:
             self._theme_name = "dark"
 
-        self.setWindowTitle("app-kai · Android 安全调试")
+        self.setWindowTitle("Badger · Android 安全调试")
         icon_path = os.path.join(BASE_DIR, "icon.svg")
         if os.path.exists(icon_path):
             self.setWindowIcon(QIcon(icon_path))
@@ -454,7 +454,7 @@ class App(QMainWindow):
         head_lay.setSpacing(2)
         logo_row = QHBoxLayout()
         logo_row.setSpacing(8)
-        logo = QLabel("AK")
+        logo = QLabel("B")
         logo.setFixedSize(28, 28)
         logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
         logo.setStyleSheet(
@@ -462,7 +462,7 @@ class App(QMainWindow):
             f"font-weight:800; font-size:{max(9, self._cfg.get('font_ui_size', 9))}pt;"
         )
         logo_row.addWidget(logo)
-        name = QLabel("app-kai")
+        name = QLabel("Badger")
         name.setObjectName("sb_logo")
         logo_row.addWidget(name)
         logo_row.addStretch()
@@ -547,7 +547,7 @@ class App(QMainWindow):
             "analysis": ("APK 分析", "拉取 APK、jadx 反编译、敏感信息扫描"),
             "auto": ("AI 自动化", "MCP 工具服务、AVD 模拟器与应用安装"),
             "logcat": ("Logcat", "按 PID / Tag / 级别过滤系统日志"),
-            "logs": ("运行日志", "app-kai 运行日志与脚本输出"),
+            "logs": ("运行日志", "Badger 运行日志与脚本输出"),
         }
         title, subtitle = titles.get(page_id, ("", ""))
         self._page_title.setText(title)
@@ -717,7 +717,7 @@ class App(QMainWindow):
         install_lay.addWidget(make_label("安装 CA 证书", bold=True))
         intro = make_label(
             "选择 Burp Suite / Yakit 导出的 PEM、CRT、CER 或 DER 证书。"
-            "app-kai 会推送到当前设备，并装入系统信任库；支持包含多张证书的 PEM 包。",
+            "Badger 会推送到当前设备，并装入系统信任库；支持包含多张证书的 PEM 包。",
             cls="muted",
         )
         intro.setWordWrap(True)
@@ -749,7 +749,7 @@ class App(QMainWindow):
             "Android 14+ 的系统证书库位于 APEX；有 root 时会同时挂载 /system 与 /apex 两个路径。",
             "无 root 设备只能写入用户证书库，targetSdk >= 24 的应用可能不信任；优先使用带 root 的模拟器。",
             "安装后重启目标 App 生效；模拟器重启后挂载失效，需要重新安装。",
-            "代理运行中安装的证书会与 app-kai 代理 CA 合并，停止代理不会删除手动安装的证书。",
+            "代理运行中安装的证书会与 Badger 代理 CA 合并，停止代理不会删除手动安装的证书。",
         ]:
             label = make_label("• " + text, cls="muted")
             label.setWordWrap(True)
@@ -1239,7 +1239,7 @@ class App(QMainWindow):
     def _mcp_client_config(self) -> str:
         config = {
             "mcpServers": {
-                "app-kai": {
+                "badger": {
                     "command": self._mcp_python(),
                     "args": [os.path.join(BASE_DIR, "mcp_server.py")],
                     "env": {"PYTHONIOENCODING": "utf-8"},
@@ -1457,7 +1457,7 @@ class App(QMainWindow):
         try:
             if os.name == "nt":
                 subprocess.Popen(
-                    ["cmd.exe", "/c", "start", "app-kai AVD", "cmd.exe", "/k", script],
+                    ["cmd.exe", "/c", "start", "Badger AVD", "cmd.exe", "/k", script],
                     cwd=BASE_DIR,
                 )
             else:
@@ -1901,7 +1901,7 @@ class App(QMainWindow):
 
     def _mcp_http_config(self) -> str:
         url = self._mcp_http_url or "http://127.0.0.1:8765/mcp"
-        config = {"mcpServers": {"app-kai": {"url": url}}}
+        config = {"mcpServers": {"badger": {"url": url}}}
         return json.dumps(config, ensure_ascii=False, indent=2)
 
     def _copy_mcp_http_config(self) -> None:
@@ -2103,7 +2103,7 @@ class App(QMainWindow):
         else:
             self._auto_mcp_state.setText(f"自检通过 · {count} 个工具")
             self._auto_mcp_hint.setText(
-                f"{result.get('server', 'app-kai')} {result.get('version', '')} · "
+                f"{result.get('server', 'Badger')} {result.get('version', '')} · "
                 f"协议 {result.get('protocol', '')} · 仅本次自检进程"
             )
         self._log_add(
@@ -2231,7 +2231,7 @@ class App(QMainWindow):
             finally:
                 self._q.put({"kind": "busy", "name": name, "active": False})
 
-        threading.Thread(target=runner, name=f"appkai-{name}", daemon=True).start()
+        threading.Thread(target=runner, name=f"badger-{name}", daemon=True).start()
         return True
 
     def _refresh_devices(self, persist: bool = True) -> None:
@@ -3221,7 +3221,7 @@ class App(QMainWindow):
             return
         template = (
             "/**\n"
-            " * app-kai custom script\n"
+            " * Badger custom script\n"
             " * Loaded by Frida; use send() to report structured events.\n"
             " */\n"
             "Java.perform(function () {\n"
@@ -3999,7 +3999,7 @@ class App(QMainWindow):
             finally:
                 self._q.put({"kind": "logcat_stopped"})
 
-        thread = threading.Thread(target=worker, name="appkai-logcat", daemon=True)
+        thread = threading.Thread(target=worker, name="badger-logcat", daemon=True)
         self._logcat_thread = thread
         thread.start()
         self._btn_logcat_start.setEnabled(False)
@@ -4072,7 +4072,7 @@ class App(QMainWindow):
     # Runtime log actions
     # ──────────────────────────────────────────────────────────────
 
-    def _log_add(self, level: str, message: str, tag: str = "app-kai") -> None:
+    def _log_add(self, level: str, message: str, tag: str = "Badger") -> None:
         if hasattr(self, "_log_view"):
             self._log_view.add(level, message, tag)
 
@@ -4093,7 +4093,7 @@ class App(QMainWindow):
         if not text:
             return
         default = os.path.join(
-            ANALYSIS_DIR, "appkai_" + datetime.now().strftime("%Y%m%d_%H%M%S") + ".log"
+            ANALYSIS_DIR, "badger_" + datetime.now().strftime("%Y%m%d_%H%M%S") + ".log"
         )
         path, _ = QFileDialog.getSaveFileName(self, "导出运行日志", default, "Log (*.log *.txt)")
         if path:
@@ -4348,7 +4348,7 @@ class App(QMainWindow):
             self._proxy_state.setText("代理: 失败")
             self._log_add("error", message, "API")
         else:
-            self._log_add("error", message, scope or "app-kai")
+            self._log_add("error", message, scope or "Badger")
         tb = event.get("traceback")
         if tb:
             self._log_add("debug", tb, "Traceback")

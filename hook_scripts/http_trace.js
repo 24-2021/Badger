@@ -1,5 +1,5 @@
 /**
- * app-kai — HTTP traffic tracer
+ * Badger — HTTP traffic tracer
  *
  * OkHttp clients built after the script is loaded are captured in full
  * (request/response headers and body).  HttpURLConnection calls are logged
@@ -61,7 +61,7 @@ Java.perform(function () {
     try {
         var Interceptor = Java.use('okhttp3.Interceptor');
         var HttpLogger = Java.registerClass({
-            name: 'appkai.HttpLogger',
+            name: 'badger.HttpLogger',
             implements: [Interceptor],
             methods: {
                 intercept: function (chain) {

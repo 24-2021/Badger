@@ -21,7 +21,7 @@ def test_main_window_builds_all_pages(monkeypatch, tmp_path):
     app = QApplication.instance() or QApplication([])
     window = gui.App()
     try:
-        assert window.windowTitle().startswith("app-kai")
+        assert window.windowTitle().startswith("Badger")
         assert window._stack.count() == len(gui.MENU) == 10
         for key, _symbol, _label in gui.MENU:
             window._show(key)
@@ -33,7 +33,7 @@ def test_main_window_builds_all_pages(monkeypatch, tmp_path):
         assert "mcp_server.py" in window._mcp_cmd.text()
         assert "mcp_server.py" in window._mcp_command()
         config = json.loads(window._mcp_client_config())
-        assert config["mcpServers"]["app-kai"]["args"][0].endswith("mcp_server.py")
+        assert config["mcpServers"]["badger"]["args"][0].endswith("mcp_server.py")
 
         window._log_add("info", "smoke test", "Test")
         window._tick()

@@ -1,4 +1,4 @@
-# app-kai
+# Badger
 
 面向 Android App 的安全调试桌面工具。界面参考同目录下的 `First`（微信小程序调试工具），功能针对 Android 重写：ADB 设备/应用管理、Frida 会话、Hook 脚本、API 捕获、APK 反编译与敏感信息扫描、Logcat，以及 **MCP 自动化** 与 **AVD 模拟器** 支持。
 
@@ -10,12 +10,13 @@
 
 ### v1.2.0
 
+- **项目更名为 Badger**：GUI、MCP、包名、证书、AVD、临时目录、JADX 启动器、Hook 注释与报告标题统一使用新名称；升级后需重新安装一次代理/手动 CA，旧 AVD 名称不再作为默认值。
 - 修复 **spawn 前同时注入多个 Hook 脚本导致目标进程秒崩**：Frida 16.x 在 Android 15 上会让多个脚本的 `Java.perform` 递归压爆 Java 桥栈；启动时自动合并为单脚本注入，仍保留逐脚本卸载能力。
 - 修复 Frida 会话断开后管理器仍显示“已附加”的问题；断线后可重新启动会话。
 - 修复 **Attach 模式在 MuMu 上按包名找不到进程**：部分模拟器把进程名上报为应用标签（如“高德地图”），现在从 `enumerate_applications()` 的 `identifier` 回退解析 PID；Attach 超时会提示改用 Spawn。
 - 修复 **SharedPreferences 读取钩子导致高德启动 SIGSEGV**：写入钩子立即挂载，读取钩子延后 6 秒挂载，避开启动期原生网络线程竞态；实测高德 Spawn 稳定 30 秒、Attach 稳定 12 秒。
 - 新增 **HTTP/HTTPS MITM 代理**：纯 Python X.509 证书链，无 `cryptography` 依赖；`adb reverse` + 全局代理 + 临时系统 CA 挂载，实测捕获高德 25/25 个 HTTPS 请求；GUI 与 MCP 均支持启动/停止/端点/HAR。
-- 新增 **一键安装 Burp/Yakit CA**：侧边栏「证书安装」或控制台「安装证书」支持 PEM、CRT、CER、DER 与 PEM 证书包，自动推送到模拟器并合并挂载到 `/system` 与 Android 14+ 的 APEX 信任库；无 root 时回退用户证书库并提示限制。停止代理只卸载 app-kai 临时 CA，手动证书继续保留。
+- 新增 **一键安装 Burp/Yakit CA**：侧边栏「证书安装」或控制台「安装证书」支持 PEM、CRT、CER、DER 与 PEM 证书包，自动推送到模拟器并合并挂载到 `/system` 与 Android 14+ 的 APEX 信任库；无 root 时回退用户证书库并提示限制。停止代理只卸载 Badger 临时 CA，手动证书继续保留。
 - 新增 **控制台主动连接 ADB**：填写 `主机:端口` 后点「连接 ADB」，自动轮询到设备真正 `device` 后刷新并选中；地址会记住，下次启动可直接复用。
 - 修复 **应用管理刷新按钮在调试会话运行中被禁用**：现在可在会话运行期间刷新/加载应用列表；加载中会禁用按钮并显示「刷新中… / 加载中…」。
 - 新增 **MCP 反编译源码审计**：`analysis_packages/files/read/search/findings`，带路径越界防护、行号范围、正则上下文与大小上限。
@@ -82,7 +83,7 @@ bash ./install.sh
 ```
 
 默认会创建 `.venv`、安装依赖，并下载 **项目内** 的 JDK 17、Android SDK、emulator 与
-`system-images;android-34;google_apis;x86_64`，最后创建 `app-kai-api34` 到
+`system-images;android-34;google_apis;x86_64`，最后创建 `badger-api34` 到
 `android-avd/`。首次约 2-4 GB，耗时取决于网络。
 
 常用参数：
@@ -111,7 +112,7 @@ Linux / macOS 使用 `install_android.sh`。脚本生成的 `android-sdk/env.bat
 推荐在项目内创建虚拟环境，避免污染系统 Python：
 
 ```bat
-cd app-kai
+cd C:\path\to\Badger
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
@@ -278,7 +279,7 @@ python main.py
 3. 截图中的 `api.github.com`、`httpbin.org` 是通过本机代理实际抓取的示例 HTTPS 请求，
    不是业务数据；真实项目请替换成授权目标。
 4. `http_trace.js` 对 `HttpURLConnection` 只记录 URL 和状态码；需要完整 Body 时用代理。
-5. 停止代理会清理全局代理和 `adb reverse`，并卸载 app-kai 临时 CA；通过「安装证书」
+5. 停止代理会清理全局代理和 `adb reverse`，并卸载 Badger 临时 CA；通过「安装证书」
    上传的 Burp/Yakit 证书会继续保留。异常退出后可在设备上执行
    `adb shell settings put global http_proxy :0` 兜底。
 6. 证书挂载在设备重启后失效；重新启动 App 或重新点「安装证书」即可恢复。
@@ -333,7 +334,7 @@ APK 分析页的「下载到项目」按钮会把以下内容安装到仓库目�
 
 ```text
 tools/jadx/       # JADX 1.5.7（bin/jadx.bat、lib/jadx-1.5.7-all.jar）
-tools/jadx/jadx-appkai.cmd  # 固定使用 tools/jre17 的启动器
+tools/jadx/jadx-badger.cmd  # 固定使用 tools/jre17 的启动器
 tools/jre17/      # Temurin JRE 17
 ```
 
@@ -343,7 +344,7 @@ tools/jre17/      # Temurin JRE 17
 .venv/Scripts/python.exe -c "from src.jadx_setup import install; install(log=print)"
 ```
 
-`src/apk_analysis.detect_jadx()` 的优先级是：显式填写的路径 → `tools/jadx/jadx-appkai.cmd`
+`src/apk_analysis.detect_jadx()` 的优先级是：显式填写的路径 → `tools/jadx/jadx-badger.cmd`
 → `PATH` 中的 `jadx`。jadx 在大 APK 上可能以退出码 3 结束并报告部分类失败；
 只要已生成 `.java` 文件，GUI 就按部分成功继续扫描，不会丢弃已有反编译结果。
 
@@ -376,12 +377,12 @@ GUI「API 捕获」页填写端口（默认 8899）后点击 **开始代理**；
 
 启动流程：
 
-1. 本机 `127.0.0.1:<port>` 启动 HTTP/1.1 MITM 代理，首次运行在 `analysis/proxy/` 生成 CA（`app-kai-ca.pem/.cer`）与共享叶子密钥。
+1. 本机 `127.0.0.1:<port>` 启动 HTTP/1.1 MITM 代理，首次运行在 `analysis/proxy/` 生成 CA（`badger-ca.pem/.cer`）与共享叶子密钥。
 2. `adb reverse tcp:<port> tcp:<port>`，再 `settings put global http_proxy 127.0.0.1:<port>`；设备侧流量经 USB/adb 回到本机。
 3. 推送 CA 到设备，并与「安装证书」上传的手动 CA 合并。Android 7+ 且 `targetSdk>=24` 的 App 默认不信任用户 CA；有 root 时把合并后的 CA 目录 bind-mount 到 `/system/etc/security/cacerts` 与 `/apex/com.android.conscrypt/cacerts`，使系统信任库临时包含这些 CA。
 4. 可选同时启动 Frida + `universal_ssl_bypass.js`，用于绕过部分证书锁定；强 pinning 仍需专门脚本。
 
-抓到的记录包含 `method`、`url`、`host`、`status`、`ms`、请求/响应头与 Body；`proxy_endpoints` 按 host+path 聚合，`proxy_export_har` 导出 HAR 1.2。通过「证书安装」页或「控制台 → 安装证书」上传的 Burp/Yakit CA 保存在 `/data/local/tmp/appkai-user-certs`，每次重建信任库时与代理 CA 合并。停止代理只卸载代理 CA，手动证书继续挂载；设备重启后挂载失效，需重新安装。`proxy_stop` 会清空全局代理、移除 reverse，并在没有手动证书时卸载 bind mount 与清理暂存目录。
+抓到的记录包含 `method`、`url`、`host`、`status`、`ms`、请求/响应头与 Body；`proxy_endpoints` 按 host+path 聚合，`proxy_export_har` 导出 HAR 1.2。通过「证书安装」页或「控制台 → 安装证书」上传的 Burp/Yakit CA 保存在 `/data/local/tmp/badger-user-certs`，每次重建信任库时与代理 CA 合并。停止代理只卸载代理 CA，手动证书继续挂载；设备重启后挂载失效，需重新安装。`proxy_stop` 会清空全局代理、移除 reverse，并在没有手动证书时卸载 bind mount 与清理暂存目录。
 
 > 仅对已授权设备/应用使用。无 root 的模拟器只能写入用户 CA，Android 14+ 目标可能仍不信任；此时需 root 或改用 Frida 绕过。
 
@@ -400,7 +401,7 @@ android-sdk/
 ├── system-images/android-34/google_apis/x86_64/
 └── jdk/                              # 系统 Java <17 时自动下载
 android-avd/
-└── app-kai-api34.avd/
+└── badger-api34.avd/
 ```
 
 `android-sdk/` 与 `android-avd/` 都在 `.gitignore` 中，不会进入 Git。GUI 启动时会自动
@@ -502,7 +503,7 @@ UTF-8，不依赖 Windows 代码页或 `PYTHONIOENCODING`。
 在项目根目录执行，确认 Python、路径和服务版本都正确：
 
 ```bat
-cd C:\path\to\app-kai
+cd C:\path\to\Badger
 .venv\Scripts\python.exe mcp_server.py --version
 start_mcp.bat --version
 ```
@@ -510,7 +511,7 @@ start_mcp.bat --version
 预期输出：
 
 ```text
-app-kai MCP 1.2.0
+Badger MCP 1.2.0
 ```
 
 再确认 Frida 绑定可用：
@@ -521,7 +522,7 @@ app-kai MCP 1.2.0
 
 如果这里报 `ModuleNotFoundError`，说明客户端将使用错误的 Python。配置里必须写项目
 `.venv` 的**绝对路径**，不要依赖系统 `python`、`py` 或 `PATH`。Windows 路径建议用正斜杠
-`C:/path/to/app-kai/...`；JSON 字符串内不要再给路径加引号。
+`C:/path/to/Badger/...`；JSON 字符串内不要再给路径加引号。
 
 ### Claude Desktop 配置
 
@@ -533,9 +534,9 @@ app-kai MCP 1.2.0
 ```json
 {
   "mcpServers": {
-    "app-kai": {
-      "command": "C:/path/to/app-kai/.venv/Scripts/python.exe",
-      "args": ["C:/path/to/app-kai/mcp_server.py"],
+    "badger": {
+      "command": "C:/path/to/Badger/.venv/Scripts/python.exe",
+      "args": ["C:/path/to/Badger/mcp_server.py"],
       "env": {
         "PYTHONIOENCODING": "utf-8"
       }
@@ -545,10 +546,10 @@ app-kai MCP 1.2.0
 ```
 
 macOS 把 `command` 改为项目内的 `.../.venv/bin/python`，其余结构相同。如果文件里已有其他
-`mcpServers`，把 `app-kai` 合并进去，不要覆盖整个文件。`env` 是可选的兼容项；服务端
+`mcpServers`，把 `badger` 条目合并进去，不要覆盖整个文件。`env` 是可选的兼容项；服务端
 自身已固定 UTF-8。
 
-保存后从开始菜单/托盘彻底重启 Claude Desktop，再在对话工具列表里确认出现 `app-kai`
+保存后从开始菜单/托盘彻底重启 Claude Desktop，再在对话工具列表里确认出现 `Badger`
 和 43 个工具。GUI「AI 自动化」页的「复制客户端配置」生成的 JSON 与本例结构一致，可直接
 替换其中的绝对路径使用。
 
@@ -560,9 +561,9 @@ macOS 把 `command` 改为项目内的 `.../.venv/bin/python`，其余结构相�
 ```json
 {
   "mcpServers": {
-    "app-kai": {
-      "command": "C:/path/to/app-kai/.venv/Scripts/python.exe",
-      "args": ["C:/path/to/app-kai/mcp_server.py"],
+    "badger": {
+      "command": "C:/path/to/Badger/.venv/Scripts/python.exe",
+      "args": ["C:/path/to/Badger/mcp_server.py"],
       "env": {
         "PYTHONIOENCODING": "utf-8"
       }
@@ -576,7 +577,7 @@ HTTP/Streamable HTTP 示例（先在 GUI 点「一键启动 MCP」，并保持 G
 ```json
 {
   "mcpServers": {
-    "app-kai": {
+    "badger": {
       "url": "http://127.0.0.1:8765/mcp"
     }
   }
@@ -596,9 +597,9 @@ Cursor。若客户端要求选择传输类型，`/mcp` 选 Streamable HTTP；老
 ```json
 {
   "mcpServers": {
-    "app-kai": {
-      "command": "C:/path/to/app-kai/.venv/Scripts/python.exe",
-      "args": ["C:/path/to/app-kai/mcp_server.py"],
+    "badger": {
+      "command": "C:/path/to/Badger/.venv/Scripts/python.exe",
+      "args": ["C:/path/to/Badger/mcp_server.py"],
       "env": {
         "PYTHONIOENCODING": "utf-8"
       }
@@ -619,10 +620,10 @@ VS Code 原生 MCP 的 `.vscode/mcp.json` 使用 `servers` 和 `type`：
 ```json
 {
   "servers": {
-    "app-kai": {
+    "badger": {
       "type": "stdio",
-      "command": "C:/path/to/app-kai/.venv/Scripts/python.exe",
-      "args": ["C:/path/to/app-kai/mcp_server.py"]
+      "command": "C:/path/to/Badger/.venv/Scripts/python.exe",
+      "args": ["C:/path/to/Badger/mcp_server.py"]
     }
   }
 }
@@ -633,7 +634,7 @@ HTTP 版本把 `type` 改为 `http`，并删除 `command`/`args`，改用：
 ```json
 {
   "servers": {
-    "app-kai": {
+    "badger": {
       "type": "http",
       "url": "http://127.0.0.1:8765/mcp"
     }
@@ -679,7 +680,7 @@ curl -s http://127.0.0.1:8765/health
 预期返回（字段顺序可能不同）：
 
 ```json
-{"ok":true,"server":"app-kai","version":"1.2.0","protocol":"2024-11-05","transport":"http","tools":43}
+{"ok":true,"server":"Badger","version":"1.2.0","protocol":"2024-11-05","transport":"http","tools":43}
 ```
 
 手工验证 `initialize`、`tools/list` 和 `system_status`（Git Bash / WSL / macOS / Linux）：
@@ -724,7 +725,7 @@ curl -N http://127.0.0.1:8765/sse
 
 ### 配置后的验证清单
 
-1. 在终端运行 GUI 复制的「启动命令」并在末尾加 `--version`，应输出 `app-kai MCP 1.2.0`。
+1. 在终端运行 GUI 复制的「启动命令」并在末尾加 `--version`，应输出 `Badger MCP 1.2.0`。
 2. GUI 点「MCP 自检」，应提示 `自检通过 · 43 个工具`，协议为 `2024-11-05`。
 3. HTTP 模式访问 `/health`，`tools` 必须是 `43`，`transport` 是 `http`。
 4. 客户端里调用 `system_status`，确认 `adb_online`、`frida_version`、`devices` 与
@@ -737,7 +738,7 @@ curl -N http://127.0.0.1:8765/sse
 
 | 现象 | 常见原因 | 处理 |
 |---|---|---|
-| 客户端工具列表没有 `app-kai` | JSON 语法错误、改错文件、未重启客户端 | 用 JSON 校验器检查；确认顶层是 `mcpServers`（VS Code 是 `servers`）；彻底退出客户端 |
+| 客户端工具列表没有 `Badger` | JSON 语法错误、改错文件、未重启客户端 | 用 JSON 校验器检查；确认顶层是 `mcpServers`（VS Code 是 `servers`）；彻底退出客户端 |
 | `[WinError 2]` / `spawn ... ENOENT` | `command` 路径不存在或用了 `~` | 写绝对路径；先在同一终端执行该路径的 `--version` |
 | `ModuleNotFoundError: No module named 'frida'` | 用了系统 Python，不是项目 `.venv` | `command` 指向 `.venv/Scripts/python.exe`；重装 `requirements.txt` |
 | 路径含空格时启动失败 | 把整条命令塞进 `command`，或给 JSON 值加了额外引号 | `command` 只放 exe，脚本放 `args` 数组；值内不要加引号 |
@@ -847,7 +848,7 @@ README 截图保存在 `docs/screenshots/`；MCP 与模拟器运行日志在 `an
 ## 项目结构
 
 ```text
-app-kai/
+Badger/
 ├── main.py              # GUI 入口
 ├── mcp_server.py        # MCP stdio 入口
 ├── start_gui.bat/.sh    # 优先使用 .venv 启动 GUI
@@ -914,7 +915,7 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 
 ## 已知限制
 
-- **真机 `e95f450b` 仍为 offline**：AVD `app-kai-api34` 已在本机完成引导验证；真机应用列表、APK 安装与 Frida 注入仍需解锁手机并授权 USB 调试后复测。
+- **真机 `e95f450b` 仍为 offline**：AVD `badger-api34` 已在本机完成引导验证；真机应用列表、APK 安装与 Frida 注入仍需解锁手机并授权 USB 调试后复测。
 - SSL Pinning 绕过只覆盖常见 Java/OkHttp/OpenSSL 路径；证书固定写在 Native 自定义逻辑、双向认证或服务端校验时无效。
 - APK 分析是静态正则扫描，存在误报/漏报；混淆、加固、运行时解密的内容无法覆盖。
 - jadx 反编译大 APK 可能耗时较长，取消操作只在扫描阶段立即生效，无法中断 jadx 子进程。

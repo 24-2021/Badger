@@ -1,5 +1,5 @@
 [project]
-name = "app-kai"
+name = "badger"
 version = "1.2.0"
 description = "Android application security debugging desktop tool powered by ADB and Frida"
 requires-python = ">=3.9"

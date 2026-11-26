@@ -1,5 +1,5 @@
 /**
- * app-kai — WebView debugging switch + activity log
+ * Badger — WebView debugging switch + activity log
  *
  * Enables WebView remote debugging and logs URL / JS bridge usage.
  * Open chrome://inspect/#devices on the host after loading this script.

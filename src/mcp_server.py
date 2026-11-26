@@ -1,4 +1,4 @@
-"""Minimal, dependency-free MCP stdio server for app-kai.
+"""Minimal, dependency-free MCP stdio server for Badger.
 
 Protocol: JSON-RPC 2.0 over newline-delimited stdio, compatible with MCP
 2024-11-05 / 2025-03-26 clients.  The server keeps one Android lab session
@@ -558,7 +558,7 @@ class McpServer:
                     "result": {
                         "protocolVersion": PROTOCOL_VERSION,
                         "capabilities": {"tools": {"listChanged": False}},
-                        "serverInfo": {"name": "app-kai", "version": VERSION},
+                        "serverInfo": {"name": "Badger", "version": VERSION},
                         "instructions": "Android app security lab. Authorized testing only. Call system_status, then pentest_workflow.",
                     },
                 }
@@ -667,7 +667,7 @@ def process_request(session: AutomationSession, request: Dict[str, Any]) -> Opti
 
 
 class _McpHttpHandler(BaseHTTPRequestHandler):
-    server_version = f"app-kai-mcp/{VERSION}"
+    server_version = f"Badger-mcp/{VERSION}"
     protocol_version = "HTTP/1.1"
 
     @property
@@ -759,7 +759,7 @@ class _McpHttpHandler(BaseHTTPRequestHandler):
                 200,
                 {
                     "ok": True,
-                    "server": "app-kai",
+                    "server": "Badger",
                     "version": VERSION,
                     "protocol": PROTOCOL_VERSION,
                     "transport": "http",
@@ -892,7 +892,7 @@ def _parse_http_address(value: str) -> tuple:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="app-kai MCP server (stdio or HTTP)")
+    parser = argparse.ArgumentParser(description="Badger MCP server (stdio or HTTP)")
     parser.add_argument("--adb", default="", help="explicit adb path")
     parser.add_argument("--serial", default="", help="initial device serial")
     parser.add_argument("--emulator", default="", help="explicit emulator executable")
@@ -904,7 +904,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="HOST:PORT",
         help="serve Streamable HTTP + SSE instead of stdio (default 127.0.0.1:8765)",
     )
-    parser.add_argument("--version", action="version", version=f"app-kai MCP {VERSION}")
+    parser.add_argument("--version", action="version", version=f"Badger MCP {VERSION}")
     return parser
 
 
@@ -929,7 +929,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.http:
         host, port = _parse_http_address(args.http)
         http_server = McpHttpServer(session, host=host, port=port)
-        print(f"app-kai MCP HTTP listening on {http_server.url}", file=sys.stderr, flush=True)
+        print(f"Badger MCP HTTP listening on {http_server.url}", file=sys.stderr, flush=True)
         try:
             http_server.serve_forever()
         except KeyboardInterrupt:

@@ -1,5 +1,5 @@
 /**
- * app-kai — local anti-debug bypass
+ * Badger — local anti-debug bypass
  *
  * Hooks the Java APIs most apps use to notice a debugger.  Native ptrace
  * checks can still detect Frida; pair this with a kernel-level hiding

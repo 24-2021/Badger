@@ -50,7 +50,7 @@ def test_mcp_initialize_and_tools_list():
     init = responses[0]
     assert init["id"] == 1
     assert init["result"]["protocolVersion"] == "2024-11-05"
-    assert init["result"]["serverInfo"]["name"] == "app-kai"
+    assert init["result"]["serverInfo"]["name"] == "Badger"
     tools = responses[1]["result"]["tools"]
     assert len(tools) == 43
     names = {tool["name"] for tool in tools}
@@ -172,7 +172,7 @@ def test_mcp_http_roundtrip():
                 "params": {"protocolVersion": "2024-11-05", "capabilities": {}},
             }
         )
-        assert init["result"]["serverInfo"]["name"] == "app-kai"
+        assert init["result"]["serverInfo"]["name"] == "Badger"
         assert init["result"]["protocolVersion"] == "2024-11-05"
 
         tools = post({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})

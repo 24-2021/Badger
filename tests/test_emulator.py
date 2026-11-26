@@ -104,9 +104,9 @@ def test_start_avd_pins_port_and_headless_gpu(monkeypatch):
     monkeypatch.setattr(emulator, "find_emulator", lambda explicit="": "emulator.exe")
     monkeypatch.setattr(emulator, "choose_emulator_port", lambda: 5556)
     monkeypatch.setattr(emulator.subprocess, "Popen", fake_popen)
-    info = emulator.start_avd("app-kai-api34", no_window=True)
+    info = emulator.start_avd("badger-api34", no_window=True)
     args = calls[0][0]
-    assert args[:4] == ["emulator.exe", "-avd", "app-kai-api34", "-no-boot-anim"]
+    assert args[:4] == ["emulator.exe", "-avd", "badger-api34", "-no-boot-anim"]
     assert args[args.index("-port") + 1] == "5556"
     assert args[args.index("-gpu") + 1] == "swiftshader_indirect"
     assert info["serial"] == "emulator-5556"
@@ -140,9 +140,9 @@ def test_emulator_avd_name_parses_console_output():
     class FakeAdb:
         def run(self, *args, **kwargs):
             assert args == ("emu", "avd", "name")
-            return "OK\napp-kai-api34\n"
+            return "OK\nbadger-api34\n"
 
-    assert emulator.emulator_avd_name(FakeAdb()) == "app-kai-api34"
+    assert emulator.emulator_avd_name(FakeAdb()) == "badger-api34"
 
 
 def test_log_tail_limits_lines(tmp_path):
