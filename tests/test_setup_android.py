@@ -9,12 +9,17 @@ from scripts import setup_android  # noqa: E402
 from scripts.setup_android import (  # noqa: E402
     _avd_problem,
     _check_archive_member,
+    adoptium_url,
     check,
     cmdline_archive_url,
+    detect_region,
     image_package,
+    install_packages,
+    sdk_env,
     sdk_proxy_args,
     sdk_root_args,
     sdkmanager_path,
+    source_for_region,
     write_env_files,
 )
 
@@ -40,6 +45,81 @@ def test_installer_paths_and_archive_url_are_consistent(tmp_path):
     assert manager.name in ("sdkmanager", "sdkmanager.bat")
     assert manager.parent.parent.name == "latest"
     assert cmdline_archive_url().endswith("_latest.zip")
+
+
+def test_region_selects_china_mirror_and_official_fallback():
+    china = source_for_region("cn")
+    assert china.mirror is True
+    assert cmdline_archive_url("CN").startswith(
+        "https://mirrors.cloud.tencent.com/AndroidSDK/"
+    )
+    assert "mirrors.tuna.tsinghua.edu.cn" in adoptium_url("CN")
+
+    official = source_for_region("US")
+    assert official.mirror is False
+    assert cmdline_archive_url("US").startswith("https://dl.google.com/")
+    assert adoptium_url("US").startswith("https://api.adoptium.net/")
+
+
+def test_sdk_env_only_sets_mirror_for_mirror_source(tmp_path):
+    source = source_for_region("CN")
+    env = sdk_env(
+        tmp_path / "sdk",
+        tmp_path / "jdk",
+        tmp_path / "avd",
+        sdk_base=source.base_url,
+    )
+    assert env["SDK_TEST_BASE_URL"] == source.base_url
+
+    official = sdk_env(tmp_path / "sdk", tmp_path / "jdk", tmp_path / "avd")
+    assert "SDK_TEST_BASE_URL" not in official
+
+
+def test_detect_region_parses_cloudflare_trace_and_falls_back(monkeypatch):
+    calls = []
+
+    def fake_fetch(url, **kwargs):
+        calls.append(url)
+        if "ipinfo" in url:
+            raise OSError("blocked")
+        if "cloudflare" in url:
+            return "fl=1\nloc=CN\nts=1\n"
+        return ""
+
+    monkeypatch.setattr(setup_android, "_fetch_text", fake_fetch)
+    assert detect_region() == "CN"
+    assert len(calls) == 2
+
+
+def test_detect_region_returns_empty_without_network(monkeypatch):
+    def offline(url, **kwargs):
+        raise OSError("offline")
+
+    monkeypatch.setattr(setup_android, "_fetch_text", offline)
+    assert detect_region() == ""
+
+
+def test_install_packages_falls_back_to_official_on_mirror_failure(
+    tmp_path, monkeypatch
+):
+    bases = []
+
+    def fake_run(command, **kwargs):
+        bases.append(kwargs["env"].get("SDK_TEST_BASE_URL"))
+        if len(bases) == 1:
+            raise SystemExit("mirror unavailable")
+
+    monkeypatch.setattr(setup_android, "run", fake_run)
+    install_packages(
+        tmp_path / "sdk",
+        tmp_path / "jdk",
+        tmp_path / "avd",
+        34,
+        proxy="",
+        dry_run=False,
+        region="CN",
+    )
+    assert bases == ["https://mirrors.cloud.tencent.com/AndroidSDK/", None]
 
 
 def test_env_files_do_not_double_carriage_return(tmp_path):

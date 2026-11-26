@@ -28,6 +28,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -37,9 +38,88 @@ DEFAULT_AVD = PROJECT / "android-avd"
 CMDLINE_VERSION = "11076708"
 DEFAULT_API = 34
 
+OFFICIAL_SDK_BASE = "https://dl.google.com/android/repository/"
+CHINA_SDK_BASE = "https://mirrors.cloud.tencent.com/AndroidSDK/"
+TUNA_JDK_BASE = "https://mirrors.tuna.tsinghua.edu.cn/Adoptium/17/jdk/"
+JDK_MIRROR_VERSION = "17.0.21.1_2"
+REGION_ENDPOINTS = (
+    "https://ipinfo.io/country",
+    "https://www.cloudflare.com/cdn-cgi/trace",
+    "https://ifconfig.co/country-iso",
+    "https://ipapi.co/country/",
+)
+
+
+@dataclass(frozen=True)
+class DownloadSource:
+    label: str
+    base_url: str
+    mirror: bool = False
+
+
+OFFICIAL_SOURCE = DownloadSource("官方源（Google/Adoptium）", OFFICIAL_SDK_BASE)
+CHINA_SOURCE = DownloadSource(
+    "国内镜像（腾讯云 AndroidSDK / 清华 TUNA）",
+    CHINA_SDK_BASE,
+    mirror=True,
+)
+
 
 def log(message: str) -> None:
     print(message, flush=True)
+
+
+def _fetch_text(url: str, *, proxy: str = "", timeout: float = 4.0) -> str:
+    handlers = []
+    if proxy:
+        handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    opener = urllib.request.build_opener(*handlers)
+    request = urllib.request.Request(url, headers={"User-Agent": "badger-setup/1.1"})
+    with opener.open(request, timeout=timeout) as response:
+        return response.read(512).decode("utf-8", "replace")
+
+
+def _parse_region(text: str) -> str:
+    text = (text or "").strip()
+    match = re.search(r"(?im)^\s*loc=([A-Za-z]{2})\s*$", text)
+    if not match:
+        match = re.match(r"^([A-Za-z]{2})$", text)
+    if not match:
+        match = re.search(r'"country"\s*:\s*"([A-Za-z]{2})"', text)
+    return match.group(1).upper() if match else ""
+
+
+def detect_region(proxy: str = "", timeout: float = 4.0) -> str:
+    """Return the public egress ISO country code, or an empty string."""
+    for url in REGION_ENDPOINTS:
+        try:
+            region = _parse_region(_fetch_text(url, proxy=proxy, timeout=timeout))
+        except Exception:
+            continue
+        if region:
+            return region
+    return ""
+
+
+def resolve_region(value: str, proxy: str = "") -> str:
+    region = (value or "auto").strip().upper()
+    if region in ("", "AUTO"):
+        return detect_region(proxy)
+    if not re.fullmatch(r"[A-Z]{2}", region):
+        raise SystemExit(f"无效地区代码: {value}（使用 auto 或 ISO 3166-1 两字母代码）")
+    return region
+
+
+def source_for_region(region: str = "") -> DownloadSource:
+    return CHINA_SOURCE if (region or "").strip().upper() == "CN" else OFFICIAL_SOURCE
+
+
+def sdkmanager_bases(region: str = "") -> List[str]:
+    """SDK_TEST_BASE_URL values to try, mirror first then official."""
+    source = source_for_region(region)
+    if source.mirror:
+        return [source.base_url, ""]
+    return [""]
 
 
 def run(
@@ -222,15 +302,26 @@ def find_existing_java() -> Tuple[Path, int]:
     return Path(), 0
 
 
-def adoptium_url() -> str:
+def _jdk_platform() -> Tuple[str, str]:
     system = platform.system().lower()
     os_name = "windows" if system == "windows" else ("mac" if system == "darwin" else "linux")
     machine = platform.machine().lower()
     arch = "aarch64" if machine in ("arm64", "aarch64") else "x64"
+    return os_name, arch
+
+
+def adoptium_url(region: str = "") -> str:
+    os_name, arch = _jdk_platform()
+    if source_for_region(region).mirror:
+        suffix = "zip" if os_name == "windows" else "tar.gz"
+        return (
+            f"{TUNA_JDK_BASE}{arch}/{os_name}/"
+            f"OpenJDK17U-jdk_{arch}_{os_name}_hotspot_{JDK_MIRROR_VERSION}.{suffix}"
+        )
     return f"https://api.adoptium.net/v3/binary/latest/17/ga/{os_name}/{arch}/jdk/hotspot/normal/eclipse"
 
 
-def ensure_java(sdk_root: Path, *, proxy: str, dry_run: bool) -> Path:
+def ensure_java(sdk_root: Path, *, proxy: str, dry_run: bool, region: str = "") -> Path:
     local_home = sdk_root / "jdk"
     local_java = java_binary(local_home)
     if local_java.is_file():
@@ -251,30 +342,46 @@ def ensure_java(sdk_root: Path, *, proxy: str, dry_run: bool) -> Path:
 
     suffix = ".zip" if os.name == "nt" else ".tar.gz"
     archive = sdk_root / "downloads" / f"temurin17{suffix}"
-    download(adoptium_url(), archive, proxy=proxy, force=False, dry_run=dry_run)
-    if dry_run:
-        return local_home
-    with tempfile.TemporaryDirectory(prefix="badger-jdk-") as temp:
-        extracted = Path(temp)
-        extract_archive(archive, extracted)
-        java = child_with_file(extracted, "java.exe" if os.name == "nt" else "java")
-        if not java:
-            raise SystemExit(f"JDK 解压后未找到 java: {archive}")
-        root = java.parent.parent
-        if local_home.exists():
-            shutil.rmtree(local_home)
-        shutil.move(str(root), str(local_home))
-    version = java_major(java_binary(local_home))
-    if version < 17:
-        raise SystemExit(f"下载的 JDK 版本仍低于 17: {local_home}")
-    log(f"JDK 就绪: {local_home} (Java {version})")
-    return local_home
+    urls = [adoptium_url(region)]
+    if source_for_region(region).mirror:
+        urls.append(adoptium_url(""))
+    last_error: Optional[BaseException] = None
+    for index, url in enumerate(urls):
+        try:
+            download(url, archive, proxy=proxy, force=False, dry_run=dry_run)
+            if dry_run:
+                return local_home
+            with tempfile.TemporaryDirectory(prefix="badger-jdk-") as temp:
+                extracted = Path(temp)
+                extract_archive(archive, extracted)
+                java = child_with_file(
+                    extracted, "java.exe" if os.name == "nt" else "java"
+                )
+                if not java:
+                    raise SystemExit(f"JDK 解压后未找到 java: {archive}")
+                version = java_major(java)
+                if version < 17:
+                    raise SystemExit(f"JDK 版本低于 17: {archive} (Java {version})")
+                root = java.parent.parent
+                if local_home.exists():
+                    shutil.rmtree(local_home)
+                shutil.move(str(root), str(local_home))
+            log(f"JDK 就绪: {local_home} (Java {version})")
+            return local_home
+        except (SystemExit, OSError, zipfile.BadZipFile, tarfile.TarError) as exc:
+            last_error = exc
+            if index == len(urls) - 1:
+                raise
+            log(f"JDK 源失败，回退下一个源: {exc}")
+            archive.unlink(missing_ok=True)
+    raise SystemExit(f"JDK 安装失败: {last_error}")
 
 
-def cmdline_archive_url() -> str:
+def cmdline_archive_url(region: str = "") -> str:
     system = platform.system().lower()
     os_name = "win" if system == "windows" else ("mac" if system == "darwin" else "linux")
-    return f"https://dl.google.com/android/repository/commandlinetools-{os_name}-{CMDLINE_VERSION}_latest.zip"
+    base = source_for_region(region).base_url
+    return f"{base}commandlinetools-{os_name}-{CMDLINE_VERSION}_latest.zip"
 
 
 def sdkmanager_path(sdk_root: Path) -> Path:
@@ -289,39 +396,72 @@ def avdmanager_path(sdk_root: Path) -> Path:
     )
 
 
-def ensure_cmdline_tools(sdk_root: Path, *, proxy: str, force: bool, dry_run: bool) -> Path:
+def ensure_cmdline_tools(
+    sdk_root: Path,
+    *,
+    proxy: str,
+    force: bool,
+    dry_run: bool,
+    region: str = "",
+) -> Path:
     manager = sdkmanager_path(sdk_root)
     if manager.is_file() and not force:
         log(f"使用项目 cmdline-tools: {manager}")
         return manager
     archive = sdk_root / "downloads" / "commandlinetools.zip"
-    download(cmdline_archive_url(), archive, proxy=proxy, force=force, dry_run=dry_run)
-    if dry_run:
-        return manager
-    with tempfile.TemporaryDirectory(prefix="badger-cmdline-") as temp:
-        extracted = Path(temp)
-        extract_archive(archive, extracted)
-        sdkmanager = child_with_file(extracted, "sdkmanager.bat" if os.name == "nt" else "sdkmanager")
-        if not sdkmanager:
-            raise SystemExit("cmdline-tools 中未找到 sdkmanager")
-        source = sdkmanager.parent.parent
-        target = sdk_root / "cmdline-tools" / "latest"
-        if target.exists():
-            shutil.rmtree(target)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(source), str(target))
-    if not manager.is_file():
-        raise SystemExit(f"cmdline-tools 安装后未找到 sdkmanager: {manager}")
-    log(f"cmdline-tools 就绪: {manager}")
-    return manager
+    target = sdk_root / "cmdline-tools" / "latest"
+    urls = [cmdline_archive_url(region)]
+    if source_for_region(region).mirror:
+        urls.append(cmdline_archive_url(""))
+    last_error: Optional[BaseException] = None
+    for index, url in enumerate(urls):
+        try:
+            download(url, archive, proxy=proxy, force=force, dry_run=dry_run)
+            if dry_run:
+                return manager
+            with tempfile.TemporaryDirectory(prefix="badger-cmdline-") as temp:
+                extracted = Path(temp)
+                extract_archive(archive, extracted)
+                sdkmanager = child_with_file(
+                    extracted, "sdkmanager.bat" if os.name == "nt" else "sdkmanager"
+                )
+                if not sdkmanager:
+                    raise SystemExit("cmdline-tools 中未找到 sdkmanager")
+                source = sdkmanager.parent.parent
+                if target.exists():
+                    shutil.rmtree(target)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(source), str(target))
+            if not manager.is_file():
+                raise SystemExit(f"cmdline-tools 安装后未找到 sdkmanager: {manager}")
+            log(f"cmdline-tools 就绪: {manager}")
+            return manager
+        except (SystemExit, OSError, zipfile.BadZipFile, tarfile.TarError) as exc:
+            last_error = exc
+            if index == len(urls) - 1:
+                raise
+            log(f"cmdline-tools 源失败，回退下一个源: {exc}")
+            archive.unlink(missing_ok=True)
+            shutil.rmtree(target, ignore_errors=True)
+    raise SystemExit(f"cmdline-tools 安装失败: {last_error}")
 
 
-def sdk_env(sdk_root: Path, java_home: Path, avd_home: Path) -> Dict[str, str]:
+def sdk_env(
+    sdk_root: Path,
+    java_home: Path,
+    avd_home: Path,
+    *,
+    sdk_base: str = "",
+) -> Dict[str, str]:
     env = os.environ.copy()
     env["ANDROID_SDK_ROOT"] = str(sdk_root)
     env["ANDROID_HOME"] = str(sdk_root)
     env["ANDROID_AVD_HOME"] = str(avd_home)
     env["JAVA_HOME"] = str(java_home)
+    if sdk_base:
+        env["SDK_TEST_BASE_URL"] = sdk_base
+    else:
+        env.pop("SDK_TEST_BASE_URL", None)
     path_parts = [
         str(java_home / "bin"),
         str(sdk_root / "platform-tools"),
@@ -357,6 +497,42 @@ def sdk_proxy_args(proxy: str) -> List[str]:
     return args
 
 
+def _run_sdkmanager(
+    sdk_root: Path,
+    java_home: Path,
+    avd_home: Path,
+    args: List[str],
+    *,
+    proxy: str,
+    region: str,
+    timeout: int,
+    input_text: Optional[str] = None,
+    dry_run: bool = False,
+) -> None:
+    manager = sdkmanager_path(sdk_root)
+    last_error: Optional[BaseException] = None
+    for index, base in enumerate(sdkmanager_bases(region)):
+        env = sdk_env(sdk_root, java_home, avd_home, sdk_base=base)
+        try:
+            run(
+                tool_command(
+                    manager,
+                    sdk_root_args(sdk_root) + sdk_proxy_args(proxy) + args,
+                ),
+                env=env,
+                input_text=input_text,
+                timeout=timeout,
+                dry_run=dry_run,
+            )
+            return
+        except SystemExit as exc:
+            last_error = exc
+            if index == len(sdkmanager_bases(region)) - 1:
+                raise
+            log(f"SDK 下载源失败，回退官方源: {exc}")
+    raise SystemExit(f"sdkmanager 执行失败: {last_error}")
+
+
 def accept_licenses(
     sdk_root: Path,
     java_home: Path,
@@ -364,12 +540,15 @@ def accept_licenses(
     *,
     proxy: str,
     dry_run: bool,
+    region: str = "",
 ) -> None:
-    env = sdk_env(sdk_root, java_home, avd_home)
-    manager = sdkmanager_path(sdk_root)
-    run(
-        tool_command(manager, sdk_root_args(sdk_root) + ["--licenses"] + sdk_proxy_args(proxy)),
-        env=env,
+    _run_sdkmanager(
+        sdk_root,
+        java_home,
+        avd_home,
+        ["--licenses"],
+        proxy=proxy,
+        region=region,
         input_text="y\n" * 100,
         timeout=600,
         dry_run=dry_run,
@@ -384,18 +563,21 @@ def install_packages(
     *,
     proxy: str,
     dry_run: bool,
+    region: str = "",
 ) -> None:
-    env = sdk_env(sdk_root, java_home, avd_home)
-    manager = sdkmanager_path(sdk_root)
     packages = [
         "platform-tools",
         "emulator",
         f"platforms;android-{api}",
         image_package(api),
     ]
-    run(
-        tool_command(manager, sdk_root_args(sdk_root) + sdk_proxy_args(proxy) + packages),
-        env=env,
+    _run_sdkmanager(
+        sdk_root,
+        java_home,
+        avd_home,
+        packages,
+        proxy=proxy,
+        region=region,
         timeout=3600,
         dry_run=dry_run,
     )
@@ -576,6 +758,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--api", type=int, default=DEFAULT_API, help="system image API 级别")
     parser.add_argument("--avd-name", default="badger-api34", help="创建的 AVD 名称")
     parser.add_argument("--proxy", default="", help="下载代理，例如 http://127.0.0.1:7897")
+    parser.add_argument(
+        "--region",
+        default="auto",
+        help="下载源地区：auto（按公网 IP 检测）或 ISO 国家码，例如 CN",
+    )
     parser.add_argument("--no-avd", dest="with_avd", action="store_false", help="只安装 SDK，不创建 AVD")
     parser.add_argument("--force", action="store_true", help="强制重新下载/覆盖")
     parser.add_argument("--dry-run", action="store_true", help="只打印命令，不下载/安装")
@@ -590,25 +777,43 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.check:
         return check(sdk_root, avd_home, args.api, require_avd=args.with_avd)
 
+    region = resolve_region(args.region, args.proxy)
+    source = source_for_region(region)
     log(f"项目: {PROJECT}")
     log(f"SDK:  {sdk_root}")
     log(f"AVD:  {avd_home}")
     log(f"镜像: {image_package(args.api)}")
-    log("提示: 首次安装约需 2-4 GB 磁盘和较长时间；下载由 Google/Adoptium 提供。")
+    log(f"地区: {region or '未知（IP 检测失败）'}；下载源: {source.label}")
+    if source.mirror:
+        log("说明: SDK 使用 SDK_TEST_BASE_URL 指向国内仓库；失败会自动回退官方源。")
+    log("提示: 首次安装约需 2-4 GB 磁盘和较长时间。")
     if args.proxy:
         log(f"代理: {args.proxy}")
     if args.dry_run:
-        log(f"JDK URL: {adoptium_url()}")
-        log(f"cmdline-tools URL: {cmdline_archive_url()}")
+        log(f"JDK URL: {adoptium_url(region)}")
+        log(f"cmdline-tools URL: {cmdline_archive_url(region)}")
 
-    java_home = ensure_java(sdk_root, proxy=args.proxy, dry_run=args.dry_run)
+    java_home = ensure_java(
+        sdk_root,
+        proxy=args.proxy,
+        dry_run=args.dry_run,
+        region=region,
+    )
     ensure_cmdline_tools(
         sdk_root,
         proxy=args.proxy,
         force=args.force,
         dry_run=args.dry_run,
+        region=region,
     )
-    accept_licenses(sdk_root, java_home, avd_home, proxy=args.proxy, dry_run=args.dry_run)
+    accept_licenses(
+        sdk_root,
+        java_home,
+        avd_home,
+        proxy=args.proxy,
+        dry_run=args.dry_run,
+        region=region,
+    )
     install_packages(
         sdk_root,
         java_home,
@@ -616,6 +821,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         args.api,
         proxy=args.proxy,
         dry_run=args.dry_run,
+        region=region,
     )
     if args.with_avd:
         create_avd(

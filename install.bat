@@ -22,7 +22,9 @@ if errorlevel 1 (
 if errorlevel 1 exit /b 1
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt
 if errorlevel 1 exit /b 1
-".venv\Scripts\python.exe" "scripts\setup_android.py" %*
+if not exist "android-sdk" mkdir "android-sdk"
+if not exist "android-avd" mkdir "android-avd"
+".venv\Scripts\python.exe" "scripts\setup_android.py" --sdk-root "%~dp0android-sdk" --avd-home "%~dp0android-avd" %*
 exit /b %ERRORLEVEL%
 
 :check

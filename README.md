@@ -21,7 +21,8 @@
 - 新增 **控制台主动连接 ADB**：填写 `主机:端口` 后点「连接 ADB」，自动轮询到设备真正 `device` 后刷新并选中；地址会记住，下次启动可直接复用。
 - 修复 **应用管理刷新按钮在调试会话运行中被禁用**：现在可在会话运行期间刷新/加载应用列表；加载中会禁用按钮并显示「刷新中… / 加载中…」。
 - 新增 **MCP 反编译源码审计**：`analysis_packages/files/read/search/findings`，带路径越界防护、行号范围、正则上下文与大小上限。
-- MCP 工具由 33 个增至 **43 个**；测试由 76 个增至 **99 个**，覆盖代理 HTTP/HTTPS 抓包与 HAR、CA 证书解析/安装/CA 轮换、源码索引、Frida Attach PID 回退、主动 ADB 连接与延迟注册等。
+- **安装脚本按公网地区选源**：创建项目内 `android-sdk/`、`android-avd/`；中国大陆自动使用腾讯云 Android SDK/清华 TUNA JDK 镜像，其他地区或检测失败使用 Google/Adoptium 官方源，镜像失败自动回退；支持 `--region CN` 覆盖检测。
+- MCP 工具由 33 个增至 **43 个**；测试由 76 个增至 **104 个**，覆盖代理 HTTP/HTTPS 抓包与 HAR、CA 证书解析/安装/CA 轮换、源码索引、Frida Attach PID 回退、主动 ADB 连接与延迟注册、安装源地区选择与回退等。
 - 统一版本号为 `1.2.0`：GUI 侧边栏、MCP `serverInfo`、`automation.status()` 与 `pyproject.toml`。
 - 文档：新增完整使用流程与 9 张真实界面截图；补齐 Claude Desktop、Cursor、Cline、VS Code 与 HTTP/SSE 的 MCP 配置、自检方法、故障排查和安全边界。
 
@@ -87,12 +88,22 @@ bash ./install.sh
 
 默认会创建 `.venv`、安装依赖，并下载 **项目内** 的 JDK 17、Android SDK、emulator 与
 `system-images;android-34;google_apis;x86_64`，最后创建 `badger-api34` 到
-`android-avd/`。首次约 2-4 GB，耗时取决于网络。
+`android-avd/`。`install.bat` / `install.sh` 会显式创建并操作 `android-sdk/` 与
+`android-avd/`，首次约 2-4 GB，耗时取决于网络。
+
+安装脚本会用公网出口 IP 查询地区（ipinfo / Cloudflare / ifconfig / ipapi，失败不阻塞）：
+
+- `CN`：腾讯云 Android SDK 镜像 + 清华 TUNA Temurin 17；`sdkmanager` 通过
+  `SDK_TEST_BASE_URL` 使用镜像仓库。
+- 其他地区或检测失败：Google / Adoptium 官方源。
+- 镜像下载或 `sdkmanager` 失败时自动回退官方源；`--check` 不联网。
+- 可用 `--region CN` / `--region US` 跳过来源检测。
 
 常用参数：
 
 ```bat
 install.bat --check                 :: 只检查本地环境，不联网、不装依赖
+install.bat --region CN             :: 强制使用国内镜像
 install.bat --no-avd                :: 只装 SDK，不建 AVD
 install.bat --api 34 --force        :: 指定 API / 强制重装
 install.bat --proxy http://127.0.0.1:7897
@@ -102,6 +113,7 @@ install.bat --proxy http://127.0.0.1:7897
 
 ```bat
 install_android.bat --check
+install_android.bat --region CN
 install_android.bat
 ```
 

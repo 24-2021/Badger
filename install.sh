@@ -31,4 +31,6 @@ if [ ! -x "$VENV_PY" ]; then
 fi
 "$VENV_PY" -m pip install --upgrade pip
 "$VENV_PY" -m pip install -r requirements.txt
-exec "$VENV_PY" scripts/setup_android.py "$@"
+mkdir -p android-sdk android-avd
+exec "$VENV_PY" scripts/setup_android.py \
+  --sdk-root android-sdk --avd-home android-avd "$@"
