@@ -330,11 +330,15 @@ def external_emulator_addresses() -> List[Dict[str, str]]:
     ]
 
 
-def probe_external_emulators(adb, targets=None) -> List[Dict[str, str]]:
+def probe_external_emulators(
+    adb, targets=None, wait: float = 0.0
+) -> List[Dict[str, str]]:
     """Try `adb connect` for common third-party emulator ports.
 
     Success means the address (or the emulator serial mapped to it) is
-    actually online, not merely that adb printed ``connected to``.
+    actually online, not merely that adb printed ``connected to``.  ``wait``
+    keeps polling ``adb devices`` for that many seconds so manually
+    connecting a still-booting emulator does not fail on the first check.
     """
     if targets is None:
         targets = [
@@ -342,11 +346,23 @@ def probe_external_emulators(adb, targets=None) -> List[Dict[str, str]]:
             for item in external_emulator_addresses()
             if item.get("kind") == "tcp"
         ]
+    deadline_wait = max(0.0, float(wait or 0.0))
     seen = set()
-    try:
-        online = {device.serial for device in adb.devices() if device.online}
-    except Exception:
-        online = set()
+
+    def refresh_online() -> set:
+        try:
+            return {device.serial for device in adb.devices() if device.online}
+        except Exception:
+            return set()
+
+    def matched_serial(online: set, address: str, mapped: str) -> str:
+        if address in online:
+            return address
+        if mapped and mapped in online:
+            return mapped
+        return ""
+
+    online = refresh_online()
     results: List[Dict[str, str]] = []
     for item in targets:
         address = str(item.get("address") or "").strip()
@@ -356,27 +372,50 @@ def probe_external_emulators(adb, targets=None) -> List[Dict[str, str]]:
         name = str(item.get("name") or address)
         port_match = re.fullmatch(r"(?:127\.0\.0\.1|localhost):(\d+)", address)
         mapped = f"emulator-{int(port_match.group(1)) - 1}" if port_match else ""
-        if address in online or (mapped and mapped in online):
+        serial = matched_serial(online, address, mapped)
+        if serial:
             results.append(
-                {"name": name, "address": address, "ok": True, "message": "已在线"}
+                {
+                    "name": name,
+                    "address": address,
+                    "ok": True,
+                    "message": "已在线",
+                    "serial": serial,
+                }
             )
             continue
         try:
             output = adb.run("connect", address, timeout=8).strip()
         except Exception as exc:
             results.append(
-                {"name": name, "address": address, "ok": False, "message": str(exc)}
+                {
+                    "name": name,
+                    "address": address,
+                    "ok": False,
+                    "message": str(exc),
+                    "serial": "",
+                }
             )
             continue
-        try:
-            online = {device.serial for device in adb.devices() if device.online}
-        except Exception:
-            online = set()
-        ok = address in online or (mapped and mapped in online)
+        online = refresh_online()
+        serial = matched_serial(online, address, mapped)
+        if not serial and deadline_wait > 0:
+            deadline = time.time() + deadline_wait
+            while not serial and time.time() < deadline:
+                time.sleep(min(0.5, max(0.0, deadline - time.time())))
+                online = refresh_online()
+                serial = matched_serial(online, address, mapped)
+        ok = bool(serial)
         if not ok and "connected" in output.lower():
             output = f"{output}（设备仍未在线）"
         results.append(
-            {"name": name, "address": address, "ok": ok, "message": output}
+            {
+                "name": name,
+                "address": address,
+                "ok": ok,
+                "message": output,
+                "serial": serial,
+            }
         )
     return results
 

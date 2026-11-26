@@ -15,8 +15,9 @@
 - 修复 **Attach 模式在 MuMu 上按包名找不到进程**：部分模拟器把进程名上报为应用标签（如“高德地图”），现在从 `enumerate_applications()` 的 `identifier` 回退解析 PID；Attach 超时会提示改用 Spawn。
 - 修复 **SharedPreferences 读取钩子导致高德启动 SIGSEGV**：写入钩子立即挂载，读取钩子延后 6 秒挂载，避开启动期原生网络线程竞态；实测高德 Spawn 稳定 30 秒、Attach 稳定 12 秒。
 - 新增 **HTTP/HTTPS MITM 代理**：纯 Python X.509 证书链，无 `cryptography` 依赖；`adb reverse` + 全局代理 + 临时系统 CA 挂载，实测捕获高德 25/25 个 HTTPS 请求；GUI 与 MCP 均支持启动/停止/端点/HAR。
+- 新增 **控制台主动连接 ADB**：填写 `主机:端口` 后点「连接 ADB」，自动轮询到设备真正 `device` 后刷新并选中；地址会记住，下次启动可直接复用。
 - 新增 **MCP 反编译源码审计**：`analysis_packages/files/read/search/findings`，带路径越界防护、行号范围、正则上下文与大小上限。
-- MCP 工具由 33 个增至 **43 个**；测试由 76 个增至 **89 个**，覆盖代理 HTTP/HTTPS 抓包与 HAR、源码索引、Frida Attach PID 回退等。
+- MCP 工具由 33 个增至 **43 个**；测试由 76 个增至 **91 个**，覆盖代理 HTTP/HTTPS 抓包与 HAR、源码索引、Frida Attach PID 回退、主动 ADB 连接与延迟注册等。
 - 统一版本号为 `1.2.0`：GUI 侧边栏、MCP `serverInfo`、`automation.status()` 与 `pyproject.toml`。
 - 文档：新增完整使用流程与 9 张真实界面截图；补齐 Claude Desktop、Cursor、Cline、VS Code 与 HTTP/SSE 的 MCP 配置、自检方法、故障排查和安全边界。
 
@@ -38,7 +39,7 @@
 
 ## 功能
 
-- **控制台**：ADB 路径自动检测/手填、设备列表、Frida 连接、Spawn/Attach 会话、PID 与前台 Activity、frida-server 状态与一键部署。
+- **控制台**：ADB 路径自动检测/手填、主动连接 ADB（主机:端口）、设备列表、Frida 连接、Spawn/Attach 会话、PID 与前台 Activity、frida-server 状态与一键部署。
 - **应用管理**：第三方/系统应用列表、版本、APK 路径、筛选、启动、强制停止、填入目标、复制包名。
 - **Hook 脚本**：11 个内置 Frida 脚本，按 TLS / 反检测 / 网络 / 数据 / 组件分类；支持自动注入勾选、即时注入、卸载、编辑。
 - **脚本编辑器**：内置与自定义脚本编辑、新建、保存、另存为、Ctrl+S、运行到当前会话。
@@ -194,8 +195,9 @@ python main.py
 
 1. 启动 GUI，在「控制台」确认设备下拉出现 `emulator-5554 · SM A5360` 一类的在线设备；
    下方应显示型号、Android 版本和 ABI。
-2. 如果设备列表为空，先启动模拟器或在「AI 自动化」页连接第三方模拟器；真机需要解锁并
-   授权 USB 调试。
+2. 如果设备列表为空，可在控制台「ADB 地址」填写 `127.0.0.1:7555` 一类的
+   `主机:端口` 并点击「连接 ADB」；也可以启动模拟器后在「AI 自动化」页连接第三方模拟器。
+   真机需要解锁并授权 USB 调试。
 3. 「Frida」状态行应显示 `frida-server 运行中 (PID ...)`。未运行时点击
    「推送并启动 frida-server」，程序会按设备 ABI 选择 `tools/frida-server/` 中的资产，
    解压、推送并启动；模拟器需要 `adb root`，真机需要 `su`。
@@ -453,9 +455,9 @@ MuMu 15 的 ADB 端口是动态分配的（例如 `127.0.0.1:16384`），不要�
 4. `adb connect` 到该动态端口，并轮询 `adb devices` 确认状态为 `device`；
 5. 自动刷新设备列表并选中该模拟器。
 
-手动填写地址后点 `adb connect`，或点「自动探测」尝试常见端口也可以。所有连接都
-只在设备真正进入 `device` 状态后才算成功，不会把 `adb connect` 打印的
-“connected” 误报为可用。命令行等价操作：
+也可以直接在控制台「ADB 地址」填写 `主机:端口` 后点「连接 ADB」，或在「AI 自动化」
+页点「自动探测」尝试常见端口。所有连接都只在设备真正进入 `device` 状态后才算成功，
+不会把 `adb connect` 打印的 “connected” 误报为可用。命令行等价操作：
 
 ```bash
 adb connect 127.0.0.1:16384    # MuMu 当前实例（以 mumu-cli info 为准）

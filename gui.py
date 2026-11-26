@@ -116,6 +116,7 @@ DEFAULT_CONFIG = {
     "emulator_path": "",
     "output_dir": "analysis",
     "device_serial": "",
+    "adb_connect_addr": "",
     "last_package": "",
     "spawn_mode": True,
     "auto_hooks": [],
@@ -587,6 +588,19 @@ class App(QMainWindow):
         self._device_info_lbl = make_label("尚未检测设备", cls="muted")
         row2.addWidget(self._device_info_lbl, 2)
         card_lay.addLayout(row2)
+
+        row_connect = QHBoxLayout()
+        row_connect.setSpacing(8)
+        row_connect.addWidget(make_label("ADB 地址", cls="muted"))
+        self._adb_connect_ent = make_entry("主机:端口，例如 127.0.0.1:7555")
+        self._adb_connect_ent.setText(self._cfg.get("adb_connect_addr", ""))
+        row_connect.addWidget(self._adb_connect_ent, 1)
+        self._btn_adb_connect = make_button(
+            "连接 ADB", self._connect_adb_from_control, cls="primary"
+        )
+        row_connect.addWidget(self._btn_adb_connect)
+        row_connect.addWidget(make_label("模拟器 / 无线调试", cls="muted"))
+        card_lay.addLayout(row_connect)
         lay.addWidget(card)
 
         target = make_card()
@@ -1650,15 +1664,27 @@ class App(QMainWindow):
 
         self._submit("emulator_stop", worker)
 
-    def _auto_connect(self) -> None:
-        address = self._connect_addr.text().strip()
+    def _connect_adb_from_control(self) -> None:
+        self._connect_adb(self._adb_connect_ent.text(), "ADB")
+
+    def _connect_adb(self, address: str, tag: str = "ADB") -> None:
+        address = (address or "").strip()
         if not address:
+            self._log_add("warning", "请输入 ADB 地址，例如 127.0.0.1:7555", tag)
             return
+        if ":" not in address:
+            self._log_add("warning", f"ADB 地址需要包含端口: {address}", tag)
+            return
+        self._cfg["adb_connect_addr"] = address
+        self._save_cfg()
         path = self._adb_path_ent.text().strip()
+        self._log_add("info", f"正在连接 ADB: {address}…", tag)
 
         def worker():
             results = probe_external_emulators(
-                Adb(path), [{"name": address, "address": address, "kind": "tcp"}]
+                Adb(path),
+                [{"name": address, "address": address, "kind": "tcp"}],
+                wait=10,
             )
             result = results[0] if results else {"ok": False, "message": "无效地址"}
             self._q.put(
@@ -1667,10 +1693,14 @@ class App(QMainWindow):
                     "address": address,
                     "output": result.get("message", ""),
                     "ok": bool(result.get("ok")),
+                    "serial": result.get("serial", ""),
                 }
             )
 
         self._submit("auto_connect", worker)
+
+    def _auto_connect(self) -> None:
+        self._connect_adb(self._connect_addr.text().strip(), "模拟器")
 
     def _mumu_connect(self) -> None:
         cli = find_mumu_cli()
@@ -2745,6 +2775,8 @@ class App(QMainWindow):
         busy = self._busy
         online = self._device_online and bool(self._serial)
         server_busy = "frida_server" in busy
+        if hasattr(self, "_btn_adb_connect"):
+            self._btn_adb_connect.setEnabled("auto_connect" not in busy)
         self._btn_start.setEnabled(
             not active
             and online
@@ -4072,10 +4104,16 @@ class App(QMainWindow):
             address = event.get("address", "")
             output = event.get("output", "")
             if event.get("ok"):
-                self._log_add("success", f"adb connect {address}: {output}", "模拟器")
+                serial = str(event.get("serial") or address)
+                self._cfg["device_serial"] = serial
+                self._cfg["adb_connect_addr"] = address
+                self._save_cfg()
+                self._log_add("success", f"adb connect {address}: {output}", "ADB")
+                if hasattr(self, "_adb_connect_ent"):
+                    self._adb_connect_ent.setText(address)
                 self._refresh_devices()
             else:
-                self._log_add("warning", f"adb connect {address} 未成功: {output}", "模拟器")
+                self._log_add("warning", f"adb connect {address} 未成功: {output}", "ADB")
         elif kind == "emulators_probed":
             self._on_emulators_probed(event)
         elif kind == "auto_installed":

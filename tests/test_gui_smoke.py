@@ -200,3 +200,49 @@ def test_failed_adb_connect_is_not_reported_as_success(monkeypatch, tmp_path):
     finally:
         window.close()
         app.processEvents()
+
+
+def test_control_adb_connect_saves_address_and_selects_serial(monkeypatch, tmp_path):
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / "gui_config.json"))
+    monkeypatch.setattr(gui.App, "_refresh_devices", lambda self, persist=True: None)
+    app = QApplication.instance() or QApplication([])
+    window = gui.App()
+    try:
+        window._device_timer.stop()
+        calls = []
+
+        def fake_probe(adb, targets, wait=0.0):
+            calls.append((targets, wait))
+            return [
+                {
+                    "name": targets[0]["name"],
+                    "address": targets[0]["address"],
+                    "ok": True,
+                    "message": "connected to 127.0.0.1:5555",
+                    "serial": "emulator-5554",
+                }
+            ]
+
+        def fake_submit(name, fn):
+            fn()
+            window._tick()
+            return True
+
+        monkeypatch.setattr(gui, "probe_external_emulators", fake_probe)
+        monkeypatch.setattr(window, "_submit", fake_submit)
+        window._adb_connect_ent.setText("127.0.0.1:5555")
+        window._connect_adb_from_control()
+
+        assert calls == [
+            ([{"name": "127.0.0.1:5555", "address": "127.0.0.1:5555", "kind": "tcp"}], 10)
+        ]
+        assert window._cfg["adb_connect_addr"] == "127.0.0.1:5555"
+        assert window._cfg["device_serial"] == "emulator-5554"
+        assert "adb connect 127.0.0.1:5555" in window._log_view.toPlainText()
+
+        window._adb_connect_ent.setText("127.0.0.1")
+        window._connect_adb_from_control()
+        assert "需要包含端口" in window._log_view.toPlainText()
+    finally:
+        window.close()
+        app.processEvents()

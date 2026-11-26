@@ -240,7 +240,13 @@ def test_probe_external_emulators_requires_online_state():
         FakeAdb(), [{"name": "MuMu", "address": "127.0.0.1:7555", "kind": "tcp"}]
     )
     assert results == [
-        {"name": "MuMu", "address": "127.0.0.1:7555", "ok": True, "message": "connected to 127.0.0.1:7555"}
+        {
+            "name": "MuMu",
+            "address": "127.0.0.1:7555",
+            "ok": True,
+            "message": "connected to 127.0.0.1:7555",
+            "serial": "127.0.0.1:7555",
+        }
     ]
     assert calls
 
@@ -257,4 +263,27 @@ def test_probe_external_emulators_reports_offline_after_connect():
         FakeAdb(), [{"name": "LDPlayer", "address": "127.0.0.1:5555", "kind": "tcp"}]
     )
     assert results[0]["ok"] is False
+    assert results[0]["serial"] == ""
     assert "设备仍未在线" in results[0]["message"]
+
+
+def test_probe_external_emulators_waits_for_device_registration():
+    polls = []
+
+    class FakeAdb:
+        def devices(self):
+            polls.append(None)
+            serials = ["emulator-5554"] if len(polls) > 1 else []
+            return [SimpleNamespace(serial=serial, online=True) for serial in serials]
+
+        def run(self, *args, **kwargs):
+            return "connected to 127.0.0.1:5555"
+
+    results = emulator.probe_external_emulators(
+        FakeAdb(),
+        [{"name": "LDPlayer", "address": "127.0.0.1:5555", "kind": "tcp"}],
+        wait=1,
+    )
+    assert results[0]["ok"] is True
+    assert results[0]["serial"] == "emulator-5554"
+    assert len(polls) >= 2
