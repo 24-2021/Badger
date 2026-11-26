@@ -22,11 +22,12 @@ def test_main_window_builds_all_pages(monkeypatch, tmp_path):
     window = gui.App()
     try:
         assert window.windowTitle().startswith("app-kai")
-        assert window._stack.count() == len(gui.MENU) == 9
+        assert window._stack.count() == len(gui.MENU) == 10
         for key, _symbol, _label in gui.MENU:
             window._show(key)
             assert window._stack.currentWidget() is not None
             assert window._page_map[key] is not None
+        assert window._btn_install_cert_page is not None
         assert window._avd_combo is not None
         assert not window._btn_save_source.isEnabled()
         assert "mcp_server.py" in window._mcp_cmd.text()
@@ -101,6 +102,8 @@ def test_offline_device_disables_actions_and_selection_is_consistent(monkeypatch
         assert not window._btn_load_packages.isEnabled()
         assert not window._btn_frida_server.isEnabled()
         assert not window._btn_install_cert.isEnabled()
+        assert not window._btn_install_cert_page.isEnabled()
+        assert "请先" in window._cert_page_status.text()
 
         window._on_devices({"devices": [Device("e95f450b", "device", model="OnePlus")]})
         assert window._serial == "e95f450b"
@@ -110,6 +113,8 @@ def test_offline_device_disables_actions_and_selection_is_consistent(monkeypatch
         assert window._btn_load_packages.isEnabled()
         assert window._btn_frida_server.isEnabled()
         assert window._btn_install_cert.isEnabled()
+        assert window._btn_install_cert_page.isEnabled()
+        assert "设备在线" in window._cert_page_status.text()
 
         window._busy.add("frida_server")
         window._update_buttons()
@@ -121,10 +126,13 @@ def test_offline_device_disables_actions_and_selection_is_consistent(monkeypatch
         window._busy.add("cert_install")
         window._update_buttons()
         assert not window._btn_install_cert.isEnabled()
+        assert not window._btn_install_cert_page.isEnabled()
         assert window._btn_install_cert.text() == "安装中…"
+        assert window._btn_install_cert_page.text() == "安装中…"
         window._busy.discard("cert_install")
         window._update_buttons()
         assert window._btn_install_cert.isEnabled()
+        assert window._btn_install_cert_page.isEnabled()
 
         window._on_devices({"devices": []})
         window._on_devices({"devices": []})

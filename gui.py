@@ -194,6 +194,7 @@ def mcp_probe(python: str, server: str, cwd: str = BASE_DIR, timeout: int = 30) 
 
 MENU = [
     ("control", "◉", "控制台"),
+    ("certs", "⚿", "证书安装"),
     ("apps", "▦", "应用管理"),
     ("hook", "◈", "Hook 脚本"),
     ("editor", "✎", "脚本编辑器"),
@@ -428,6 +429,7 @@ class App(QMainWindow):
         root.addWidget(right, 1)
 
         self._build_control()
+        self._build_certs()
         self._build_apps()
         self._build_hooks()
         self._build_editor()
@@ -537,6 +539,7 @@ class App(QMainWindow):
             row.style().polish(row)
         titles = {
             "control": ("控制台", "连接设备、启动 Frida、管理调试会话"),
+            "certs": ("证书安装", "把 Burp / Yakit 的 CA 安装到 Android 系统信任库"),
             "apps": ("应用管理", "列出已安装应用，启动/停止并定位 APK"),
             "hook": ("Hook 脚本", "选择脚本注入，或设置启动时自动注入"),
             "editor": ("脚本编辑器", "编写并即时运行自定义 Frida JavaScript"),
@@ -700,6 +703,63 @@ class App(QMainWindow):
         self._stack.addWidget(page)
         self._page_map = getattr(self, "_page_map", {})
         self._page_map["control"] = self._stack.count() - 1
+
+    def _build_certs(self) -> None:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(24, 16, 24, 16)
+        lay.setSpacing(10)
+
+        install = make_card()
+        install_lay = QVBoxLayout(install)
+        install_lay.setContentsMargins(16, 12, 16, 12)
+        install_lay.setSpacing(8)
+        install_lay.addWidget(make_label("安装 CA 证书", bold=True))
+        intro = make_label(
+            "选择 Burp Suite / Yakit 导出的 PEM、CRT、CER 或 DER 证书。"
+            "app-kai 会推送到当前设备，并装入系统信任库；支持包含多张证书的 PEM 包。",
+            cls="muted",
+        )
+        intro.setWordWrap(True)
+        install_lay.addWidget(intro)
+
+        action = QHBoxLayout()
+        action.setSpacing(8)
+        self._cert_page_status = make_label("请先在控制台连接在线设备。", cls="muted")
+        self._cert_page_status.setWordWrap(True)
+        action.addWidget(self._cert_page_status, 1)
+        self._btn_install_cert_page = make_button(
+            "选择证书并安装", self._install_ca_certificate, cls="primary"
+        )
+        self._btn_install_cert_page.setToolTip(
+            "选择 Burp / Yakit 等导出的 PEM、CRT、CER 或 DER 证书，自动安装到系统信任库"
+        )
+        action.addWidget(self._btn_install_cert_page)
+        install_lay.addLayout(action)
+        lay.addWidget(install)
+
+        notes = make_card()
+        notes_lay = QVBoxLayout(notes)
+        notes_lay.setContentsMargins(16, 12, 16, 12)
+        notes_lay.setSpacing(6)
+        notes_lay.addWidget(make_label("证书从哪里来", bold=True))
+        for text in [
+            "Burp Suite：Proxy → Options → Import/Export CA certificate → Export → Certificate in DER format。",
+            "Yakit：在 MITM 交互劫持端下载或导出 CA 证书，通常为 PEM / CRT。",
+            "Android 14+ 的系统证书库位于 APEX；有 root 时会同时挂载 /system 与 /apex 两个路径。",
+            "无 root 设备只能写入用户证书库，targetSdk >= 24 的应用可能不信任；优先使用带 root 的模拟器。",
+            "安装后重启目标 App 生效；模拟器重启后挂载失效，需要重新安装。",
+            "代理运行中安装的证书会与 app-kai 代理 CA 合并，停止代理不会删除手动安装的证书。",
+        ]:
+            label = make_label("• " + text, cls="muted")
+            label.setWordWrap(True)
+            notes_lay.addWidget(label)
+        lay.addWidget(notes)
+        lay.addStretch()
+
+        self._stack.addWidget(page)
+        self._page_map = getattr(self, "_page_map", {})
+        self._page_map["certs"] = self._stack.count() - 1
 
     # ── small controls used by control page ─────────────────────────
 
@@ -2634,8 +2694,8 @@ class App(QMainWindow):
             str(item.get("name", "")) for item in certificates if item.get("name")
         )
         detail = str(result.get("detail", ""))
+        store = str(result.get("store", ""))
         if result.get("installed"):
-            store = str(result.get("store", ""))
             if store == "user":
                 self._log_add(
                     "warning",
@@ -2650,6 +2710,14 @@ class App(QMainWindow):
                 )
         else:
             self._log_add("error", f"证书安装失败: {detail}", "CA")
+        if hasattr(self, "_cert_page_status"):
+            if result.get("installed"):
+                store_label = "用户证书库" if store == "user" else "系统信任库"
+                self._cert_page_status.setText(
+                    f"已安装到{store_label}：{names}。{detail}"
+                )
+            else:
+                self._cert_page_status.setText(f"安装失败：{detail}")
 
     def _start_session(self) -> None:
         if self._session_active:
@@ -2847,18 +2915,34 @@ class App(QMainWindow):
             self._btn_frida_server.setEnabled(
                 online and not active and not server_busy and "start" not in busy
             )
-        if hasattr(self, "_btn_install_cert"):
-            cert_busy = "cert_install" in busy
-            proxy_busy = "proxy_start" in busy or "proxy_stop" in busy
-            self._btn_install_cert.setEnabled(
-                online
-                and not active
-                and not cert_busy
-                and not proxy_busy
-                and "start" not in busy
-                and not server_busy
-            )
-            self._btn_install_cert.setText("安装中…" if cert_busy else "安装证书")
+        cert_busy = "cert_install" in busy
+        proxy_busy = "proxy_start" in busy or "proxy_stop" in busy
+        cert_enabled = (
+            online
+            and not active
+            and not cert_busy
+            and not proxy_busy
+            and "start" not in busy
+            and not server_busy
+        )
+        for name in ("_btn_install_cert", "_btn_install_cert_page"):
+            button = getattr(self, name, None)
+            if button:
+                button.setEnabled(cert_enabled)
+                button.setText(
+                    "安装中…"
+                    if cert_busy
+                    else ("选择证书并安装" if name == "_btn_install_cert_page" else "安装证书")
+                )
+        if hasattr(self, "_cert_page_status"):
+            if not online:
+                self._cert_page_status.setText("请先在控制台连接在线设备。")
+            elif cert_busy:
+                self._cert_page_status.setText("正在推送并安装证书…")
+            elif active:
+                self._cert_page_status.setText("调试会话运行中，停止会话后才能安装证书。")
+            elif self._cert_page_status.text().startswith(("请先", "正在推送", "调试会话")):
+                self._cert_page_status.setText("设备在线，可以选择证书安装。")
         apps_busy = "apps" in busy
         for name in ("_btn_load_packages", "_btn_refresh_apps"):
             button = getattr(self, name, None)

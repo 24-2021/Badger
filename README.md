@@ -15,7 +15,7 @@
 - 修复 **Attach 模式在 MuMu 上按包名找不到进程**：部分模拟器把进程名上报为应用标签（如“高德地图”），现在从 `enumerate_applications()` 的 `identifier` 回退解析 PID；Attach 超时会提示改用 Spawn。
 - 修复 **SharedPreferences 读取钩子导致高德启动 SIGSEGV**：写入钩子立即挂载，读取钩子延后 6 秒挂载，避开启动期原生网络线程竞态；实测高德 Spawn 稳定 30 秒、Attach 稳定 12 秒。
 - 新增 **HTTP/HTTPS MITM 代理**：纯 Python X.509 证书链，无 `cryptography` 依赖；`adb reverse` + 全局代理 + 临时系统 CA 挂载，实测捕获高德 25/25 个 HTTPS 请求；GUI 与 MCP 均支持启动/停止/端点/HAR。
-- 新增 **一键安装 Burp/Yakit CA**：控制台「安装证书」支持 PEM、CRT、CER、DER 与 PEM 证书包，自动推送到模拟器并合并挂载到 `/system` 与 Android 14+ 的 APEX 信任库；无 root 时回退用户证书库并提示限制。停止代理只卸载 app-kai 临时 CA，手动证书继续保留。
+- 新增 **一键安装 Burp/Yakit CA**：侧边栏「证书安装」或控制台「安装证书」支持 PEM、CRT、CER、DER 与 PEM 证书包，自动推送到模拟器并合并挂载到 `/system` 与 Android 14+ 的 APEX 信任库；无 root 时回退用户证书库并提示限制。停止代理只卸载 app-kai 临时 CA，手动证书继续保留。
 - 新增 **控制台主动连接 ADB**：填写 `主机:端口` 后点「连接 ADB」，自动轮询到设备真正 `device` 后刷新并选中；地址会记住，下次启动可直接复用。
 - 修复 **应用管理刷新按钮在调试会话运行中被禁用**：现在可在会话运行期间刷新/加载应用列表；加载中会禁用按钮并显示「刷新中… / 加载中…」。
 - 新增 **MCP 反编译源码审计**：`analysis_packages/files/read/search/findings`，带路径越界防护、行号范围、正则上下文与大小上限。
@@ -42,6 +42,7 @@
 ## 功能
 
 - **控制台**：ADB 路径自动检测/手填、主动连接 ADB（主机:端口）、设备列表、Frida 连接、Spawn/Attach 会话、PID 与前台 Activity、frida-server 状态与一键部署。
+- **证书安装**：导入 Burp/Yakit 的 PEM/CRT/CER/DER，安装到 Android 系统信任库；无 root 回退用户库。侧边栏独立页面，控制台也保留快捷按钮。
 - **应用管理**：第三方/系统应用列表、版本、APK 路径、筛选、启动、强制停止、填入目标、复制包名。
 - **Hook 脚本**：11 个内置 Frida 脚本，按 TLS / 反检测 / 网络 / 数据 / 组件分类；支持自动注入勾选、即时注入、卸载、编辑。
 - **脚本编辑器**：内置与自定义脚本编辑、新建、保存、另存为、Ctrl+S、运行到当前会话。
@@ -264,7 +265,7 @@ python main.py
 - **外部 MITM 代理**：在「API 捕获」页填写端口（默认 `8899`）并点击「开始代理」。程序会
   启动本机 HTTP/HTTPS MITM、执行 `adb reverse`、设置全局代理并尝试安装临时 CA；重启目标
   App 后，WebView、原生网络和第三方 SDK 的请求也会经过代理。来源列显示 `proxy`。
-- **导入 Burp/Yakit 证书**：在「控制台」点「安装证书」，选择工具导出的 `.pem`、`.crt`、
+- **导入 Burp/Yakit 证书**：在侧边栏「证书安装」点「选择证书并安装」，或从「控制台」点「安装证书」，选择工具导出的 `.pem`、`.crt`、
   `.cer` 或 `.der`（也支持包含多张证书的 PEM 包）。程序计算 `<subject_hash_old>.0` 后推送
   到设备，有 root 时合并挂载 `/system/etc/security/cacerts` 与
   `/apex/com.android.conscrypt/cacerts`；无 root 时写入 `/data/misc/user/0/cacerts-added`。
@@ -380,7 +381,7 @@ GUI「API 捕获」页填写端口（默认 8899）后点击 **开始代理**；
 3. 推送 CA 到设备，并与「安装证书」上传的手动 CA 合并。Android 7+ 且 `targetSdk>=24` 的 App 默认不信任用户 CA；有 root 时把合并后的 CA 目录 bind-mount 到 `/system/etc/security/cacerts` 与 `/apex/com.android.conscrypt/cacerts`，使系统信任库临时包含这些 CA。
 4. 可选同时启动 Frida + `universal_ssl_bypass.js`，用于绕过部分证书锁定；强 pinning 仍需专门脚本。
 
-抓到的记录包含 `method`、`url`、`host`、`status`、`ms`、请求/响应头与 Body；`proxy_endpoints` 按 host+path 聚合，`proxy_export_har` 导出 HAR 1.2。通过「控制台 → 安装证书」上传的 Burp/Yakit CA 保存在 `/data/local/tmp/appkai-user-certs`，每次重建信任库时与代理 CA 合并。停止代理只卸载代理 CA，手动证书继续挂载；设备重启后挂载失效，需重新安装。`proxy_stop` 会清空全局代理、移除 reverse，并在没有手动证书时卸载 bind mount 与清理暂存目录。
+抓到的记录包含 `method`、`url`、`host`、`status`、`ms`、请求/响应头与 Body；`proxy_endpoints` 按 host+path 聚合，`proxy_export_har` 导出 HAR 1.2。通过「证书安装」页或「控制台 → 安装证书」上传的 Burp/Yakit CA 保存在 `/data/local/tmp/appkai-user-certs`，每次重建信任库时与代理 CA 合并。停止代理只卸载代理 CA，手动证书继续挂载；设备重启后挂载失效，需重新安装。`proxy_stop` 会清空全局代理、移除 reverse，并在没有手动证书时卸载 bind mount 与清理暂存目录。
 
 > 仅对已授权设备/应用使用。无 root 的模拟器只能写入用户 CA，Android 14+ 目标可能仍不信任；此时需 root 或改用 Frida 绕过。
 
@@ -903,7 +904,7 @@ app-kai/
 - MuMu 动态端口解析与 Qt 环境隔离。
 - jadx 部分反编译（退出码非 0 但已生成 `.java`）不丢结果。
 - CA 证书 PEM/DER/多证书解析、系统双路径 bind mount、无 root 用户库回退、停止代理后保留手动证书。
-- GUI 9 页构建、主题切换、证书安装按钮状态、MCP 命令与客户端 JSON 配置生成。
+- GUI 10 页构建、主题切换、证书安装按钮状态、MCP 命令与客户端 JSON 配置生成。
 
 GUI 冒烟测试使用 Qt offscreen 平台，无需显示器：
 
