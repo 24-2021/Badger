@@ -245,11 +245,11 @@ class FridaManager:
                 loaded: List[str] = []
                 failures: List[str] = []
                 pairs = list(scripts)
-                if spawned and len(pairs) > 1:
-                    # Frida 16.x on Android 15: several scripts that each call
-                    # Java.perform before resume() overflow the Java bridge
-                    # stack.  A single merged script installs the same hooks
-                    # and keeps them active from process start.
+                if len(pairs) > 1:
+                    # Frida 16.x on Android 15: several independent scripts
+                    # that each call Java.perform overflow the Java bridge
+                    # stack.  This happens on attach too, not just before
+                    # resume(), so always use one runtime for multiple hooks.
                     try:
                         self._load_merged_locked(pairs)
                         loaded.extend(name for name, _ in pairs)
@@ -344,9 +344,11 @@ class FridaManager:
     def _load_script_locked(self, source: str, name: str) -> None:
         if self.session is None:
             raise FridaError("尚未附加到目标应用。")
-        if self._merged_script is not None:
+        if self._merged_script is not None or self._scripts:
             # Keep the single-runtime invariant: adding a hook rebuilds the
-            # merged script instead of creating a second one.
+            # merged script instead of creating a second Frida script.  Two
+            # independent Java.perform runtimes can overflow the Java bridge
+            # and kill the target on Android 15.
             self._sources[name] = source
             self._rebuild_merged_locked()
             return
@@ -360,6 +362,7 @@ class FridaManager:
         script.on("message", lambda message, data, n=name: self._on_message(n, message, data))
         script.load()
         self._scripts[name] = script
+        self._sources[name] = source
 
     def _load_merged_locked(self, scripts: Sequence[Tuple[str, str]]) -> None:
         if self.session is None:
@@ -373,15 +376,20 @@ class FridaManager:
             raise FridaError("尚未附加到目标应用。")
         old = self._merged_script
         self._merged_script = None
+        seen = set()
+        existing = list(self._scripts.values())
         if old is not None:
+            existing.append(old)
+        for script in existing:
+            if id(script) in seen:
+                continue
+            seen.add(id(script))
             try:
-                old.unload()  # type: ignore[attr-defined]
+                script.unload()  # type: ignore[attr-defined]
             except Exception:
                 pass
+        self._scripts.clear()
         if not self._sources:
-            for name, script in list(self._scripts.items()):
-                if script is old:
-                    self._scripts.pop(name, None)
             return
         merged = "\n".join(
             "(function(){\n" + source + "\n})();" for source in self._sources.values()
@@ -391,14 +399,9 @@ class FridaManager:
         try:
             script.load()
         except Exception:
-            for name in list(self._scripts):
-                if self._scripts[name] is old:
-                    self._scripts.pop(name, None)
+            self._scripts.clear()
             raise
         self._merged_script = script
-        for name in list(self._scripts):
-            if self._scripts[name] is old:
-                self._scripts.pop(name, None)
         for name in self._sources:
             self._scripts[name] = script
 
@@ -417,6 +420,7 @@ class FridaManager:
                 script = self._scripts.pop(name, None)
                 if script is None:
                     return
+                self._sources.pop(name, None)
                 try:
                     script.unload()  # type: ignore[attr-defined]
                 except Exception:

@@ -108,6 +108,54 @@ def test_start_merges_scripts_into_one_before_resume():
     assert sum(1 for e in events if e.get("kind") == "script_loaded") == 2
 
 
+def test_attach_merges_scripts_into_one_runtime():
+    events = []
+    manager = FridaManager(events.append)
+    device = _Device()
+    device.applications = [
+        _Application("com.autonavi.minimap", "高德地图", 40569),
+    ]
+    manager.device = device
+
+    result = manager.start(
+        "com.autonavi.minimap",
+        False,
+        [("a.js", "send('a');"), ("b.js", "send('b');")],
+        "serial",
+    )
+
+    assert result["pid"] == 40569
+    assert result["loaded"] == ["a.js", "b.js"]
+    assert len(device.session.created) == 1
+    merged = device.session.created[0]
+    assert merged.name == "badger-hooks"
+    assert "send('a');" in merged.source
+    assert "send('b');" in merged.source
+    assert manager.loaded_scripts == ["a.js", "b.js"]
+    assert sum(1 for e in events if e.get("kind") == "script_loaded") == 2
+
+
+def test_second_manual_script_rebuilds_as_single_runtime():
+    manager = FridaManager(lambda event: None)
+    device = _Device()
+    device.applications = [_Application("com.termux", "Termux", 4242)]
+    manager.device = device
+    manager.start("com.termux", False, [("a.js", "send('a');")], "serial")
+
+    assert len(device.session.created) == 1
+    assert device.session.created[0].name == "a.js"
+
+    manager.load_script("b.js", "send('b');")
+
+    assert len(device.session.created) == 2
+    assert device.session.created[0].unloaded is True
+    merged = device.session.created[1]
+    assert merged.name == "badger-hooks"
+    assert "send('a');" in merged.source
+    assert "send('b');" in merged.source
+    assert manager.loaded_scripts == ["a.js", "b.js"]
+
+
 def test_unload_rebuilds_merged_script_and_keeps_remaining_hooks():
     manager = FridaManager(lambda event: None)
     device = _Device()
