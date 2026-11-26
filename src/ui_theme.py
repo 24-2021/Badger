@@ -18,18 +18,20 @@ from PySide6.QtWidgets import (
 )
 
 DARK = dict(
-    bg='#1c1c24', card='#262632', input='#181820', sidebar='#111118',
-    sb_hover='#1c1c28', sb_active='#222232', border='#303040', border2='#3a3a4c',
-    text1='#e8e8f0', text2='#8888a0', text3='#5c5c6c', text4='#3c3c4c',
-    accent='#4ade80', accent2='#22c55e', success='#4ade80', error='#f87171',
-    warning='#fbbf24', info='#60a5fa', sel='#1e3a2a',
+    bg='#000000', card='#0a0a0a', input='#050505', sidebar='#000000',
+    sb_hover='#101010', sb_active='#1a1a1a', border='#242424', border2='#333333',
+    text1='#f5f5f5', text2='#a3a3a3', text3='#737373', text4='#3f3f3f',
+    accent='#2563eb', accent2='#1d4ed8', accent_text='#60a5fa', accent_fg='#ffffff',
+    success='#22c55e', error='#f87171',
+    warning='#fbbf24', info='#38bdf8', sel='#0f2447',
 )
 LIGHT = dict(
     bg='#f2f2f6', card='#ffffff', input='#eeeef2', sidebar='#ffffff',
     sb_hover='#f2f2f6', sb_active='#e6e6ea', border='#d8d8dc', border2='#c8c8cc',
     text1='#1a1a22', text2='#6e6e78', text3='#9e9ea8', text4='#c0c0c8',
-    accent='#16a34a', accent2='#15803d', success='#16a34a', error='#dc2626',
-    warning='#ca8a04', info='#2563eb', sel='#d4edda',
+    accent='#2563eb', accent2='#1d4ed8', accent_text='#1d4ed8', accent_fg='#ffffff',
+    success='#16a34a', error='#dc2626',
+    warning='#ca8a04', info='#0284c7', sel='#dbeafe',
 )
 THEMES = {'dark': DARK, 'light': LIGHT}
 
@@ -79,7 +81,7 @@ def build_qss(theme: str) -> str:
     QLabel[class='sb_icon'] {{ color: {c['text3']}; background: transparent; }}
     QLabel[class='sb_name'] {{ color: {c['text2']}; background: transparent; }}
     QFrame[class='sb_item'][active='true'] QLabel[class='sb_name'],
-    QFrame[class='sb_item'][active='true'] QLabel[class='sb_icon'] {{ color: {c['accent']}; }}
+    QFrame[class='sb_item'][active='true'] QLabel[class='sb_icon'] {{ color: {c['accent_text']}; }}
 
     QWidget#header {{ background: {c['bg']}; }}
     QLabel#page_title {{ font-size: {_UI_SIZE + 7}pt; font-weight: 600; color: {c['text1']}; }}
@@ -90,7 +92,7 @@ def build_qss(theme: str) -> str:
     QFrame[class='card'] QLabel {{ background: transparent; }}
     QLabel[class='bold'] {{ font-weight: 600; color: {c['text1']}; }}
     QLabel[class='muted'] {{ color: {c['text3']}; }}
-    QLabel[class='accent'] {{ color: {c['accent']}; }}
+    QLabel[class='accent'] {{ color: {c['accent_text']}; }}
     QLabel[class='warning'] {{ color: {c['warning']}; }}
     QLabel[class='error'] {{ color: {c['error']}; }}
     QLabel[class='badge'] {{
@@ -102,26 +104,26 @@ def build_qss(theme: str) -> str:
         background: {c['input']}; border: 1px solid {c['border2']}; border-radius: 5px;
         color: {c['text1']}; padding: 5px 12px; min-height: 18px;
     }}
-    QPushButton:hover {{ border-color: {c['accent']}; color: {c['accent']}; }}
+    QPushButton:hover {{ border-color: {c['accent_text']}; color: {c['accent_text']}; }}
     QPushButton:pressed {{ background: {c['sb_active']}; }}
     QPushButton:disabled {{ color: {c['text4']}; border-color: {c['border']}; background: {c['input']}; }}
     QPushButton[class='primary'] {{
         background: {c['accent']}; border: 1px solid {c['accent']};
-        color: #0b1a10; font-weight: 600;
+        color: {c['accent_fg']}; font-weight: 600;
     }}
-    QPushButton[class='primary']:hover {{ background: {c['accent2']}; border-color: {c['accent2']}; color: #0b1a10; }}
+    QPushButton[class='primary']:hover {{ background: {c['accent2']}; border-color: {c['accent2']}; color: {c['accent_fg']}; }}
     QPushButton[class='primary']:disabled {{ background: {c['border']}; border-color: {c['border']}; color: {c['text3']}; }}
     QPushButton[class='danger'] {{ color: {c['error']}; border-color: {c['error']}; background: transparent; }}
     QPushButton[class='danger']:hover {{ background: {c['error']}; color: #ffffff; }}
     QPushButton[class='flat'] {{ background: transparent; border: none; color: {c['text2']}; padding: 3px 6px; }}
-    QPushButton[class='flat']:hover {{ color: {c['accent']}; }}
+    QPushButton[class='flat']:hover {{ color: {c['accent_text']}; }}
 
     QLineEdit, QComboBox {{
         background: {c['input']}; border: 1px solid {c['border2']}; border-radius: 5px;
         padding: 4px 8px; min-height: 18px; selection-background-color: {c['accent']};
-        selection-color: #0b1a10;
+        selection-color: {c['accent_fg']};
     }}
-    QLineEdit:focus, QComboBox:focus {{ border-color: {c['accent']}; }}
+    QLineEdit:focus, QComboBox:focus {{ border-color: {c['accent_text']}; }}
     QComboBox::drop-down {{ border: none; width: 18px; }}
     QComboBox QAbstractItemView {{
         background: {c['input']}; border: 1px solid {c['border2']};
@@ -130,7 +132,7 @@ def build_qss(theme: str) -> str:
 
     QPlainTextEdit, QTextEdit {{
         background: {c['input']}; border: 1px solid {c['border']}; border-radius: 6px;
-        color: {c['text1']}; selection-background-color: {c['accent']}; selection-color: #0b1a10;
+        color: {c['text1']}; selection-background-color: {c['accent']}; selection-color: {c['accent_fg']};
         padding: 4px;
     }}
     QPlainTextEdit:focus, QTextEdit:focus {{ border-color: {c['border2']}; }}
@@ -251,7 +253,7 @@ class LogView(QPlainTextEdit):
             self._append(stamp, level, tag, message)
 
     def _append(self, stamp: str, level: str, tag: str, message: str) -> None:
-        accent = THEMES[self._theme]['accent']
+        accent = THEMES[self._theme]['accent_text']
         tag_html = f"<span style='color:{accent}'>{html.escape(tag)}</span> " if tag else ''
         body = html.escape(str(message)).replace('\n', '<br>')
         self.appendHtml(

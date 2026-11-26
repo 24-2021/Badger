@@ -458,7 +458,7 @@ class App(QMainWindow):
         logo.setFixedSize(28, 28)
         logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
         logo.setStyleSheet(
-            f"background:{c['accent']}; color:#0b1a10; border-radius:7px; "
+            f"background:{c['accent']}; color:{c['accent_fg']}; border-radius:7px; "
             f"font-weight:800; font-size:{max(9, self._cfg.get('font_ui_size', 9))}pt;"
         )
         logo_row.addWidget(logo)
