@@ -179,3 +179,52 @@ def test_attach_timeout_suggests_spawn_mode():
         assert "Spawn 模式" in str(exc)
     else:
         raise AssertionError("expected FridaError")
+
+
+def test_binary_dex_dump_is_saved_and_deduplicated(tmp_path):
+    events = []
+    manager = FridaManager(events.append, dump_dir=str(tmp_path))
+    payload = b"dex\n035\x00" + b"\x00" * (0x70 - 8)
+    message = {
+        "type": "send",
+        "payload": {
+            "type": "dex_dump",
+            "name": "../../bad name.dex",
+            "size": len(payload),
+            "source": "anonymous",
+        },
+    }
+
+    manager._on_message("dex_dump.js", message, payload)
+
+    event = events[-1]
+    assert event["kind"] == "dex_dump"
+    assert event["saved"] is True
+    assert event["size"] == len(payload)
+    saved = event["path"]
+    assert os.path.dirname(saved) == str(tmp_path)
+    assert os.path.basename(saved) == "bad_name.dex"
+    with open(saved, "rb") as handle:
+        assert handle.read() == payload
+
+    manager._on_message("dex_dump.js", message, payload)
+    duplicate = events[-1]
+    assert duplicate["duplicate"] is True
+    assert duplicate["path"] == saved
+    assert len(os.listdir(tmp_path)) == 1
+
+
+def test_invalid_dex_dump_is_rejected_without_writing(tmp_path):
+    events = []
+    manager = FridaManager(events.append, dump_dir=str(tmp_path))
+    message = {
+        "type": "send",
+        "payload": {"type": "dex_dump", "name": "bad.dex", "size": 8},
+    }
+
+    manager._on_message("dex_dump.js", message, b"not-a-dex")
+
+    event = events[-1]
+    assert event.get("saved") is not True
+    assert "error" in event
+    assert os.listdir(tmp_path) == []
