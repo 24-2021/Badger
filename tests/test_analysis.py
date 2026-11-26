@@ -2,6 +2,7 @@ import json
 import os
 import sys
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -13,11 +14,13 @@ from src.apk_analysis import (
     analyze,
     compile_rules,
     decompile,
+    decompile_inputs,
     detect_jadx,
     export_html,
     export_json,
     export_source_tree,
     load_custom_rules,
+    merge_java_sources,
     scan_apk,
     scan_dex_directory,
     scan_text,
@@ -155,6 +158,145 @@ def test_decompile_rejects_stale_output(tmp_path, monkeypatch):
     logs = []
     assert decompile("base.apk", str(out), "", logs.append) is False
     assert not any("部分成功" in line for line in logs)
+
+
+def test_decompile_inputs_passes_multiple_dex_and_no_res(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    commands = []
+
+    class Result:
+        returncode = 0
+        stdout = b""
+
+    def fake_run(command, **_kwargs):
+        commands.append(command)
+        source = out / "sources" / "com" / "example"
+        source.mkdir(parents=True, exist_ok=True)
+        (source / f"Input{len(commands)}.java").write_text("class Input {}\n", encoding="utf-8")
+        return Result()
+
+    monkeypatch.setattr("src.apk_analysis.detect_jadx", lambda _path: "jadx")
+    monkeypatch.setattr("src.apk_analysis.subprocess.run", fake_run)
+    first = str(tmp_path / "one.dex")
+    second = str(tmp_path / "two.dex")
+    assert decompile_inputs([first, second], str(out), "", lambda _message: None, no_res=True)
+    assert len(commands) == 1
+    assert "--no-res" in commands[0]
+    assert os.path.abspath(first) in commands[0]
+    assert os.path.abspath(second) in commands[0]
+
+
+def test_decompile_inputs_splits_long_windows_commands(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    batches = []
+
+    class Result:
+        returncode = 0
+        stdout = b""
+
+    def fake_run(command, **_kwargs):
+        batches.append(command)
+        source = out / "sources" / "com" / "example"
+        source.mkdir(parents=True, exist_ok=True)
+        (source / f"Batch{len(batches)}.java").write_text("class Batch {}\n", encoding="utf-8")
+        return Result()
+
+    monkeypatch.setattr("src.apk_analysis.detect_jadx", lambda _path: "jadx")
+    monkeypatch.setattr("src.apk_analysis.subprocess.run", fake_run)
+    inputs = [str(tmp_path / f"dump_{index}.dex") for index in range(25)]
+    assert decompile_inputs(inputs, str(out), "", lambda _message: None)
+    assert len(batches) == 2
+    assert len(batches[0]) > len(batches[1])
+
+
+def test_merge_java_sources_prefers_runtime_dump(tmp_path):
+    base = tmp_path / "base"
+    dump = tmp_path / "dump"
+    base_java = base / "sources" / "com" / "example"
+    dump_java = dump / "sources" / "com" / "example"
+    base_java.mkdir(parents=True)
+    dump_java.mkdir(parents=True)
+    (base_java / "Shared.java").write_text("class Shared { int base; }\n", encoding="utf-8")
+    (dump_java / "Shared.java").write_text("class Shared { int runtime; }\n", encoding="utf-8")
+    (base_java / "Same.java").write_text("class Same {}\n", encoding="utf-8")
+    (dump_java / "Same.java").write_text("class Same {}\n", encoding="utf-8")
+    (dump_java / "Packed.java").write_text("class Packed {}\n", encoding="utf-8")
+    (base / "resources").mkdir()
+
+    stats = merge_java_sources(str(dump), str(base))
+
+    assert stats == {"total": 3, "added": 1, "overwritten": 1, "unchanged": 1}
+    assert (base_java / "Shared.java").read_text(encoding="utf-8") == "class Shared { int runtime; }\n"
+    assert (base_java / "Packed.java").is_file()
+    assert (base / "resources").is_dir()
+
+
+def test_analyze_decompiles_and_merges_dumped_dex(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    dump = work / "dex_dump"
+    dump.mkdir(parents=True)
+    dumped = dump / "badger_001.dex"
+    dumped.write_bytes(b"dex\n035\x00" + b"\x00" * 0x70 + b"AKIAABCDEFGHIJKLMNOP")
+
+    def fake_decompile(_apk, output_dir, _jadx, _log, **_kwargs):
+        source = Path(output_dir) / "sources" / "com" / "example"
+        source.mkdir(parents=True, exist_ok=True)
+        (source / "Base.java").write_text("class Base { int base; }\n", encoding="utf-8")
+        return True
+
+    def fake_decompile_inputs(inputs, output_dir, _jadx, _log, **_kwargs):
+        assert inputs == [str(dumped)]
+        source = Path(output_dir) / "sources" / "com" / "example"
+        source.mkdir(parents=True, exist_ok=True)
+        (source / "Base.java").write_text("class Base { int runtime; }\n", encoding="utf-8")
+        (source / "Packed.java").write_text("class Packed {}\n", encoding="utf-8")
+        return True
+
+    monkeypatch.setattr("src.apk_analysis.decompile", fake_decompile)
+    monkeypatch.setattr("src.apk_analysis.decompile_inputs", fake_decompile_inputs)
+    logs = []
+    result = analyze(
+        "com.example.app",
+        [str(tmp_path / "base.apk")],
+        str(work),
+        use_jadx=True,
+        log=logs.append,
+    )
+
+    assert result.decompiled_dir == str(work / "jadx")
+    assert result.dumped_decompiled_dir == str(work / "jadx_dex")
+    assert result.dumped_java_files == 2
+    assert result.merged_java_files == 1
+    assert result.overwritten_java_files == 1
+    assert (work / "jadx" / "sources" / "com" / "example" / "Base.java").read_text(
+        encoding="utf-8"
+    ) == "class Base { int runtime; }\n"
+    assert (work / "jadx" / "sources" / "com" / "example" / "Packed.java").is_file()
+    assert any("合并脱壳源码" in line for line in logs)
+
+
+def test_analyze_without_dumps_keeps_base_only(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+
+    def fake_decompile(_apk, output_dir, _jadx, _log, **_kwargs):
+        source = Path(output_dir) / "sources" / "com" / "example"
+        source.mkdir(parents=True, exist_ok=True)
+        (source / "Base.java").write_text("class Base {}\n", encoding="utf-8")
+        return True
+
+    monkeypatch.setattr("src.apk_analysis.decompile", fake_decompile)
+    result = analyze(
+        "com.example.app",
+        [str(tmp_path / "base.apk")],
+        str(work),
+        use_jadx=True,
+    )
+
+    assert result.decompiled_dir == str(work / "jadx")
+    assert result.dumped_decompiled_dir == ""
+    assert result.merged_java_files == 0
+    assert result.overwritten_java_files == 0
+    assert not (work / "jadx_dex").exists()
 
 
 def test_export_source_tree_copies_complete_jadx_output(tmp_path):

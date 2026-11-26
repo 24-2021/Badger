@@ -1233,7 +1233,11 @@ class App(QMainWindow):
         row4.addWidget(self._btn_analyze)
         row4.addWidget(make_button("仅拉取 APK", self._pull_apks_only))
         row4.addWidget(make_button("重新扫描已拉取 APK", self._rescan_apks))
-        row4.addWidget(make_button("扫描脱壳 DEX", self._scan_dex_dumps))
+        self._btn_dex_decompile = make_button("反编译脱壳 DEX", self._scan_dex_dumps)
+        self._btn_dex_decompile.setToolTip(
+            "反编译 dex_dump 并合并到 jadx/sources；取消「反编译源码」时只做敏感信息扫描"
+        )
+        row4.addWidget(self._btn_dex_decompile)
         self._btn_cancel_analysis = make_button("取消", self._cancel_analysis, cls="danger")
         self._btn_cancel_analysis.setEnabled(False)
         row4.addWidget(self._btn_cancel_analysis)
@@ -4103,10 +4107,16 @@ class App(QMainWindow):
         self._analysis_target = package
         self._btn_save_source.setEnabled(False)
         self._analysis_log.clear_all()
-        self._log_add("info", f"扫描脱壳 DEX: {package}", "脱壳")
+        jadx = self._jadx_path.text().strip()
+        use_jadx = self._jadx_cb.isChecked()
+        self._log_add(
+            "info",
+            f"{'反编译' if use_jadx else '扫描'}脱壳 DEX: {package}",
+            "脱壳",
+        )
 
         def worker():
-            self._run_analysis_scan(package, [], target, "", False)
+            self._run_analysis_scan(package, [], target, jadx, use_jadx)
 
         self._submit("analysis", worker)
 
@@ -4192,7 +4202,9 @@ class App(QMainWindow):
     def _run_analysis_scan(self, package, apks, target, jadx, use_jadx) -> None:
         dump_dir = os.path.join(target, "dex_dump")
         has_dumps = os.path.isdir(dump_dir) and any(
-            name.lower().endswith(".dex") for name in os.listdir(dump_dir)
+            name.lower().endswith(".dex")
+            for _base, _dirs, names in os.walk(dump_dir)
+            for name in names
         )
         if not apks and not has_dumps:
             self._q.put({"kind": "analysis_error", "message": "没有可分析的 APK 或脱壳 DEX。"})
@@ -4230,10 +4242,20 @@ class App(QMainWindow):
         dumped_count = len(result.dumped_dex_files)
         if dumped_count:
             summary += f" · 脱壳 {dumped_count}"
+        if result.dumped_decompiled_dir:
+            summary += (
+                f" · 源码 +{result.merged_java_files}"
+                f"/~{result.overwritten_java_files}"
+            )
         self._analysis_summary.setText(f"{len(result.findings)} 条 · {summary}")
         self._render_findings()
         if dumped_count:
             self._log_analysis(f"本次纳入 {dumped_count} 个运行时脱壳 DEX")
+        if result.dumped_decompiled_dir:
+            self._log_analysis(
+                f"脱壳 DEX 反编译: {result.dumped_java_files} 个 .java，"
+                f"新增 {result.merged_java_files}，覆盖 {result.overwritten_java_files}"
+            )
         json_path = os.path.join(target, "findings.json")
         html_path = os.path.join(target, "report.html")
         try:

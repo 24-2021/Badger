@@ -102,6 +102,8 @@ def test_main_window_builds_all_pages(monkeypatch, tmp_path):
         )
         assert "Proxy-Connection" not in packet
         assert window._avd_combo is not None
+        assert window._btn_dex_decompile.text() == "反编译脱壳 DEX"
+        assert "jadx/sources" in window._btn_dex_decompile.toolTip()
         assert not window._btn_save_source.isEnabled()
         assert "mcp_server.py" in window._mcp_cmd.text()
         assert "mcp_server.py" in window._mcp_command()

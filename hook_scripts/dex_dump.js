@@ -17,9 +17,9 @@
 
 var TAG = '脱壳';
 var MAX_DEX_BYTES = 32 * 1024 * 1024;
-var MAX_TOTAL_BYTES = 96 * 1024 * 1024;
+var MAX_TOTAL_BYTES = 192 * 1024 * 1024;
 var MAX_DUMPS = 64;
-var SCAN_AT_MS = [2500, 8000, 15000, 25000];
+var SCAN_AT_MS = [2500, 8000, 15000, 25000, 45000, 70000, 110000, 160000];
 var scanning = false;
 var scanAgain = false;
 var dumped = {};

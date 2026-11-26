@@ -1,6 +1,7 @@
 """APK pulling, jadx decompilation and sensitive-string scanning."""
 from __future__ import annotations
 
+import filecmp
 import html
 import json
 import os
@@ -80,6 +81,10 @@ class AnalysisResult:
     decompiled_dir: str = ""
     findings: List[Finding] = field(default_factory=list)
     dumped_dex_files: List[str] = field(default_factory=list)
+    dumped_decompiled_dir: str = ""
+    dumped_java_files: int = 0
+    merged_java_files: int = 0
+    overwritten_java_files: int = 0
     scanned_files: int = 0
     errors: List[str] = field(default_factory=list)
     elapsed: float = 0.0
@@ -418,24 +423,36 @@ def detect_jadx(explicit: str = "") -> str:
     return ""
 
 
-def decompile(
-    apk_path: str,
+MAX_JADX_INPUTS = 24
+
+
+def _count_java_files(root: str) -> int:
+    total = 0
+    for _base, _dirs, names in os.walk(root):
+        total += sum(1 for name in names if name.endswith(".java"))
+    return total
+
+
+def _run_jadx_batch(
+    inputs: Sequence[str],
     output_dir: str,
-    jadx_path: str,
+    executable: str,
     log: Callable[[str], None],
-    timeout: int = 1200,
+    timeout: int,
+    no_res: bool,
 ) -> bool:
-    """Run jadx. Returns True on success."""
-    executable = detect_jadx(jadx_path)
-    if not executable:
-        log("未找到 jadx。可填写 jadx.bat/jadx 路径，或仅扫描原始 APK。")
-        return False
-    os.makedirs(output_dir, exist_ok=True)
+    args = ["-d", output_dir, "--show-bad-code"]
+    if no_res:
+        args.append("--no-res")
+    args.extend(inputs)
     if os.name == "nt" and executable.lower().endswith((".bat", ".cmd")):
-        command = ["cmd", "/c", executable, "-d", output_dir, "--show-bad-code", apk_path]
+        command = ["cmd", "/c", executable, *args]
     else:
-        command = [executable, "-d", output_dir, "--show-bad-code", apk_path]
-    log("执行: " + " ".join(command))
+        command = [executable, *args]
+    shown = " ".join(command[:6])
+    if len(command) > 6:
+        shown += f" …（共 {len(inputs)} 个输入）"
+    log("执行: " + shown)
     started_ns = time.time_ns()
     try:
         proc = subprocess.run(
@@ -473,8 +490,105 @@ def decompile(
             return True
         log(f"jadx 退出码 {proc.returncode}")
         return False
-    log(f"jadx 反编译完成，生成 {java_files} 个 .java")
-    return True
+    if java_files:
+        log(f"jadx 反编译完成，生成 {java_files} 个 .java")
+        return True
+    log("jadx 未生成 .java")
+    return False
+
+
+def decompile_inputs(
+    inputs: Sequence[str],
+    output_dir: str,
+    jadx_path: str,
+    log: Callable[[str], None],
+    timeout: int = 1800,
+    no_res: bool = False,
+    clean_output: bool = False,
+) -> bool:
+    """Run jadx over one or more APK/DEX files.
+
+    Windows ``cmd.exe`` has an ~8 KiB command-line limit, so large dumped-DEX
+    sets are split into batches that write into the same output tree.
+    """
+    paths = [os.path.abspath(os.path.expanduser(str(path))) for path in inputs if path]
+    if not paths:
+        log("没有可反编译的输入文件")
+        return False
+    executable = detect_jadx(jadx_path)
+    if not executable:
+        log("未找到 jadx。可填写 jadx.bat/jadx 路径，或仅扫描原始 APK。")
+        return False
+    if clean_output and os.path.isdir(output_dir):
+        shutil.rmtree(output_dir)
+    os.makedirs(output_dir, exist_ok=True)
+    batches = [paths[index:index + MAX_JADX_INPUTS] for index in range(0, len(paths), MAX_JADX_INPUTS)]
+    ok = False
+    for index, batch in enumerate(batches, 1):
+        if len(batches) > 1:
+            log(f"jadx 批次 {index}/{len(batches)}: {len(batch)} 个输入")
+        if _run_jadx_batch(batch, output_dir, executable, log, timeout, no_res):
+            ok = True
+        elif len(batches) > 1:
+            log(f"jadx 批次 {index}/{len(batches)} 未生成可用源码")
+    return ok
+
+
+def decompile(
+    apk_path: str,
+    output_dir: str,
+    jadx_path: str,
+    log: Callable[[str], None],
+    timeout: int = 1200,
+) -> bool:
+    """Run jadx on one APK. Returns True when source files were produced."""
+    return decompile_inputs([apk_path], output_dir, jadx_path, log, timeout=timeout)
+
+
+def merge_java_sources(
+    source_root: str,
+    target_root: str,
+    log: Callable[[str], None] = lambda message: None,
+) -> Dict[str, int]:
+    """Merge ``<source_root>/sources`` into ``<target_root>/sources``.
+
+    Runtime-dumped DEX classes are the code that actually executed, so they
+    replace same-named base-APK classes.  Resources are never merged: the base
+    APK remains authoritative for the manifest and resource table.
+    """
+    source = os.path.join(os.path.abspath(source_root), "sources")
+    target = os.path.join(os.path.abspath(target_root), "sources")
+    stats = {"total": 0, "added": 0, "overwritten": 0, "unchanged": 0}
+    if not os.path.isdir(source):
+        log(f"跳过来源合并：没有源码目录 {source}")
+        return stats
+    if os.path.realpath(source) == os.path.realpath(target):
+        return stats
+    os.makedirs(target, exist_ok=True)
+    for base, _dirs, names in os.walk(source):
+        relative_dir = os.path.relpath(base, source)
+        destination_dir = target if relative_dir == "." else os.path.join(target, relative_dir)
+        os.makedirs(destination_dir, exist_ok=True)
+        for name in names:
+            if not name.endswith(".java"):
+                continue
+            stats["total"] += 1
+            incoming = os.path.join(base, name)
+            outgoing = os.path.join(destination_dir, name)
+            if not os.path.exists(outgoing):
+                shutil.copy2(incoming, outgoing)
+                stats["added"] += 1
+                continue
+            if filecmp.cmp(incoming, outgoing, shallow=False):
+                stats["unchanged"] += 1
+                continue
+            shutil.copy2(incoming, outgoing)
+            stats["overwritten"] += 1
+    log(
+        f"合并脱壳源码: 新增 {stats['added']}，覆盖 {stats['overwritten']}，"
+        f"相同 {stats['unchanged']}，共 {stats['total']} 个 .java"
+    )
+    return stats
 
 
 def analyze(
@@ -492,6 +606,7 @@ def analyze(
     result = AnalysisResult(package=package, apk_files=list(apk_files))
     rules = compile_rules(custom_rules)
     decompiled = os.path.join(work_dir, "jadx")
+    dumped_decompiled = os.path.join(work_dir, "jadx_dex")
     dump_dir = os.path.join(work_dir, "dex_dump")
     dumped_paths = []
     if os.path.isdir(dump_dir):
@@ -505,24 +620,49 @@ def analyze(
         result.errors.append("没有 APK 或脱壳 DEX 可供分析")
         return result
 
+    base_decompiled = False
     if base_apk and use_jadx:
         log("开始反编译 base APK…")
-        if decompile(base_apk, decompiled, jadx_path, log):
+        base_decompiled = decompile(base_apk, decompiled, jadx_path, log)
+        if base_decompiled:
             result.decompiled_dir = decompiled
-            log("扫描反编译源码…")
-            findings, scanned, errors = scan_directory(
-                decompiled,
-                rules,
-                cancel=cancel,
-                on_progress=lambda name, count: log(f"扫描 {count} 个文件: {name}"),
-            )
-            result.findings.extend(findings)
-            result.scanned_files += scanned
-            result.errors.extend(errors)
         else:
-            log("反编译失败，回退到原始 APK 扫描")
+            log("base APK 反编译失败，回退到原始 APK 扫描")
 
-    if base_apk and not result.decompiled_dir:
+    if dumped_paths and use_jadx:
+        log(f"开始反编译运行时脱壳 DEX: {len(dumped_paths)} 个文件…")
+        if decompile_inputs(
+            dumped_paths,
+            dumped_decompiled,
+            jadx_path,
+            log,
+            timeout=1800,
+            no_res=True,
+            clean_output=True,
+        ):
+            result.dumped_decompiled_dir = dumped_decompiled
+            result.dumped_java_files = _count_java_files(os.path.join(dumped_decompiled, "sources"))
+            stats = merge_java_sources(dumped_decompiled, decompiled, log)
+            result.merged_java_files = stats["added"]
+            result.overwritten_java_files = stats["overwritten"]
+            result.decompiled_dir = decompiled
+            log(f"脱壳源码已合并到 {os.path.join(decompiled, 'sources')}")
+        else:
+            log("脱壳 DEX 反编译失败，保留原始 DEX 扫描")
+
+    if result.decompiled_dir:
+        log("扫描反编译源码…")
+        findings, scanned, errors = scan_directory(
+            result.decompiled_dir,
+            rules,
+            cancel=cancel,
+            on_progress=lambda name, count: log(f"扫描 {count} 个文件: {name}"),
+        )
+        result.findings.extend(findings)
+        result.scanned_files += scanned
+        result.errors.extend(errors)
+
+    if base_apk and not base_decompiled:
         for apk in apk_files:
             if cancel is not None and cancel.is_set():
                 break
@@ -603,6 +743,10 @@ def export_json(result: AnalysisResult, path: str) -> None:
         "apk_files": result.apk_files,
         "decompiled_dir": result.decompiled_dir,
         "dumped_dex_files": result.dumped_dex_files,
+        "dumped_decompiled_dir": result.dumped_decompiled_dir,
+        "dumped_java_files": result.dumped_java_files,
+        "merged_java_files": result.merged_java_files,
+        "overwritten_java_files": result.overwritten_java_files,
         "scanned_files": result.scanned_files,
         "elapsed": result.elapsed,
         "counts": result.counts(),
@@ -649,7 +793,7 @@ code {{ word-break:break-all; }}
 .meta {{ color:#666; margin-bottom:16px; }}
 </style></head><body>
 <h1>Badger 敏感信息报告</h1>
-<p class="meta">包名: {html.escape(result.package)} · 文件: {result.scanned_files} · 脱壳 DEX: {len(result.dumped_dex_files)} · 命中: {len(result.findings)} · 耗时: {result.elapsed:.1f}s</p>
+<p class="meta">包名: {html.escape(result.package)} · 文件: {result.scanned_files} · 脱壳 DEX: {len(result.dumped_dex_files)} · 脱壳源码: +{result.merged_java_files}/~{result.overwritten_java_files} · 命中: {len(result.findings)} · 耗时: {result.elapsed:.1f}s</p>
 <table><thead><tr><th>级别</th><th>规则</th><th>位置</th><th>匹配</th><th>上下文</th></tr></thead>
 <tbody>{''.join(rows) or '<tr><td colspan="5">无命中</td></tr>'}</tbody></table>
 </body></html>"""

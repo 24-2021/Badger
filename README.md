@@ -23,8 +23,9 @@
 - 新增 **控制台主动连接 ADB**：填写 `主机:端口` 后点「连接 ADB」，自动轮询到设备真正 `device` 后刷新并选中；地址会记住，下次启动可直接复用。
 - 修复 **应用管理刷新按钮在调试会话运行中被禁用**：现在可在会话运行期间刷新/加载应用列表；加载中会禁用按钮并显示「刷新中… / 加载中…」。
 - 新增 **MCP 反编译源码审计**：`analysis_packages/files/read/search/findings`，带路径越界防护、行号范围、正则上下文与大小上限。
+- 新增 **脱壳 DEX 反编译合并**：APK 分析会把 `dex_dump/*.dex` 反编译到 `jadx_dex/`，再合并进 `jadx/sources`；同名类优先运行时脱壳版本，资源仍取 base APK；新增/覆盖 `.java` 数写入报告与 MCP 返回值。
 - **安装脚本按公网地区选源**：创建项目内 `android-sdk/`、`android-avd/`；中国大陆自动使用腾讯云 Android SDK/清华 TUNA JDK 镜像，其他地区或检测失败使用 Google/Adoptium 官方源，镜像失败自动回退；支持 `--region CN` 覆盖检测。
-- MCP 工具由 33 个增至 **43 个**；测试由 76 个增至 **111 个**，覆盖代理 HTTP/HTTPS 抓包、二级代理链与 HAR、CA 证书解析/安装/CA 轮换、源码索引、Frida Attach PID 回退、主动 ADB 连接与延迟注册、安装源地区选择与回退等。
+- MCP 工具由 33 个增至 **43 个**；测试由 76 个增至 **116 个**，覆盖代理 HTTP/HTTPS 抓包、二级代理链与 HAR、CA 证书解析/安装/CA 轮换、源码索引、脱壳 DEX 多输入反编译与源码合并、Frida Attach PID 回退、主动 ADB 连接与延迟注册、安装源地区选择与回退等。
 - 统一版本号为 `1.2.0`：GUI 侧边栏、MCP `serverInfo`、`automation.status()` 与 `pyproject.toml`。
 - 文档：新增完整使用流程与 9 张真实界面截图；补齐 Claude Desktop、Cursor、Cline、VS Code 与 HTTP/SSE 的 MCP 配置、自检方法、故障排查和安全边界。
 
@@ -55,8 +56,8 @@
 - **捕获页证书入口**：「API 捕获」页可直接生成并安装 Badger CA、导出 PEM/CER、导入 Burp/Yakit 证书，也可勾选「注入 SSL 绕过」对控制台所选包名注入 Frida 脚本。
 - **CA 切换安全**：代理叶子证书按当前 CA 指纹缓存；CA 被替换后不会复用旧 CA 签发的叶子证书。系统信任库安装会修正 SELinux 标签，但仍需强制停止并重启目标应用（包括 Chrome），因为 Android 在进程启动时缓存信任锚。
 - **外部流量捕获**：内置无第三方依赖的 HTTP/HTTPS MITM 代理；`adb reverse` + 全局代理抓取 App 的 OkHttp、WebView、原生网络请求，记录请求/响应头、Body、状态码与耗时，支持端点聚合与 HAR 导出；可选把解密流量转发到 Burp/Yakit 二级代理。
-- **APK 分析**：按包名拉取 base/split APK，可选 jadx 反编译；内置规则扫描 AccessKey、私钥、JWT、数据库连接串、硬编码密码、Bearer、Firebase、身份证、URL/IP 等；自动生成 `findings.json` 与 `report.html`；支持自定义规则 `patterns.json`；反编译完成后可「保存源码」到任意目录，并可通过 MCP `analysis_*` 工具只读审计源码。
-- **运行时脱壳**：用 `dex_dump.js` 记录 `DexClassLoader` / `InMemoryDexClassLoader` 入口并扫描内存中的 DEX，宿主保存到 `analysis/<包名>/dex_dump/`；APK 分析页可「扫描脱壳 DEX」，即使没有 APK 也能把运行时解密的 DEX 纳入敏感信息扫描。`obfuscation_trace.js` 记录类加载、反射和动态代理元数据，辅助定位混淆入口。
+- **APK 分析**：按包名拉取 base/split APK，可选 jadx 反编译；若 `dex_dump/` 已有运行时脱壳 DEX，会把它们反编译并合并进同一份 `jadx/sources`；内置规则扫描 AccessKey、私钥、JWT、数据库连接串、硬编码密码、Bearer、Firebase、身份证、URL/IP 等；自动生成 `findings.json` 与 `report.html`；支持自定义规则 `patterns.json`；反编译完成后可「保存源码」到任意目录，并可通过 MCP `analysis_*` 工具只读审计源码。
+- **运行时脱壳**：用 `dex_dump.js` 记录 `DexClassLoader` / `InMemoryDexClassLoader` 入口并扫描内存中的 DEX，宿主保存到 `analysis/<包名>/dex_dump/`；APK 分析页可「反编译脱壳 DEX」，把运行时 DEX 反编译后合并到 `jadx/sources`，同名类以脱壳版本为准；取消「反编译源码」时只对 DEX 原始字节做敏感信息扫描。`obfuscation_trace.js` 记录类加载、反射和动态代理元数据，辅助定位混淆入口。
 - **AI 自动化**：MCP 工具服务、AVD 启动、第三方模拟器连接、APK 安装、应用启动/停止、MCP 工作流提示。
 - **Logcat**：按 PID、Tag、文本、级别过滤，彩色显示，清空/导出。
 - **运行日志**：统一记录 ADB/Frida/Hook/分析事件，支持级别过滤、复制、导出。
@@ -327,8 +328,9 @@ python main.py
 6. **加固/壳应用先运行时脱壳**：在「Hook 脚本」只勾选 `dex_dump.js`（必要时加
    `obfuscation_trace.js`），启动会话后等待日志出现「脱壳 DEX 已保存」。文件写入
    `analysis/<包名>/dex_dump/`，不会写目标应用沙箱。回到「APK 分析」点「打开脱壳目录」
-   查看文件，点「扫描脱壳 DEX」用同一套规则扫描；没有 APK 也能单独执行。导出的 DEX 可
-   用 `tools/jadx/jadx-badger.cmd` 或任意 jadx 手工打开。
+   查看文件，点「反编译脱壳 DEX」把运行时 DEX 反编译到 `jadx_dex/` 并合并进
+   `jadx/sources`，同名类以脱壳版本为准；没有 APK 也能单独执行。取消「反编译源码」时
+   该按钮只扫描 DEX 原始字节。导出的 DEX 也可用 `tools/jadx/jadx-badger.cmd` 手工打开。
 7. 静态正则扫描有误报和漏报；密钥、证书、导出组件等命中需要人工确认。静态扫描不覆盖
    运行时解密内容，第 6 步的脱壳只覆盖能在内存中定位到完整 DEX 的壳；VMP、Native 自解密、
    服务端下发代码仍可能无法还原。
@@ -383,6 +385,30 @@ tools/jre17/      # Temurin JRE 17
 
 `tools/jadx/`、`tools/jre17/` 和下载缓存 `tools/jadx-download/` 已在 `.gitignore` 中，
 不会把约 200 MB 的二进制提交到仓库。
+
+### 反编译脱壳 DEX 并合并
+
+`analysis/<包名>/dex_dump/` 下存在 `.dex` 时，「反编译脱壳 DEX」按钮和 `analyze()` 会：
+
+1. 用 `--no-res` 把全部 DEX 反编译到 `analysis/<包名>/jadx_dex/`；每批最多 24 个输入，
+   避免 Windows `cmd.exe` 约 8 KiB 的命令行限制。
+2. 只把 `jadx_dex/sources/**/*.java` 合并到 `jadx/sources`。base APK 中不存在的类新增，
+   同名类用脱壳版本覆盖（运行时执行的是脱壳代码），内容相同则跳过。
+3. 资源与 `AndroidManifest.xml` 仍只信任 base APK，不从 DEX 合并。
+4. 随后只扫描合并后的源码树；原始 `dex_dump/*.dex` 仍做一次字节级扫描，避免反编译失败时漏报。
+
+`findings.json` 与 MCP `apk_analyze` 返回新增字段：
+
+| 字段 | 含义 |
+|---|---|
+| `dumped_dex_files` | 本次纳入的脱壳 DEX 路径 |
+| `dumped_decompiled_dir` | 脱壳源码中间目录，未反编译时为 `""` |
+| `dumped_java_files` | 脱壳 DEX 单独反编译出的 `.java` 数 |
+| `merged_java_files` | 新增到 `jadx/sources` 的 `.java` 数 |
+| `overwritten_java_files` | 被脱壳版本覆盖的同名 `.java` 数 |
+
+没有 `dex_dump/` 时不会创建 `jadx_dex/`，行为与旧版一致。`jadx_dex/` 可随时删除，
+重新点按钮会先清理再生成。
 
 ### 保存反编译源码
 
@@ -890,6 +916,8 @@ MCP 调用示例：
 analysis/<package>/
 ├── apk/                 # 拉取的 base.apk / split APK
 ├── jadx/                # jadx 反编译结果（启用且成功时）
+├── jadx_dex/            # 脱壳 DEX 的中间反编译结果（存在 dex_dump 时）
+├── dex_dump/            # dex_dump.js 保存的运行时 DEX
 ├── findings.json        # 结构化结果
 └── report.html          # 可浏览报告
 ```
