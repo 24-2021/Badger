@@ -52,9 +52,9 @@ def test_mcp_initialize_and_tools_list():
     assert init["result"]["protocolVersion"] == "2024-11-05"
     assert init["result"]["serverInfo"]["name"] == "Badger"
     tools = responses[1]["result"]["tools"]
-    assert len(tools) == 45
+    assert len(tools) == 51
     names = {tool["name"] for tool in tools}
-    assert {"system_status", "emulator_start", "capture_start", "capture_poll", "apk_analyze"} <= names
+    assert {"system_status", "emulator_start", "capture_start", "capture_poll", "apk_analyze", "security_checklist", "security_report"} <= names
     for tool in tools:
         assert tool["inputSchema"]["type"] == "object"
         assert isinstance(tool["description"], str) and tool["description"]
@@ -225,7 +225,7 @@ def test_mcp_http_roundtrip():
         with urllib.request.urlopen(server.url.replace("/mcp", "/health"), timeout=5) as response:
             health = json.load(response)
         assert health["ok"] is True
-        assert health["tools"] == 45
+        assert health["tools"] == 51
 
         evil = urllib.request.Request(
             server.url,
@@ -250,7 +250,7 @@ def test_mcp_http_roundtrip():
         assert init["result"]["protocolVersion"] == "2024-11-05"
 
         tools = post({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-        assert len(tools["result"]["tools"]) == 45
+        assert len(tools["result"]["tools"]) == 51
 
         hooks = post(
             {
@@ -267,3 +267,26 @@ def test_mcp_http_roundtrip():
         server.shutdown()
         session.close()
         thread.join(timeout=5)
+
+
+def test_mcp_security_checklist_tool():
+    responses, stderr = _run_mcp(
+        [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2024-11-05", "capabilities": {}},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "security_checklist", "arguments": {}},
+            },
+        ]
+    )
+    assert len(responses) == 2, (responses, stderr)
+    payload = json.loads(responses[1]["result"]["content"][0]["text"])
+    assert payload["total"] == 41
+    assert all(item["status"] == "not_tested" for item in payload["items"])

@@ -483,7 +483,7 @@ class AutomationSession:
         emulator = find_emulator(self.emulator_path)
         return {
             "name": "Badger",
-            "version": "1.3.0",
+            "version": "1.3.1",
             "adb_path": self.adb_path,
             "adb_version": adb_version,
             "adb_error": adb_error,

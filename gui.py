@@ -164,7 +164,7 @@ def mcp_probe(command: List[str], cwd: str = BASE_DIR, timeout: int = 30) -> dic
             "params": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {},
-                "clientInfo": {"name": "badger-gui", "version": "1.3.0"},
+                "clientInfo": {"name": "badger-gui", "version": "1.3.1"},
             },
         },
         {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
@@ -891,7 +891,7 @@ class App(QMainWindow):
         self._theme_label.mousePressEvent = lambda event: self._toggle_theme()
         foot_lay.addWidget(self._theme_label)
 
-        version = QLabel("v1.3.0 · 仅限授权测试")
+        version = QLabel("v1.3.1 · 仅限授权测试")
         version.setProperty("class", "sb_foot")
         foot_lay.addWidget(version)
         lay.addWidget(foot)
@@ -1725,7 +1725,7 @@ class App(QMainWindow):
         title.setSpacing(8)
         title.addWidget(make_label("MCP 工具服务", cls="cardTitle"))
         title.addStretch()
-        self._auto_mcp_state = make_label("stdio · 45 个工具", cls="badge")
+        self._auto_mcp_state = make_label("stdio · 51 个工具", cls="badge")
         title.addWidget(self._auto_mcp_state)
         mcp_lay.addLayout(title)
         mcp_lay.addWidget(make_label(
@@ -2494,7 +2494,7 @@ class App(QMainWindow):
             self._btn_mcp_http.setEnabled(True)
             self._btn_mcp_http.setText("一键启动 MCP")
         if hasattr(self, "_auto_mcp_state"):
-            self._auto_mcp_state.setText("stdio · 45 个工具" if state == "未启动" else state)
+            self._auto_mcp_state.setText("stdio · 51 个工具" if state == "未启动" else state)
         if hasattr(self, "_auto_mcp_hint"):
             self._auto_mcp_hint.setText("HTTP 未启动")
 

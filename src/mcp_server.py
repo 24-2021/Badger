@@ -24,9 +24,18 @@ from urllib.parse import parse_qs, urlparse
 from src.automation import AutomationError, AutomationSession, MAX_TOOL_TEXT
 from src.crypto_tools import analyze_payload, transform_payload
 from src.emulator import external_emulator_addresses
+from src.security_audit import (
+    audit_apk,
+    audit_device,
+    audit_sources,
+    audit_traffic,
+    checklist,
+    resolve_apk_files,
+    run_security_report,
+)
 from src.source_index import SourceIndex
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 PROTOCOL_VERSION = "2024-11-05"
 
 
@@ -381,6 +390,64 @@ TOOLS = [
         "Return the recommended authorized workflow for emulator + Frida + AI API capture.",
         _schema(),
     ),
+    _tool(
+        "security_checklist",
+        "Return the 2.1-2.10 Android client security checklist with evidence-based status (pass/manual/fail/not_tested).",
+        _schema(),
+    ),
+    _tool(
+        "apk_security_audit",
+        "Static APK audit: manifest, exported components, signature/Janus, debuggable/backup, cleartext, native stack protector, certificates and packer/SDK hints. Authorized testing only.",
+        _schema(
+            {
+                "package": _str("package name; uses analysis/<package>/apk or pulls from device"),
+                "apk_path": _str("local APK file or directory (optional, overrides package)"),
+            }
+        ),
+    ),
+    _tool(
+        "source_security_audit",
+        "Audit jadx sources for hardcoded keys, AES-ECB/DES, TrustManager/HostnameVerifier, WebView SSL, HTTP URLs, SQL concat and logging.",
+        _schema(
+            {
+                "package": _str("analysis directory name, e.g. com.example.app"),
+                "max_findings": _int("finding cap", 300),
+            },
+            ["package"],
+        ),
+    ),
+    _tool(
+        "device_security_audit",
+        "Read-only runtime audit: root/emulator, debuggable/allowBackup, /data/data permissions, plaintext secrets and logcat leaks. Does not launch components.",
+        _schema(
+            {
+                "package": _str("package name"),
+                "include_data": _bool("list/inspect private data dir", True),
+                "include_logcat": _bool("scan recent logcat", True),
+            },
+            ["package"],
+        ),
+    ),
+    _tool(
+        "traffic_security_audit",
+        "Audit captured proxy records for cleartext HTTP, plaintext passwords/tokens/phone/idcard, cookie flags, JWT and sign/nonce/timestamp fields.",
+        _schema(),
+    ),
+    _tool(
+        "security_report",
+        "Aggregate APK, source, runtime and traffic audits into analysis/<package>/security_report.md + .json. Never marks untested checks as pass.",
+        _schema(
+            {
+                "package": _str("package name"),
+                "apk_path": _str("optional local APK file or directory"),
+                "include_source": _bool("include jadx source audit", True),
+                "include_device": _bool("include runtime audit", True),
+                "include_traffic": _bool("include captured traffic audit", True),
+                "output": _str("optional Markdown output path"),
+            },
+            ["package"],
+        ),
+    ),
 ]
 
 
@@ -548,6 +615,29 @@ class Client:
                 str(args.get("command", "")), int(args.get("timeout", 60))
             ),
             "pentest_workflow": lambda: self._workflow(),
+            "security_checklist": lambda: checklist(),
+            "apk_security_audit": lambda: self._apk_security(args),
+            "source_security_audit": lambda: audit_sources(
+                str(args.get("package", "")),
+                self.session.analysis_dir,
+                int(args.get("max_findings", 300) or 300),
+            ),
+            "device_security_audit": lambda: audit_device(
+                self.session,
+                str(args.get("package", "")),
+                bool(args.get("include_data", True)),
+                bool(args.get("include_logcat", True)),
+            ),
+            "traffic_security_audit": lambda: self._traffic_security(),
+            "security_report": lambda: run_security_report(
+                self.session,
+                str(args.get("package", "")),
+                str(args.get("apk_path", "")),
+                bool(args.get("include_source", True)),
+                bool(args.get("include_device", True)),
+                bool(args.get("include_traffic", True)),
+                str(args.get("output", "")),
+            ),
         }
         handler = handlers.get(name)
         if handler is None:
@@ -563,6 +653,27 @@ class Client:
         info = self.session.list_emulators()
         info["common_addresses"] = external_emulator_addresses()
         return info
+
+    def _apk_security(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        package = str(args.get("package", "")).strip()
+        target = str(args.get("apk_path", "")).strip()
+        files: List[str] = []
+        if target:
+            files = resolve_apk_files(os.path.abspath(os.path.expanduser(target)))
+        elif package:
+            local = os.path.join(self.session.analysis_dir, package, "apk")
+            files = resolve_apk_files(local) if os.path.isdir(local) else []
+            if not files:
+                pulled = self.session.pull_apks(package)
+                files = [str(item) for item in pulled.get("apk_files", []) if str(item).lower().endswith(".apk")]
+        if not files:
+            raise AutomationError("没有找到 APK；请提供 apk_path 或先运行 apk_pull")
+        return audit_apk(files)
+
+    def _traffic_security(self) -> Dict[str, Any]:
+        proxy = getattr(self.session, "proxy", None)
+        records = proxy.records() if proxy is not None else []
+        return audit_traffic(records[:5000])
 
     def _workflow(self) -> Dict[str, Any]:
         return {
