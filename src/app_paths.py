@@ -20,9 +20,23 @@ def is_frozen() -> bool:
 
 
 PROJECT_ROOT = _SOURCE_ROOT
-APP_DIR = (
-    os.path.dirname(os.path.abspath(sys.executable)) if is_frozen() else PROJECT_ROOT
-)
+
+
+def _frozen_app_dir() -> str:
+    """Writable data directory for a frozen build.
+
+    Windows keeps data next to ``Badger.exe``.  A macOS ``.app`` bundle must not
+    be written to (it breaks code signing and often lives in a read-only
+    ``/Applications``), so user data goes to ``~/Library/Application Support``.
+    """
+    if sys.platform == "darwin":
+        path = os.path.join(os.path.expanduser("~"), "Library", "Application Support", "Badger")
+        os.makedirs(path, exist_ok=True)
+        return path
+    return os.path.dirname(os.path.abspath(sys.executable))
+
+
+APP_DIR = _frozen_app_dir() if is_frozen() else PROJECT_ROOT
 RESOURCE_DIR = str(getattr(sys, "_MEIPASS", APP_DIR if is_frozen() else PROJECT_ROOT))
 
 
