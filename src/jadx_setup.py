@@ -107,9 +107,12 @@ def write_launcher(jadx_dir: str = JADX_DIR, jre_dir: str = JRE_DIR) -> str:
         ):
             if os.path.isdir(bin_dir):
                 for name in os.listdir(bin_dir):
-                    entry = os.path.join(bin_dir, name)
-                    if os.path.isfile(entry):
-                        os.chmod(entry, 0o755)
+                    # Only known native/launcher binaries need +x; do not
+                    # chmod every regular file (scripts, licenses, configs).
+                    if name.split(".")[0] in {"jadx", "java", "keytool", "jarsigner", "javap"}:
+                        entry = os.path.join(bin_dir, name)
+                        if os.path.isfile(entry):
+                            os.chmod(entry, 0o755)
     return path
 
 

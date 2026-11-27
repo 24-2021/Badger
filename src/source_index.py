@@ -144,44 +144,31 @@ class SourceIndex:
         size = os.path.getsize(target)
         start = max(1, int(start_line))
         requested_end = int(end_line) if int(end_line) > 0 else 0
-        if requested_end:
-            end = max(start, requested_end)
-            used = 0
-            selected: List[str] = []
-            total_lines = 0
-            with open(target, "r", encoding="utf-8", errors="replace") as handle:
-                for number, line in enumerate(handle, 1):
-                    total_lines = number
-                    if number < start or number > end:
-                        continue
-                    encoded = len(line.encode("utf-8"))
-                    if used + encoded > max_bytes:
-                        break
-                    selected.append(line)
-                    used += encoded
-            truncated = used >= max_bytes or end < requested_end
-            content = "".join(selected)
-            return {
-                "package": package,
-                "path": path.replace("\\", "/"),
-                "start_line": start,
-                "end_line": min(end, total_lines),
-                "total_lines": total_lines,
-                "bytes": size,
-                "truncated": truncated,
-                "has_more": truncated or end < total_lines,
-                "content": content,
-            }
-        with open(target, "rb") as handle:
-            raw = handle.read(max_bytes + 1)
-        truncated = len(raw) > max_bytes
-        if truncated:
-            raw = raw[:max_bytes]
-        text = raw.decode("utf-8", errors="replace")
-        lines = text.splitlines(keepends=True)
-        total_lines = len(text.splitlines())
-        end = min(total_lines, max(start, total_lines))
-        content = "".join(lines[start - 1 : end]) if lines else ""
+        if requested_end and requested_end < start:
+            raise SourceIndexError("end_line 必须不小于 start_line")
+
+        # Count the real file length first.  Basing ``total_lines`` on a
+        # byte-capped prefix makes large source files look shorter than they
+        # are and breaks the source-audit workflow's line-range reads.
+        with open(target, "r", encoding="utf-8", errors="replace") as handle:
+            all_lines = handle.readlines()
+        total_lines = len(all_lines)
+        end = min(requested_end, total_lines) if requested_end else total_lines
+        if end < start:
+            end = start
+
+        selected: List[str] = []
+        used = 0
+        truncated = False
+        for line in all_lines[start - 1 : end]:
+            encoded = len(line.encode("utf-8"))
+            if used + encoded > max_bytes:
+                truncated = True
+                break
+            selected.append(line)
+            used += encoded
+        content = "".join(selected)
+        has_more = truncated or end < total_lines or (requested_end and end < requested_end)
         return {
             "package": package,
             "path": path.replace("\\", "/"),
@@ -190,7 +177,7 @@ class SourceIndex:
             "total_lines": total_lines,
             "bytes": size,
             "truncated": truncated,
-            "has_more": truncated or end < total_lines,
+            "has_more": has_more,
             "content": content,
         }
 

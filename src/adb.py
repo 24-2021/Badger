@@ -419,7 +419,7 @@ class Adb:
                 raise
         if (
             "No activities found" in output
-            or "aborted" in output.lower()
+            or "monkey aborted" in output.lower()
             or "monkey: inaccessible or not found" in output.lower()
             or "monkey: not found" in output.lower()
         ):

@@ -84,3 +84,34 @@ def test_findings_and_bad_package(tmp_path):
         SourceIndex(str(tmp_path)).files("../outside")
     with pytest.raises(SourceIndexError):
         SourceIndex(str(tmp_path)).files("missing-package")
+
+
+
+def test_read_large_file_reports_real_total_lines(tmp_path):
+    package = "com.example.large"
+    sources = tmp_path / package / "jadx" / "sources"
+    sources.mkdir(parents=True)
+    target = sources / "Large.java"
+    lines = [f"class Large {{ // line {i}\n" for i in range(1, 301)]
+    target.write_text("".join(lines), encoding="utf-8")
+    index = SourceIndex(str(tmp_path))
+    result = index.read(package, "Large.java", 220, 230, max_bytes=1024)
+    assert result["total_lines"] == 300
+    assert result["start_line"] == 220
+    assert result["end_line"] == 230
+    assert result["truncated"] is False
+    assert result["has_more"] is True
+    assert "line 220" in result["content"]
+
+    tight = index.read(package, "Large.java", 220, 230, max_bytes=1024)
+    assert tight["total_lines"] == 300
+    assert tight["end_line"] == 230
+    assert tight["truncated"] is False
+    assert tight["has_more"] is True
+
+
+def test_read_rejects_reversed_line_range(tmp_path):
+    name, _ = _make_package(str(tmp_path))
+    index = SourceIndex(str(tmp_path))
+    with pytest.raises(SourceIndexError):
+        index.read(name, "com/example/demo/MainActivity.java", 4, 2)
