@@ -1359,8 +1359,11 @@ SOURCE_RULES: List[Dict[str, Any]] = [
         "check": "2.3.2",
         "severity": "high",
         "title": "AES ECB 模式",
-        "regex": re.compile(r'Cipher\.getInstance\s*\(\s*"[^"]*?/ECB(?:/|")'),
-        "recommendation": "使用 AES-GCM 或 AES-CBC + 随机 IV，禁止 ECB。",
+        # Explicit ".../ECB/..." plus bare block-cipher names, which default to ECB.
+        "regex": re.compile(
+            r'Cipher\.getInstance\s*\(\s*"(?:[^"]*?/ECB(?:/|")|(?:AES|DES|DESede|Blowfish)")'
+        ),
+        "recommendation": "使用 AES-GCM 或 AES-CBC + 随机 IV，禁止 ECB；不写模式的 AES 默认就是 ECB。",
     },
     {
         "check": "2.3.2",
