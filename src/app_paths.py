@@ -59,6 +59,32 @@ def resource_path(*parts: str) -> str:
     return os.path.join(RESOURCE_DIR, *parts)
 
 
+REPORT_EXTENSIONS = (".md", ".markdown", ".txt")
+HAR_EXTENSIONS = (".har", ".json")
+
+
+def resolve_output_path(path: str, extensions: Iterable[str]) -> str:
+    """Validate a caller-chosen output file and return its absolute path.
+
+    Output paths are intentionally not confined to the analysis folder (users
+    export to their desktop), but they must be a plain file with an expected
+    extension.  That keeps a tool call from overwriting shell start-up files,
+    ``authorized_keys`` or anything reached through a symlink.
+    """
+    text = str(path or "").strip()
+    if not text:
+        raise ValueError("输出路径不能为空")
+    target = os.path.abspath(os.path.expanduser(text))
+    allowed = tuple(ext.lower() for ext in extensions)
+    if os.path.splitext(target)[1].lower() not in allowed:
+        raise ValueError(f"输出文件扩展名必须是 {' / '.join(allowed)}: {os.path.basename(target)}")
+    if os.path.isdir(target):
+        raise ValueError(f"输出路径是目录，不是文件: {target}")
+    if os.path.islink(target):
+        raise ValueError(f"拒绝写入符号链接: {target}")
+    return target
+
+
 def _copy_missing(source: str, target: str) -> None:
     if not os.path.isfile(source):
         return

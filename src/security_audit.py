@@ -18,6 +18,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qsl, urlsplit
 
 from .adb import valid_package
+from .app_paths import REPORT_EXTENSIONS, resolve_output_path
 
 
 ANDROID_NS = "http://schemas.android.com/apk/res/android"
@@ -2263,6 +2264,8 @@ def run_security_report(
 ) -> Dict[str, Any]:
     if not valid_package(package):
         raise ValueError(f"包名不合法: {package}")
+    # Validate the destination first so a bad path fails before any audit work runs.
+    output_target = resolve_output_path(output, REPORT_EXTENSIONS) if output.strip() else ""
     analysis_dir = getattr(session, "analysis_dir", os.path.join(os.getcwd(), "analysis"))
     errors: List[str] = []
     apk_result: Optional[Dict[str, Any]] = None
@@ -2313,8 +2316,7 @@ def run_security_report(
     report = render_report(
         package, apk_result, source_result, device_result, traffic_result, server_result
     )
-    target = output.strip() or os.path.join(analysis_dir, package, "security_report.md")
-    target = os.path.abspath(os.path.expanduser(target))
+    target = output_target or os.path.abspath(os.path.join(analysis_dir, package, "security_report.md"))
     os.makedirs(os.path.dirname(target), exist_ok=True)
     with open(target, "w", encoding="utf-8") as handle:
         handle.write(report["markdown"])

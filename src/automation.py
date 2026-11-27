@@ -34,7 +34,7 @@ from .apk_analysis import (
     export_json,
     load_custom_rules,
 )
-from .app_paths import APP_DIR, RESOURCE_DIR, android_setup_hint
+from .app_paths import APP_DIR, HAR_EXTENSIONS, RESOURCE_DIR, android_setup_hint, resolve_output_path
 from .emulator import (
     EmulatorError,
     emulator_avd_name,
@@ -1135,6 +1135,11 @@ class AutomationSession:
                 self.analysis_dir,
                 "captures_" + time.strftime("%Y%m%d_%H%M%S") + ".har",
             )
+        else:
+            try:
+                target = resolve_output_path(target, HAR_EXTENSIONS)
+            except ValueError as exc:
+                raise AutomationError(str(exc)) from exc
         try:
             saved = self.proxy.export_har(target)
         except OSError as exc:
