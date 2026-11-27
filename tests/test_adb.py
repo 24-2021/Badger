@@ -140,6 +140,31 @@ def test_start_app_falls_back_when_monkey_returns_error(monkeypatch):
     )
 
 
+def test_start_app_falls_back_when_monkey_binary_is_missing(monkeypatch):
+    adb = Adb(sys.executable)
+    calls = []
+
+    def fake_shell(command, timeout=None):
+        calls.append(command)
+        if command.startswith("monkey"):
+            raise AdbError(
+                "adb shell monkey ... 失败: /system/bin/sh: monkey: inaccessible or not found"
+            )
+        if command.startswith("cmd package resolve-activity"):
+            return "priority=0 preferredOrder=0\ncom.discord/.main.MainDefault"
+        if command.startswith("am start"):
+            return "Starting: Intent { cmp=com.discord/.main.MainDefault }"
+        raise AssertionError(command)
+
+    monkeypatch.setattr(adb, "shell", fake_shell)
+    output = adb.start_app("com.discord")
+    assert output.startswith("Starting:")
+    assert any(
+        command.startswith("am start -n com.discord/.main.MainDefault")
+        for command in calls
+    )
+
+
 def test_start_app_reports_package_without_launcher_activity(monkeypatch):
     adb = Adb(sys.executable)
 

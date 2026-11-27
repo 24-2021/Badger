@@ -102,12 +102,39 @@ def test_read_large_file_reports_real_total_lines(tmp_path):
     assert result["truncated"] is False
     assert result["has_more"] is True
     assert "line 220" in result["content"]
+    assert result["content"].count("\n") == 11
 
-    tight = index.read(package, "Large.java", 220, 230, max_bytes=1024)
-    assert tight["total_lines"] == 300
-    assert tight["end_line"] == 230
-    assert tight["truncated"] is False
-    assert tight["has_more"] is True
+
+def test_read_reports_no_more_lines_at_eof(tmp_path):
+    package = "com.example.eof"
+    sources = tmp_path / package / "jadx" / "sources"
+    sources.mkdir(parents=True)
+    (sources / "Small.java").write_text("class Small {\n}\n", encoding="utf-8")
+    index = SourceIndex(str(tmp_path))
+
+    whole = index.read(package, "Small.java")
+    assert whole["total_lines"] == 2
+    assert whole["has_more"] is False
+
+    beyond = index.read(package, "Small.java", 3, 10**6)
+    assert beyond["content"] == ""
+    assert beyond["has_more"] is False
+    assert beyond["truncated"] is False
+
+
+def test_read_capped_oversize_line_returns_text(tmp_path):
+    package = "com.example.minified"
+    sources = tmp_path / package / "jadx" / "sources"
+    sources.mkdir(parents=True)
+    (sources / "Minified.java").write_text("var a=" + "x" * 5000 + ";\nshort;\n", encoding="utf-8")
+    index = SourceIndex(str(tmp_path))
+
+    result = index.read(package, "Minified.java", 1, 0, max_bytes=1024)
+    assert result["truncated"] is True
+    assert result["has_more"] is True
+    assert result["end_line"] == 0
+    assert 0 < len(result["content"].encode("utf-8")) <= 1024
+    assert result["content"].startswith("var a=x")
 
 
 def test_read_rejects_reversed_line_range(tmp_path):

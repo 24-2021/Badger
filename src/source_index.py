@@ -151,29 +151,45 @@ class SourceIndex:
         # byte-capped prefix makes large source files look shorter than they
         # are and breaks the source-audit workflow's line-range reads.
         with open(target, "r", encoding="utf-8", errors="replace") as handle:
-            all_lines = handle.readlines()
-        total_lines = len(all_lines)
+            total_lines = sum(1 for _line in handle)
         end = min(requested_end, total_lines) if requested_end else total_lines
-        if end < start:
-            end = start
 
+        # Second pass keeps only the requested slice in memory so a capped
+        # read stays bounded by ``max_bytes`` instead of the file size.
         selected: List[str] = []
         used = 0
         truncated = False
-        for line in all_lines[start - 1 : end]:
-            encoded = len(line.encode("utf-8"))
-            if used + encoded > max_bytes:
-                truncated = True
-                break
-            selected.append(line)
-            used += encoded
+        last_line = min(start - 1, total_lines)
+        if start <= end:
+            with open(target, "r", encoding="utf-8", errors="replace") as handle:
+                for number, line in enumerate(handle, 1):
+                    if number < start:
+                        continue
+                    if number > end:
+                        break
+                    encoded = line.encode("utf-8")
+                    remaining = max_bytes - used
+                    if len(encoded) > remaining:
+                        # A single line larger than the remaining budget still
+                        # yields its prefix; returning an empty page while
+                        # ``truncated`` is set would stall the caller.
+                        prefix = encoded[:remaining].decode("utf-8", errors="ignore")
+                        if prefix:
+                            selected.append(prefix)
+                        truncated = True
+                        break
+                    selected.append(line)
+                    used += len(encoded)
+                    last_line = number
         content = "".join(selected)
-        has_more = truncated or end < total_lines or (requested_end and end < requested_end)
+        # ``end_line`` is the last *fully* returned line.  When a line was cut
+        # mid-way the caller sees ``truncated`` and can retry with a larger cap.
+        has_more = bool(truncated or last_line < total_lines)
         return {
             "package": package,
             "path": path.replace("\\", "/"),
             "start_line": start,
-            "end_line": end,
+            "end_line": last_line,
             "total_lines": total_lines,
             "bytes": size,
             "truncated": truncated,

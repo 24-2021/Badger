@@ -407,22 +407,9 @@ class Adb:
             )
         except AdbError as exc:
             output = str(exc)
-            # Some Android builds (notably MuMu Android 12) ship without
-            # ``monkey``. Treat that exactly like "no launcher via monkey" and
-            # resolve/start the launcher Activity with ``am`` instead.
-            if not (
-                "No activities found" in output
-                or "monkey aborted" in output.lower()
-                or "monkey: inaccessible or not found" in output.lower()
-                or "monkey: not found" in output.lower()
-            ):
+            if not self._monkey_launch_failed(output):
                 raise
-        if (
-            "No activities found" in output
-            or "monkey aborted" in output.lower()
-            or "monkey: inaccessible or not found" in output.lower()
-            or "monkey: not found" in output.lower()
-        ):
+        if self._monkey_launch_failed(output):
             activity = self._resolve_activity(package)
             if not activity:
                 raise AdbError(
@@ -430,6 +417,22 @@ class Adb:
                 )
             output = self.shell(f"am start -n {activity}", timeout=30)
         return output.strip()
+
+    @staticmethod
+    def _monkey_launch_failed(output: str) -> bool:
+        """True when ``monkey`` did not start the app.
+
+        Covers "no launcher activity" and Android builds (notably MuMu
+        Android 12) that ship without the ``monkey`` binary, so the caller can
+        resolve the launcher Activity and start it with ``am`` instead.
+        """
+        lowered = output.lower()
+        return (
+            "no activities found" in lowered
+            or "monkey aborted" in lowered
+            or "monkey: inaccessible or not found" in lowered
+            or "monkey: not found" in lowered
+        )
 
     def _resolve_activity(self, package: str) -> str:
         try:
