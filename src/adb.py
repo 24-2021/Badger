@@ -130,6 +130,7 @@ def find_adb(explicit: str = "") -> str:
         [
             os.path.join(home, "AppData", "Local", "Android", "Sdk", "platform-tools", "adb.exe"),
             os.path.join(home, "Library", "Android", "sdk", "platform-tools", "adb"),
+            "/opt/homebrew/bin/adb",
             "/usr/local/bin/adb",
             "/usr/bin/adb",
             os.path.join(home, "Android", "Sdk", "platform-tools", "adb"),

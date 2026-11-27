@@ -1923,6 +1923,18 @@ class App(QMainWindow):
                     ["cmd.exe", "/c", "start", "Badger AVD", "cmd.exe", "/k", script],
                     cwd=BASE_DIR,
                 )
+            elif sys.platform == "darwin":
+                quoted = script.replace("\\", "\\\\").replace('"', '\\"')
+                subprocess.Popen(
+                    [
+                        "osascript",
+                        "-e",
+                        f'tell application "Terminal" to do script "bash \\"{quoted}\\""',
+                        "-e",
+                        'tell application "Terminal" to activate',
+                    ],
+                    cwd=BASE_DIR,
+                )
             else:
                 terminal = next(
                     (name for name in ("x-terminal-emulator", "gnome-terminal", "konsole", "xterm") if shutil.which(name)),
