@@ -195,6 +195,8 @@ def _non_secret_shape(value: str) -> bool:
         return True  # string-concat log label or regex literal
     if re.search(r"\s\+\s", text):
         return True  # `\" + variable + \"` spliced into a log message
+    if re.search(r"(?:\.\w+\(|\bnew\s+\w+\()", text):
+        return True  # Java expression such as `.concat(x)` or `new String(`
     if any(ch.isdigit() for ch in text):
         return False
     if re.fullmatch(r"[A-Z]{16,}", text):
@@ -440,7 +442,7 @@ def _dedupe_value(finding: Finding) -> str:
         if not host:
             return finding.match
         return f"{parsed.scheme.lower()}://{host}{parsed.path.rstrip('/')}?{parsed.query}"
-    if finding.rule in ("IPv4", "内网地址", "中国手机号"):
+    if finding.rule in ("IPv4", "内网地址", "中国手机号", "邮箱地址", "微信 AppID"):
         return finding.match
     return ""
 
@@ -467,6 +469,8 @@ def _accepted_value(rule_name: str, match: "re.Match[str]") -> Optional[str]:
         return None
     if rule_name in _SHAPE_CHECKED_RULES and _non_secret_shape(secret):
         return None
+    if rule_name == "XML 凭据资源" and (re.search(r"\s", secret) or re.search(r"[一-鿿]", secret)):
+        return None  # UI strings and SVG path data, not keys
     if rule_name == "银行卡号" and not _valid_bank_card(value):
         return None
     if rule_name == "邮箱地址" and not _useful_email(value):
