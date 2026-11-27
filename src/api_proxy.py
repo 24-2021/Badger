@@ -49,8 +49,16 @@ def _utcnow() -> _dt.datetime:
 
 
 def _write_key(path: str, key: pure_x509.RSAKey) -> None:
-    with open(path, "wb") as handle:
-        handle.write(pure_x509.private_key_pem(key))
+    """Write a private key that is never readable by other users.
+
+    The file is created with mode 0600 from the start (no window where it
+    exists with the default umask), and an older, looser file is tightened.
+    """
+    data = pure_x509.private_key_pem(key)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
     try:
         os.chmod(path, 0o600)
     except OSError:
