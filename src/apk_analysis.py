@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import time
 import zipfile
+import zlib
 from dataclasses import asdict, dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
@@ -539,10 +540,22 @@ def scan_apk(
                 continue
             limit = MAX_DEX_BYTES if is_dex else MAX_FILE_BYTES
             if info.file_size > limit:
+                errors.append(
+                    f"{os.path.basename(apk_path)}!{name}: 超过 {limit // 1024 // 1024} MB 上限，已跳过"
+                )
                 continue
             try:
                 data = archive.read(info)
-            except (KeyError, OSError, RuntimeError) as exc:
+            except (
+                KeyError,
+                OSError,
+                RuntimeError,
+                EOFError,
+                NotImplementedError,
+                zlib.error,
+                zipfile.BadZipFile,
+            ) as exc:
+                # Packed or damaged entries must not abort the whole scan.
                 errors.append(f"{os.path.basename(apk_path)}!{name}: {exc}")
                 continue
             display = f"{os.path.basename(apk_path)}!{name}"
