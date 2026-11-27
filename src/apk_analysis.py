@@ -85,14 +85,18 @@ BUILTIN_RULES: List[Rule] = [
     Rule("字符串内键值凭据", r'(?i)"[^"\n]{0,20}(?:password|passwd|pwd|secret|api_?key|access_?key|token)[A-Za-z_]{0,10}=([^"&\s]{6,120})"', "high", "字符串常量中的 key=value 凭据（smali/URL 片段）"),
     Rule("属性文件凭据", r'(?im)^\s*[\w.-]{0,40}(?:password|passwd|pwd|secret|api[_.-]?key|access[_.-]?key|private[_.-]?key|token)[\w.-]{0,20}\s*[:=]\s*([^\s"\'#;()<>{}][^\s#;()<>{}"\']{5,119})\s*$', "high", ".properties/.yml 中的明文密码或密钥"),
     Rule("Firebase 地址", r"https://[a-z0-9\-]+\.firebaseio\.com", "medium", "Firebase Realtime Database"),
-    Rule("身份证号", r"\b[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b", "medium", "中国居民身份证号"),
+    Rule("身份证号", r"(?<![0-9A-Za-z])[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?![0-9A-Za-z])", "medium", "中国居民身份证号"),
     Rule("内网地址", r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b", "medium", "硬编码内网 IP"),
-    Rule("中国手机号", r"\b1[3-9]\d{9}\b", "low", "硬编码手机号"),
+    Rule("中国手机号", r"(?:(?<![0-9A-Za-z])|(?<=\+86))1[3-9]\d{9}(?![0-9A-Za-z])", "low", "硬编码手机号"),
     Rule("URL", r"https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]{8,}", "low", "硬编码 HTTP 地址"),
     Rule("IPv4", r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "low", "公网 IP 地址"),
 ]
 
 _PLACEHOLDER_RULES = {"硬编码密码/密钥", "签名密钥", "Bearer Token", "AWS Secret Key"}
+
+from .sensitive_rules import EXTRA_RULES  # noqa: E402
+
+BUILTIN_RULES.extend(Rule(*entry) for entry in EXTRA_RULES)
 
 # Library namespaces and schema URLs that appear in every APK; they are not leaks.
 _NOISE_HOSTS = {
@@ -152,6 +156,7 @@ _TEST_PHONES = {"13800138000", "13800000000", "13900000000", "10000000000"}
 _EXTRA_SECRET_RULES = {
     "JSON 凭据字段", "驼峰命名密钥", "XML 凭据资源", "微信 AppSecret",
     "字符串内键值凭据", "属性文件凭据", "Basic 认证头",
+    "云厂商 AK/SK 字段", "AppSecret(32位hex)", "SDK 凭据字段", "Manifest meta-data 密钥",
 }
 # `1.2.3.4` right after these words is a version string, not an address.
 _VERSION_CONTEXT_RE = re.compile(r'(?i)(?:\bv(?:er\w*)?|version\w*|sdk\w*|build\w*|release\w*|oid)\s*[:=(,]?\s*["\']?v?$')
@@ -173,7 +178,10 @@ _NON_SECRET_VALUES = {
 
 
 # Rules whose value is a free-form string and therefore needs a shape check.
-_SHAPE_CHECKED_RULES = {"硬编码密码/密钥", "签名密钥", "驼峰命名密钥"}
+_SHAPE_CHECKED_RULES = {
+    "硬编码密码/密钥", "签名密钥", "驼峰命名密钥",
+    "云厂商 AK/SK 字段", "SDK 凭据字段", "Manifest meta-data 密钥",
+}
 # China-carrier WAP gateways that every old networking SDK hardcodes.
 _CARRIER_GATEWAYS = {"10.0.0.172", "10.0.0.200", "10.0.0.172:80", "10.0.0.200:80"}
 
@@ -195,6 +203,46 @@ def _non_secret_shape(value: str) -> bool:
         return False
     # Field/class/action names use `_`, `.`, spaces or camelCase; hyphen-only passphrases do not.
     return bool(re.search(r"[_.:/, ]", text) or re.search(r"[a-z][A-Z]", text))
+
+
+_NOISE_EMAIL_DOMAINS = (
+    "example.com", "example.org", "example.net", "test.com", "domain.com", "email.com",
+    "apache.org", "android.com", "google.com", "github.com", "mozilla.org",
+    "jetbrains.com", "oracle.com", "eclipse.org", "w3.org", "sun.com",
+)
+_NOISE_EMAIL_LOCALS = {"user", "username", "name", "email", "test", "example", "you", "your", "foo", "bar", "xxx", "someone"}
+_FAKE_MACS = {"00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff", "02:00:00:00:00:00"}
+
+
+def _luhn_ok(digits: str) -> bool:
+    total = 0
+    for index, char in enumerate(reversed(digits)):
+        number = int(char)
+        if index % 2 == 1:
+            number *= 2
+            if number > 9:
+                number -= 9
+        total += number
+    return total % 10 == 0
+
+
+def _valid_bank_card(value: str) -> bool:
+    digits = value.strip()
+    if not digits.isdigit() or not _luhn_ok(digits):
+        return False
+    return digits.count("0") < 7 and len(set(digits)) > 3
+
+
+def _useful_email(value: str) -> bool:
+    local, _, domain = value.lower().rpartition("@")
+    if local in _NOISE_EMAIL_LOCALS:
+        return False
+    return not any(domain == item or domain.endswith("." + item) for item in _NOISE_EMAIL_DOMAINS)
+
+
+def _useful_mac(value: str) -> bool:
+    text = value.lower()
+    return text not in _FAKE_MACS and len(set(text.replace(":", ""))) > 2
 
 
 def _valid_idcard(value: str) -> bool:
@@ -418,6 +466,12 @@ def _accepted_value(rule_name: str, match: "re.Match[str]") -> Optional[str]:
     if rule_name == "IPv4" and (_is_boring_ip(value) or _is_private_ip(value)):
         return None
     if rule_name in _SHAPE_CHECKED_RULES and _non_secret_shape(secret):
+        return None
+    if rule_name == "银行卡号" and not _valid_bank_card(value):
+        return None
+    if rule_name == "邮箱地址" and not _useful_email(value):
+        return None
+    if rule_name == "MAC 地址" and not _useful_mac(value):
         return None
     if rule_name == "内网地址" and value in _CARRIER_GATEWAYS:
         return None
