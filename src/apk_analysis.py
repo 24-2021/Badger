@@ -195,6 +195,8 @@ def _non_secret_shape(value: str) -> bool:
         return True  # string-concat log label or regex literal
     if re.search(r"\s\+\s", text):
         return True  # `\" + variable + \"` spliced into a log message
+    if "android:" in text or (re.search(r"\.\.", text) and re.search(r"\s", text)):
+        return True  # several dex string-pool entries glued together by control characters
     if re.search(r"(?:\.\w+\(|\bnew\s+\w+\()", text):
         return True  # Java expression such as `.concat(x)` or `new String(`
     if any(ch.isdigit() for ch in text):

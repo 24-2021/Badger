@@ -42,3 +42,9 @@ def test_email_and_wechat_appid_repeat_across_files_dedupe_to_one_identity():
         assert first and first == second
     other = a._dedupe_value(_finding("邮箱地址", "ops@corp-mail.com", "values/strings.xml"))
     assert other != a._dedupe_value(_finding("邮箱地址", "dev@corp-mail.com", "values/strings.xml"))
+
+
+def test_dex_string_pool_run_is_not_a_hardcoded_password():
+    glued = 'password=" ..android:savedDialogState ..android:showsDialog ..android:style"'
+    assert "硬编码密码/密钥" not in hits(glued)
+    assert "硬编码密码/密钥" in hits('String password="Tr0ub4dor&3xyz";')
