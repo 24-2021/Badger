@@ -283,6 +283,10 @@ def logcat_allowed(entry: Dict[str, str], min_level: str, tag_filter: str, text_
     return True
 
 
+# ``package/.Activity`` or ``package/com.pkg.Activity$Inner`` -- nothing a shell could act on.
+_ACTIVITY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*/[A-Za-z0-9_.$]+$")
+
+
 def valid_package(name: str) -> bool:
     return bool(name and _PACKAGE_RE.match(name))
 
@@ -415,7 +419,9 @@ class Adb:
                 raise AdbError(
                     f"{package} 没有可启动的 Activity（可能已停用，或只是系统占位包）"
                 )
-            output = self.shell(f"am start -n {activity}", timeout=30)
+            # ``activity`` is validated by ``_resolve_activity``; the quotes keep a
+            # nested-class ``$`` from being expanded by the device shell.
+            output = self.shell(f"am start -n '{activity}'", timeout=30)
         return output.strip()
 
     @staticmethod
@@ -448,7 +454,7 @@ class Adb:
         for line in reversed(output.splitlines()):
             line = line.strip()
             if "/" in line and not line.startswith("priority="):
-                if line.startswith(package):
+                if line.startswith(package + "/") and _ACTIVITY_RE.match(line):
                     return line
         return ""
 

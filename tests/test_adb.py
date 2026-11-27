@@ -135,7 +135,7 @@ def test_start_app_falls_back_when_monkey_returns_error(monkeypatch):
     output = adb.start_app("com.discord")
     assert output.startswith("Starting:")
     assert any(
-        command.startswith("am start -n com.discord/.main.MainDefault")
+        command.startswith("am start -n 'com.discord/.main.MainDefault'")
         for command in calls
     )
 
@@ -160,7 +160,7 @@ def test_start_app_falls_back_when_monkey_binary_is_missing(monkeypatch):
     output = adb.start_app("com.discord")
     assert output.startswith("Starting:")
     assert any(
-        command.startswith("am start -n com.discord/.main.MainDefault")
+        command.startswith("am start -n 'com.discord/.main.MainDefault'")
         for command in calls
     )
 
