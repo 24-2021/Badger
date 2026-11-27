@@ -907,9 +907,9 @@ class App(QMainWindow):
         version = QLabel("v1.3.2 · 仅限授权测试")
         version.setProperty("class", "sb_foot")
         foot_lay.addWidget(version)
-        authors = QLabel("by 24 & 0xAmoxicillin")
+        authors = QLabel("by 24 & 0x阿莫西林")
         authors.setProperty("class", "sb_foot")
-        authors.setToolTip("24-2021 & 0xAmoxicillin")
+        authors.setToolTip("24-2021 & 0xAmoxicillin · https://github.com/0xAmoxicillin")
         foot_lay.addWidget(authors)
         self._authors_label = authors
         lay.addWidget(foot)

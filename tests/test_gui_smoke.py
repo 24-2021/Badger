@@ -566,7 +566,7 @@ def test_mcp_log_page_has_its_own_nav_entry_after_run_logs(monkeypatch, tmp_path
         page_ids = [page_id for page_id, _symbol, _text in gui.MENU]
         assert page_ids.index("mcp") == page_ids.index("logs") + 1
         assert window._page_map["mcp"] == window._page_map["logs"] + 1
-        assert window._authors_label.text() == "by 24 & 0xAmoxicillin"
+        assert window._authors_label.text() == "by 24 & 0x阿莫西林"
         assert window._auto_log_hint.text().startswith("调用记录见左侧")
 
         window._show("mcp")
