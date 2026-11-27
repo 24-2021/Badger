@@ -4,15 +4,13 @@
 
 > 仅用于已获得明确授权的应用与设备。请勿用于未授权的渗透、破解或数据获取。
 
-![控制台](docs/screenshots/control.png)
-
 ## 更新记录
 
 ### v1.2.0
 
 - **项目更名为 Badger**：GUI、MCP、包名、证书、AVD、临时目录、JADX 启动器、Hook 注释与报告标题统一使用新名称；升级后需重新安装一次代理/手动 CA，旧 AVD 名称不再作为默认值。
 - **主题升级**：深色主题改为纯黑背景与中性灰层级，主色由绿色调整为蓝色，覆盖按钮、导航、链接、输入框焦点与选中态；浅色主题同步切换蓝色，状态色仍保留绿/黄/红语义。
-- 修复 **spawn 前同时注入多个 Hook 脚本导致目标进程秒崩**：Frida 16.x 在 Android 15 上会让多个脚本的 `Java.perform` 递归压爆 Java 桥栈；启动时自动合并为单脚本注入，仍保留逐脚本卸载能力。
+- 修复 **spawn 前同时注入多个 Hook 脚本导致目标进程秒崩**：Frida 16.x 在 Android 15 上会让多个脚本的 `Java.perform` 递归压爆 Java 桥栈。Spawn 与 Attach 现在都把本次选中的脚本合并到同一个 `badger-hooks` 运行时；会话中再注入第二个脚本时会卸载旧脚本、重建合并源码，单脚本会话也会迁移到该运行时。逐脚本卸载/重载仍会更新这个合并运行时，界面状态列与运行日志保持同步。
 - 修复 Frida 会话断开后管理器仍显示“已附加”的问题；断线后可重新启动会话。
 - 修复 **Attach 模式在 MuMu 上按包名找不到进程**：部分模拟器把进程名上报为应用标签（如“高德地图”），现在从 `enumerate_applications()` 的 `identifier` 回退解析 PID；Attach 超时会提示改用 Spawn。
 - 修复 **SharedPreferences 读取钩子导致高德启动 SIGSEGV**：写入钩子立即挂载，读取钩子延后 6 秒挂载，避开启动期原生网络线程竞态；实测高德 Spawn 稳定 30 秒、Attach 稳定 12 秒。
@@ -25,9 +23,9 @@
 - 新增 **MCP 反编译源码审计**：`analysis_packages/files/read/search/findings`，带路径越界防护、行号范围、正则上下文与大小上限。
 - 新增 **脱壳 DEX 反编译合并**：APK 分析会把 `dex_dump/*.dex` 反编译到 `jadx_dex/`，再合并进 `jadx/sources`；同名类优先运行时脱壳版本，资源仍取 base APK；新增/覆盖 `.java` 数写入报告与 MCP 返回值。
 - **安装脚本按公网地区选源**：创建项目内 `android-sdk/`、`android-avd/`；中国大陆自动使用腾讯云 Android SDK/清华 TUNA JDK 镜像，其他地区或检测失败使用 Google/Adoptium 官方源，镜像失败自动回退；支持 `--region CN` 覆盖检测。
-- MCP 工具由 33 个增至 **43 个**；测试由 76 个增至 **116 个**，覆盖代理 HTTP/HTTPS 抓包、二级代理链与 HAR、CA 证书解析/安装/CA 轮换、源码索引、脱壳 DEX 多输入反编译与源码合并、Frida Attach PID 回退、主动 ADB 连接与延迟注册、安装源地区选择与回退等。
+- MCP 工具由 33 个增至 **43 个**；测试由 76 个增至 **118 个**，覆盖代理 HTTP/HTTPS 抓包、二级代理链与 HAR、CA 证书解析/安装/CA 轮换、源码索引、脱壳 DEX 多输入反编译与源码合并、Frida Attach PID 回退、主动 ADB 连接与延迟注册、安装源地区选择与回退等。
 - 统一版本号为 `1.2.0`：GUI 侧边栏、MCP `serverInfo`、`automation.status()` 与 `pyproject.toml`。
-- 文档：新增完整使用流程与 9 张真实界面截图；补齐 Claude Desktop、Cursor、Cline、VS Code 与 HTTP/SSE 的 MCP 配置、自检方法、故障排查和安全边界。
+- 文档：新增完整使用流程与 12 张真实界面截图；补齐 Claude Desktop、Cursor、Cline、VS Code 与 HTTP/SSE 的 MCP 配置、自检方法、故障排查和安全边界。
 
 ### v1.1.0
 
@@ -210,7 +208,9 @@ python main.py
 启动后按下面的顺序操作即可完成一次完整的调试/取证。
 
 > 截图来自实际运行的 GUI：设备 `emulator-5554`（SM-A5360 / Android 15 / x86_64），演示应用
-> `com.lima.scooter`。包名、PID、URL 和扫描结果会随环境变化；截图中的示例域名仅用于说明格式。
+> `com.termux`。设备、应用列表、15 个 Hook 脚本、注入状态和界面控件为实际状态；为便于展示，
+> 「API 捕获」的 3 条记录与「APK 分析」的 14 条命中是整理后的演示数据。包名、PID、URL 和扫描
+> 结果会随环境变化。
 
 ### 1. 连接设备并确认 frida-server
 
@@ -221,7 +221,7 @@ python main.py
 2. 如果设备列表为空，可在控制台「ADB 地址」填写 `127.0.0.1:7555` 一类的
    `主机:端口` 并点击「连接 ADB」；也可以启动模拟器后在「AI 自动化」页连接第三方模拟器。
    真机需要解锁并授权 USB 调试。
-3. 「Frida」状态行应显示 `frida-server 运行中 (PID ...)`。未运行时点击
+3. 「Frida 连接」应显示 `已连接`，会话详情中显示 `frida-server 运行中 (PID ...)`。未运行时点击
    「推送并启动 frida-server」，程序会按设备 ABI 选择 `tools/frida-server/` 中的资产，
    解压、推送并启动；模拟器需要 `adb root`，真机需要 `su`。
 4. 先用项目内 adb 做一次最小验证：
@@ -274,8 +274,14 @@ python main.py
 
 ![Hook 注入状态](docs/screenshots/04b-hooks-injected.png)
 
-注入成功后，Hook 页的状态列从「等待注入」变为「已注入」。启动时多个脚本会合并成一次
-脚本注入，避免 Android 15 上多个 `Java.perform` 递归压爆 Java 桥栈；单脚本仍可单独卸载。
+注入成功后，Hook 页的状态列从「未注入」变为「已注入」。Spawn 和 Attach 都会把本次选中的
+脚本合并到同一个 `badger-hooks` 运行时，避免 Android 15 上多个 `Java.perform` 递归压爆
+Java 桥栈。会话建立后手动注入第二个脚本时，程序先卸载旧脚本再按新集合重建；单脚本会话也会
+迁移到合并运行时。取消某个脚本或单独重载时，同样重建该运行时，而不是再附加一个 Frida 脚本。
+
+> `03-hooks.png` 展示的是注入前状态（`15 个脚本 · 自动 2 个`，状态「未注入」）。图中的
+> 自动项是本次演示脱壳临时勾选的 `dex_dump.js` 与 `obfuscation_trace.js`；日常分析不要
+> 默认开启这两个脚本。
 
 ### 5. 捕获 API
 
@@ -304,8 +310,8 @@ python main.py
    移除 `Proxy-Connection`，但 Body 可能已解压或截断。右侧按钮可复制 cURL、复制详情、
    导出 JSON 或 HAR。
 2. 只捕获需要的流量时，先在顶部筛选框输入域名或 API 路径，再操作 App。
-3. 截图中的 `api.github.com`、`httpbin.org` 是通过本机代理实际抓取的示例 HTTPS 请求，
-   不是业务数据；真实项目请替换成授权目标。
+3. 截图中的 3 条记录是演示数据：`api.example.com` 的登录/资料请求和 `httpbin.org` 的
+   GET 请求，用于展示 200/401、请求头与 Body 的呈现方式；真实项目请替换为授权目标。
 4. `http_trace.js` 对 `HttpURLConnection` 只记录 URL 和状态码；需要完整 Body 时用代理。
 5. 停止代理会清理全局代理和 `adb reverse`，并卸载 Badger 临时 CA；通过「安装证书」
    上传的 Burp/Yakit 证书会继续保留。异常退出后可在设备上执行
@@ -322,7 +328,8 @@ python main.py
 3. 点击「拉取并分析」，程序会拉取 base/split APK、可选反编译、按内置规则扫描，并生成
    `findings.json` 与 `report.html`。
 4. 结果区按 `critical → high → medium → low` 排序；选中一条查看文件、行号、匹配内容和上下文。
-   截图中的 1340 条结果来自演示应用，用于展示分级和筛选，不代表真实漏洞结论。
+   截图中的 14 条命中（critical 2、high 4、medium 3、low 5）是整理后的演示数据，用于展示
+   分级、筛选和脱壳计数，不代表真实漏洞结论。
 5. 反编译成功后可点「保存源码」，把完整 `.java` 与资源复制到指定父目录；MCP 客户端可用
    `analysis_packages`、`analysis_search`、`analysis_read`、`analysis_findings` 只读审计。
 6. **加固/壳应用先运行时脱壳**：在「Hook 脚本」只勾选 `dex_dump.js`（必要时加
@@ -341,9 +348,9 @@ python main.py
 
 1. 进入「AI 自动化」页。「MCP 自检」会真实启动 `mcp_server.py` stdio 子进程，完成
    `initialize` + `tools/list`，确认协议版本和 43 个工具。
-2. 需要让 Cursor、Cline 等客户端共享同一个服务时，点击「一键启动 MCP」；GUI 会在
-   `127.0.0.1:8765` 起 HTTP 服务，端口被占用时自动顺延。截图里是 `8766`，因为本机
-   `8765` 被其他 Python 进程占用；配置和调用必须以状态栏/复制出的实际 URL 为准。
+2. 需要让 Cursor、Cline 等客户端共享同一个服务时，点击「一键启动 MCP」；GUI 会优先在
+   `127.0.0.1:8765` 起 HTTP 服务，端口被占用时自动顺延。截图展示的是默认 `8765`；配置和
+   调用必须以状态栏/复制出的实际 URL 为准。
 3. 「复制 HTTP 配置」生成 `{"url": "..."}` 配置；「复制客户端配置」生成 stdio 的
    `command` + `args` 配置；「复制命令」用于在终端手工验证。
 4. 服务运行期间不要关闭 GUI；关闭 GUI 或点击「停止 MCP」会结束 HTTP 进程。
@@ -362,6 +369,36 @@ python main.py
 3. 需要交付时，按顺序导出：API 捕获 JSON/HAR、APK `findings.json`/`report.html`、反编译源码、
    Logcat 文本，并在报告中记录设备型号、Android 版本、应用版本和测试时间。
 4. 结束操作时先停止代理和 Frida 会话，再关闭 GUI；代理停止会恢复设备全局代理设置。
+
+### 9. 安装 Burp/Yakit 证书
+
+![证书安装](docs/screenshots/09-certs.png)
+
+1. 侧边栏「证书安装」支持单张 PEM/CRT/CER/DER 和包含多张证书的 PEM 包；选择后自动推送
+   到当前设备。
+2. 有 root 时合并挂载 `/system/etc/security/cacerts` 与 Android 14+ 的
+   `/apex/com.android.conscrypt/cacerts`；无 root 时回退用户证书库，`targetSdk >= 24` 的应用
+   可能仍不信任。
+3. 页面状态显示 `Badger CA: 系统信任库` 表示系统信任库已就绪；手动导入的 Burp/Yakit CA
+   会与 Badger 代理 CA 合并，停止代理不会删除手动证书。
+4. 安装后必须强制停止并重启目标 App（Chrome 也要重启），因为 Android 在进程启动时缓存
+   信任锚；模拟器重启后 bind mount 失效，需要重新安装。
+
+### 10. 编辑 Hook 脚本
+
+![脚本编辑器](docs/screenshots/10-editor.png)
+
+「脚本编辑器」可打开内置脚本或自定义脚本，支持新建、保存、另存为、`Ctrl+S` 和「运行」到
+当前 Frida 会话。保存后的脚本会出现在 Hook 页的脚本列表中；运行仍走统一的 `badger-hooks`
+运行时，不会为目标进程额外附加脚本。
+
+### 11. 查看 Logcat
+
+![Logcat](docs/screenshots/11-logcat.png)
+
+Logcat 支持按 PID、Tag、文本和级别过滤；勾选「仅当前目标 PID」可跟随控制台选中的应用，
+适合确认崩溃栈、SSL 握手失败和 Native 日志。日志可清空或导出，与「运行日志」中的
+Badger 自身事件分开保存。
 
 ## APK 反编译（本地 JADX）
 
@@ -423,8 +460,6 @@ tools/jre17/      # Temurin JRE 17
 
 若目标目录已存在，会自动改用 `<包名>-sources-2`、`-3`，不会覆盖已有文件。复制期间界面
 保持可操作，完成或失败都会写入「分析日志」和底部运行日志。
-
-![保存源码](docs/screenshots/apk-save-source.png)
 
 ## 外部 API 捕获（HTTP/HTTPS MITM）
 
@@ -937,7 +972,7 @@ Badger/
 ├── install_android.*    # 只安装/修复项目内 Android 环境
 ├── adb.cmd              # 项目根目录 adb 包装器
 ├── .gitattributes       # Windows/Linux 脚本行尾固定
-├── gui.py               # 主窗口与 9 个页面
+├── gui.py               # 主窗口与 10 个页面
 ├── scripts/
 │   └── setup_android.py # 下载 JDK/SDK/emulator/image 并创建 AVD
 ├── src/
