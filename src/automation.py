@@ -32,6 +32,7 @@ from .apk_analysis import (
     export_json,
     load_custom_rules,
 )
+from .app_paths import APP_DIR, RESOURCE_DIR, android_setup_hint
 from .emulator import (
     EmulatorError,
     emulator_avd_name,
@@ -45,7 +46,6 @@ from .emulator import (
 )
 from .frida_manager import FridaError, FridaManager
 from .hook_catalog import HookInfo, discover_hooks, read_script
-from .app_paths import APP_DIR, RESOURCE_DIR
 
 BASE_DIR = APP_DIR
 HOOK_DIR = os.path.join(BASE_DIR, "hook_scripts")
@@ -553,7 +553,7 @@ class AutomationSession:
             "emulator_path": emulator,
             "avds": avds,
             "error": error,
-            "hint": "未安装时运行 install_android.bat / install_android.sh，或使用 Android Studio 的 emulator 与 system image。",
+            "hint": f"未安装时{android_setup_hint()}，或使用 Android Studio 的 emulator 与 system image。",
         }
 
     def start_emulator(
@@ -567,8 +567,8 @@ class AutomationSession:
         emulator = find_emulator(self.emulator_path)
         if not emulator:
             raise AutomationError(
-                "未找到 Android emulator。请运行 install_android.bat / install_android.sh，"
-                "或在配置中填写 emulator.exe 路径。"
+                f"未找到 Android emulator。请{android_setup_hint()}，"
+                "或在配置中填写 emulator 路径。"
             )
         log_path = os.path.join(self.analysis_dir, "emulator.log")
         info = start_avd(

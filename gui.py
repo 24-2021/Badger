@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import os
 import queue
-import shutil
 import socket
 import subprocess
 import sys
@@ -44,7 +43,9 @@ from PySide6.QtWidgets import (
 )
 
 from src.adb import Adb, AdbError, PackageInfo, find_adb, valid_package
-from src.app_paths import APP_DIR, RESOURCE_DIR, ensure_runtime_assets
+from src.android_setup import main as run_android_setup
+from src.android_setup import set_log_sink as set_android_setup_log
+from src.app_paths import APP_DIR, RESOURCE_DIR, app_path, ensure_runtime_assets
 from src.automation import (
     AutomationError,
     AutomationSession,
@@ -1915,46 +1916,50 @@ class App(QMainWindow):
         self._refresh_avds()
 
     def _install_local_avd(self) -> None:
-        script = os.path.join(BASE_DIR, "install_android.bat" if os.name == "nt" else "install_android.sh")
-        if not os.path.isfile(script):
-            self._log_add("error", f"安装脚本不存在: {script}", "模拟器")
-            return
-        try:
-            if os.name == "nt":
-                subprocess.Popen(
-                    ["cmd.exe", "/c", "start", "Badger AVD", "cmd.exe", "/k", script],
-                    cwd=BASE_DIR,
-                )
-            elif sys.platform == "darwin":
-                quoted = script.replace("\\", "\\\\").replace('"', '\\"')
-                subprocess.Popen(
-                    [
-                        "osascript",
-                        "-e",
-                        f'tell application "Terminal" to do script \"bash \\\"{quoted}\\\"\"',
-                        "-e",
-                        'tell application "Terminal" to activate',
-                    ],
-                    cwd=BASE_DIR,
-                )
+        """Download SDK/emulator/system image and create the AVD in-app.
+
+        Runs the same module the CLI wrapper uses, in a worker thread, so it
+        works in source checkouts and in the Windows/macOS bundles alike (a
+        frozen build has no ``scripts/`` directory, and a windowed app has no
+        console for a terminal to print into).
+        """
+        sdk_root = app_path("android-sdk")
+        avd_home = app_path("android-avd")
+
+        def log_line(message: str) -> None:
+            self._q.put({"kind": "log", "level": "info", "msg": message, "tag": "AVD"})
+
+        def worker() -> None:
+            set_android_setup_log(log_line)
+            try:
+                code = run_android_setup(["--sdk-root", sdk_root, "--avd-home", avd_home])
+            except SystemExit as exc:  # the module raises SystemExit("...") on hard errors
+                code = exc.code if isinstance(exc.code, int) else 1
+            finally:
+                set_android_setup_log(None)
+            if code == 0:
+                self._q.put({
+                    "kind": "log",
+                    "level": "success",
+                    "msg": "本地 Android 环境已就绪；点“刷新 AVD”后即可启动。",
+                    "tag": "AVD",
+                })
             else:
-                terminal = next(
-                    (name for name in ("x-terminal-emulator", "gnome-terminal", "konsole", "xterm") if shutil.which(name)),
-                    "",
-                )
-                if not terminal:
-                    raise OSError("未找到终端模拟器")
-                args = [terminal, "--", script] if terminal == "gnome-terminal" else [terminal, "-e", script]
-                subprocess.Popen(args, cwd=BASE_DIR)
-        except OSError as exc:
-            self._log_add("error", f"无法打开 AVD 安装窗口: {exc}", "模拟器")
-            self._log_add("info", f"请手动运行: {script}", "模拟器")
-            return
-        self._log_add(
-            "info",
-            "已打开本地 AVD 安装窗口；首次会下载 JDK、SDK、emulator 与 system image，完成后点“刷新 AVD”。",
-            "模拟器",
-        )
+                self._q.put({
+                    "kind": "log",
+                    "level": "error",
+                    "msg": f"本地 AVD 安装未完成（退出码 {code}），请查看上方日志。",
+                    "tag": "AVD",
+                })
+
+        if self._submit("avd_install", worker):
+            self._log_add(
+                "info",
+                f"开始安装本地 Android 环境到 {sdk_root}（首次约 2-4 GB，进度见日志页）。",
+                "AVD",
+            )
+        else:
+            self._log_add("warning", "本地 AVD 安装任务已在运行。", "AVD")
 
     def _refresh_avds(self) -> None:
         path = self._emulator_path.text().strip()
@@ -1993,7 +1998,7 @@ class App(QMainWindow):
             else:
                 self._log_add(
                     "warn",
-                    "没有 AVD；可点“安装本地 AVD”下载到项目内 android-sdk/android-avd，"
+                    "没有 AVD；可点“安装本地 AVD”下载到 android-sdk/android-avd，"
                     "或用 Android Studio Device Manager 创建。",
                     "模拟器",
                 )

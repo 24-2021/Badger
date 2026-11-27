@@ -40,6 +40,17 @@ APP_DIR = _frozen_app_dir() if is_frozen() else PROJECT_ROOT
 RESOURCE_DIR = str(getattr(sys, "_MEIPASS", APP_DIR if is_frozen() else PROJECT_ROOT))
 
 
+def android_setup_hint() -> str:
+    """How to install the Android SDK/emulator in this build.
+
+    A frozen build ships no ``install_android.*`` scripts, so pointing users at
+    them (as the Windows exe did) is a dead end on every platform.
+    """
+    if is_frozen():
+        return "点 GUI 的「安装本地 AVD」，或运行 Badger --setup-android"
+    return "运行 install_android.bat / install_android.sh"
+
+
 def app_path(*parts: str) -> str:
     return os.path.join(APP_DIR, *parts)
 

@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -459,6 +460,54 @@ def test_control_load_button_forces_fresh_package_query(monkeypatch, tmp_path):
         window._on_devices({"devices": [Device("e95f450b", "device", model="OnePlus")]})
         window._btn_load_packages.click()
         assert calls == [True]
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_install_local_avd_runs_in_app_and_streams_logs(monkeypatch, tmp_path):
+    """The button must not depend on a terminal or on scripts/ being present."""
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / "gui_config.json"))
+    monkeypatch.setattr(gui.App, "_refresh_devices", lambda self, persist=True: None)
+    records = []
+    monkeypatch.setattr(
+        gui.App,
+        "_log_add",
+        lambda self, level, message, tag="Badger": records.append((level, message)),
+    )
+
+    from src import android_setup as setup_android
+
+    seen = {}
+
+    def fake_setup(argv):
+        seen["argv"] = list(argv)
+        setup_android.log("下载 JDK…")
+        seen["sink_active"] = setup_android._LOG_SINK is not None
+        return 0
+
+    monkeypatch.setattr(gui, "run_android_setup", fake_setup)
+    app = QApplication.instance() or QApplication([])
+    window = gui.App()
+    try:
+        window._device_timer.stop()
+        window._install_local_avd()
+        deadline = time.time() + 10
+        while "avd_install" in window._busy and time.time() < deadline:
+            window._tick()
+            app.processEvents()
+            time.sleep(0.01)
+        window._tick()
+        assert "avd_install" not in window._busy
+        assert seen["sink_active"] is True
+        assert seen["argv"] == [
+            "--sdk-root", os.path.join(gui.APP_DIR, "android-sdk"),
+            "--avd-home", os.path.join(gui.APP_DIR, "android-avd"),
+        ]
+        messages = [message for _level, message in records]
+        assert any("下载 JDK" in message for message in messages)
+        assert any("已就绪" in message for message in messages)
+        assert setup_android._LOG_SINK is None
     finally:
         window.close()
         app.processEvents()

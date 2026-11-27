@@ -12,9 +12,17 @@ def _mcp_main(argv: list[str]) -> int:
     return mcp_main(argv)
 
 
+def _setup_android_main(argv: list[str]) -> int:
+    from src.android_setup import main as setup_main
+
+    return setup_main(argv)
+
+
 def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] == "--mcp":
         return _mcp_main(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "--setup-android":
+        return _setup_android_main(sys.argv[2:])
 
     os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
     if sys.platform == "win32":

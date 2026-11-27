@@ -15,7 +15,7 @@ import sys
 import time
 from typing import Callable, Dict, List, Optional
 
-from .app_paths import APP_DIR
+from .app_paths import APP_DIR, android_setup_hint
 
 _CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
@@ -233,8 +233,8 @@ def list_avds(emulator_path: str = "") -> List[str]:
     executable = find_emulator(emulator_path)
     if not executable:
         raise EmulatorError(
-            "未找到 Android emulator。请运行 install_android.bat / install_android.sh，"
-            "或填写 emulator.exe 的完整路径。"
+            f"未找到 Android emulator。请{android_setup_hint()}，"
+            "或填写 emulator 的完整路径。"
         )
     result = _run_emulator(executable, ["-list-avds"], timeout=20)
     text = result.stdout.decode("utf-8", errors="replace") if isinstance(result.stdout, bytes) else str(result.stdout)
@@ -267,8 +267,8 @@ def start_avd(
     executable = find_emulator(emulator_path)
     if not executable:
         raise EmulatorError(
-            "未找到 Android emulator。请运行 install_android.bat / install_android.sh，"
-            "或填写 emulator.exe 的完整路径。"
+            f"未找到 Android emulator。请{android_setup_hint()}，"
+            "或填写 emulator 的完整路径。"
         )
     name = validate_avd_name(avd)
     if port:

@@ -110,6 +110,7 @@ SHA256: 9d2f8e05e126af63cdf698dec03a2f8ee9873eae803aa7d2dd9316a2ec979e90
 - 已内置 15 个 Hook、Windows adb 与 frida-server 16.5.6（x86_64 / arm64），目标设备部署时不需要本机 Python。
 - JADX/JRE 体积较大，未内置；仍可在 GUI 内一键下载到 exe 同目录的 `tools/`。
 - exe 直接支持 MCP：`Badger.exe --mcp`；GUI 的「AI 自动化 / MCP」页会显示基于当前 exe 的客户端配置。
+- exe 也支持无界面安装 Android 环境：`Badger.exe --setup-android`（可加 `--check`、`--api 34`、`--proxy`、`--region CN`）；安装到 exe 同目录的 `android-sdk/`、`android-avd/`，与 GUI 的「安装本地 AVD」是同一实现。
 - **源码启动仍然可用**：`start_gui.bat`、`.venv\Scripts\python.exe main.py` 和 `python mcp_server.py` 均保持原行为；exe 只是同一套源码的打包产物，配置文件、Hook 与 `analysis/` 布局一致。
 
 ## macOS 版本（源码运行 / 打包 .app）
@@ -126,7 +127,7 @@ SHA256: 9d2f8e05e126af63cdf698dec03a2f8ee9873eae803aa7d2dd9316a2ec979e90
 
   产物位于 `dist/Badger.app` 与 `dist/Badger-v<版本>-macos-<arch>.zip`（附 `.sha256`）。`.app` 未做代码签名与公证，首次打开请右键「打开」，或执行 `xattr -dr com.apple.quarantine dist/Badger.app`。
 - 冻结版的配置、Hook、`analysis/` 与 `tools/` 存放在 `~/Library/Application Support/Badger/`，不写入 `.app` 内部。
-- 「安装本地 AVD」在 macOS 上会通过「终端」运行 `install_android.sh`。
+- 「安装本地 AVD」在 GUI 内直接下载并创建（不依赖终端/脚本），Windows、macOS 与源码运行走同一条路径；冻结版安装到可写目录（macOS 为 `~/Library/Application Support/Badger/android-sdk`）。
 - JADX 与 JRE 17：GUI 一键下载会按当前系统与 CPU（arm64 / x64）选择对应的 Adoptium JRE。
 - `Badger.app/Contents/MacOS/Badger --mcp` 可作为 MCP stdio / HTTP 服务入口；GUI 的「AI 自动化」页会据此生成客户端配置。
 
@@ -1040,9 +1041,10 @@ Badger/
 ├── .gitattributes       # Windows/Linux 脚本行尾固定
 ├── gui.py               # 主窗口与 10 个页面
 ├── scripts/
-│   └── setup_android.py # 下载 JDK/SDK/emulator/image 并创建 AVD
+│   └── setup_android.py # 兼容入口，转调 src/android_setup.py
 ├── src/
 │   ├── adb.py           # ADB 封装与输出解析
+│   ├── android_setup.py # 下载 JDK/SDK/emulator/image 并创建 AVD
 │   ├── automation.py    # GUI/MCP 共用自动化会话
 │   ├── api_proxy.py     # HTTP/HTTPS MITM 代理、记录、端点、HAR
 │   ├── pure_x509.py     # 纯 Python X.509 证书生成与签名

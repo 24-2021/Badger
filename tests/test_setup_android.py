@@ -5,8 +5,8 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from scripts import setup_android  # noqa: E402
-from scripts.setup_android import (  # noqa: E402
+from src import android_setup as setup_android  # noqa: E402
+from src.android_setup import (  # noqa: E402
     _avd_problem,
     _check_archive_member,
     adoptium_url,
@@ -216,3 +216,76 @@ def test_create_avd_replaces_incomplete_config(tmp_path, monkeypatch):
     )
     assert not marker.exists()
     assert (avd / f"{name}.avd" / "config.ini").is_file()
+
+
+def test_defaults_follow_the_app_dir():
+    """A frozen build must install under its own writable dir, not the repo."""
+    from pathlib import Path
+
+    from src.app_paths import APP_DIR
+
+    assert setup_android.PROJECT == Path(APP_DIR)
+    assert setup_android.DEFAULT_SDK == Path(APP_DIR) / "android-sdk"
+    assert setup_android.DEFAULT_AVD == Path(APP_DIR) / "android-avd"
+    args = setup_android.build_parser().parse_args([])
+    assert args.sdk_root == str(setup_android.DEFAULT_SDK)
+    assert args.avd_home == str(setup_android.DEFAULT_AVD)
+
+
+def test_log_sink_replaces_stdout(tmp_path, capsys):
+    lines = []
+    setup_android.set_log_sink(lines.append)
+    try:
+        setup_android.log("progress 1")
+        setup_android.log("progress 2")
+    finally:
+        setup_android.set_log_sink(None)
+    assert lines == ["progress 1", "progress 2"]
+    assert capsys.readouterr().out == ""
+    setup_android.log("back to stdout")
+    assert capsys.readouterr().out.strip() == "back to stdout"
+
+
+def test_check_runs_through_log_sink_without_touching_stdout(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(setup_android, "find_existing_java", lambda: (None, 17))
+    lines = []
+    setup_android.set_log_sink(lines.append)
+    try:
+        code = setup_android.main(
+            ["--check", "--no-avd", "--sdk-root", str(tmp_path / "sdk"),
+             "--avd-home", str(tmp_path / "avd")]
+        )
+    finally:
+        setup_android.set_log_sink(None)
+    assert code == 1  # nothing installed yet
+    assert any(line.startswith("SDK:") for line in lines)
+    assert capsys.readouterr().out == ""
+
+
+def test_cli_wrapper_still_works_for_source_checkouts():
+    """install_android.sh/.bat execute this shim; it must stay runnable."""
+    import subprocess
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    script = os.path.join(root, "scripts", "setup_android.py")
+    assert os.path.isfile(script)
+    proc = subprocess.run(
+        [sys.executable, script, "--check", "--no-avd",
+         "--sdk-root", os.path.join(root, ".build", "no-sdk"),
+         "--avd-home", os.path.join(root, ".build", "no-avd")],
+        capture_output=True, text=True, timeout=120,
+    )
+    assert proc.returncode == 1
+    assert "SDK:" in proc.stdout and "Java:" in proc.stdout
+
+
+def test_setup_hint_matches_the_build(monkeypatch):
+    """A frozen build has no install_android.*, so the hint must not name it."""
+    import src.app_paths as app_paths
+
+    monkeypatch.setattr(app_paths, "is_frozen", lambda: False)
+    assert "install_android" in app_paths.android_setup_hint()
+
+    monkeypatch.setattr(app_paths, "is_frozen", lambda: True)
+    hint = app_paths.android_setup_hint()
+    assert "安装本地 AVD" in hint and "install_android" not in hint
