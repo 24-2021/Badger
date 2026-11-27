@@ -79,6 +79,11 @@ BUILTIN_RULES: List[Rule] = [
     Rule("Telegram Bot Token", r"(?<!\d)\d{8,10}:AA[A-Za-z0-9_-]{30,}", "high", "Telegram Bot Token"),
     Rule("微信 AppSecret", r'(?i)(?:wx|weixin|wechat)[A-Za-z_]{0,20}secret\s*[:=]\s*["\']?([0-9a-f]{32})(?![0-9a-f])', "high", "微信开放平台 AppSecret"),
     Rule("Azure 存储密钥", r"AccountKey=[A-Za-z0-9+/]{60,}={0,2}", "critical", "Azure Storage AccountKey"),
+    Rule("Basic 认证头", r'(?i)\bAuthorization\b["\']?\s*[:=,(]\s*["\']?Basic\s+([A-Za-z0-9+/]{12,}={0,2})', "high", "HTTP Basic 认证凭据（base64 的 user:pass）"),
+    Rule("Mailgun Key", r"\bkey-[0-9a-f]{32}\b", "high", "Mailgun API Key"),
+    Rule("Mapbox Token", r"\b[ps]k\.eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{16,}", "high", "Mapbox 访问令牌"),
+    Rule("字符串内键值凭据", r'(?i)"[^"\n]{0,20}(?:password|passwd|pwd|secret|api_?key|access_?key|token)[A-Za-z_]{0,10}=([^"&\s]{6,120})"', "high", "字符串常量中的 key=value 凭据（smali/URL 片段）"),
+    Rule("属性文件凭据", r'(?im)^\s*[\w.-]{0,40}(?:password|passwd|pwd|secret|api[_.-]?key|access[_.-]?key|private[_.-]?key|token)[\w.-]{0,20}\s*[:=]\s*([^\s"\'#;()<>{}][^\s#;()<>{}"\']{5,119})\s*$', "high", ".properties/.yml 中的明文密码或密钥"),
     Rule("Firebase 地址", r"https://[a-z0-9\-]+\.firebaseio\.com", "medium", "Firebase Realtime Database"),
     Rule("身份证号", r"\b[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b", "medium", "中国居民身份证号"),
     Rule("内网地址", r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b", "medium", "硬编码内网 IP"),
@@ -144,7 +149,22 @@ _PLACEHOLDER_RE = re.compile(
 _TEST_PHONES = {"13800138000", "13800000000", "13900000000", "10000000000"}
 
 # Newer value-capturing rules share the placeholder filter with the original ones.
-_EXTRA_SECRET_RULES = {"JSON 凭据字段", "驼峰命名密钥", "XML 凭据资源", "微信 AppSecret"}
+_EXTRA_SECRET_RULES = {
+    "JSON 凭据字段", "驼峰命名密钥", "XML 凭据资源", "微信 AppSecret",
+    "字符串内键值凭据", "属性文件凭据", "Basic 认证头",
+}
+# `1.2.3.4` right after these words is a version string, not an address.
+_VERSION_CONTEXT_RE = re.compile(r'(?i)(?:\bv(?:er\w*)?|version\w*|sdk\w*|build\w*|release\w*|oid)\s*[:=(,]?\s*["\']?v?$')
+_IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z_.]*")
+
+
+def _looks_like_version(match: "re.Match[str]") -> bool:
+    line = match.string
+    before = line[: match.start()]
+    after = line[match.end():]
+    if re.search(r"\d\.$", before) or re.match(r"\.\d", after):
+        return True  # part of a longer dotted number such as an OID or 5-part version
+    return bool(_VERSION_CONTEXT_RE.search(before[-40:]))
 # Header/field names that show up as the *value* of a constant called TOKEN, PASSWORD, ...
 _NON_SECRET_VALUES = {
     "authorization", "bearer", "token", "password", "passwd", "secret", "apikey", "api_key",
@@ -372,6 +392,10 @@ def _accepted_value(rule_name: str, match: "re.Match[str]") -> Optional[str]:
         return None
     if rule_name == "IPv4" and (_is_boring_ip(value) or _is_private_ip(value)):
         return None
+    if rule_name == "IPv4" and _looks_like_version(match):
+        return None
+    if rule_name == "属性文件凭据" and _IDENTIFIER_RE.fullmatch(secret):
+        return None  # `password = getPassword` style references, not literals
     if rule_name == "中国手机号" and _is_known_phone(value):
         return None
     if len(value) > 300:
