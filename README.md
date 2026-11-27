@@ -16,8 +16,10 @@
 - 新增 **流量审计**：明文 HTTP、密码/令牌/手机号/身份证、Cookie 属性、JWT、sign/nonce/timestamp 完整性候选字段，敏感值默认打码。
 - 新增 **聚合报告**：`security_report` 输出 `analysis/<包名>/security_report.md` 与 `.json`，包含覆盖矩阵、按级别发现、证据、限制与未测项。
 - 新增 skill `skills/android-client-security/SKILL.md`：把 PDF 2.1–2.10 映射到 Badger GUI + MCP 调用和证据要求。
+- 新增 **MCP 控制台**：MCP 卡片下方实时显示握手与每次工具调用（`src/mcp_log.py` 统一 `-> 工具 参数` / `<- 工具 ok 耗时 大小` 格式与级别），HTTP 服务 stderr 落盘 `analysis/mcp_server.log`，支持清空与打开日志。
+- 贡献者新增 [0xAmoxicillin](https://github.com/0xAmoxicillin)（macOS 构建与 MCP 源码读取修正，PR #1）。
 - 统一版本号为 `1.3.1`：GUI、MCP `serverInfo`、`automation.status()`、`pyproject.toml`、打包信息。
-- 测试由 131 个增至 **140 个**，新增清单合并、合成 APK/Manifest、二进制 AXML、源码规则、流量脱敏与完整性候选、设备权限/logcat、报告落盘与 MCP 工具调用。
+- 测试由 131 个增至 **155 个**，新增清单合并、合成 APK/Manifest、二进制 AXML、源码规则、流量脱敏与完整性候选、设备权限/logcat、报告落盘与 MCP 工具调用、MCP 控制台日志。
 
 ### v1.3.0
 
@@ -891,6 +893,19 @@ curl -N http://127.0.0.1:8765/sse
 | **复制 HTTP 配置** | 生成当前实际端口的 `{"url": "..."}` JSON | Cursor/Cline 的 Remote/HTTP 模式 |
 | **复制命令** | 复制 `"<python>" "<mcp_server.py>"` | 终端手工启动、排查客户端拉起失败 |
 
+MCP 卡片下方是 **MCP 控制台**：后台服务的 stderr 写入 `analysis/mcp_server.log`，
+控制台按行增量读取并着色，AI 每次调用都会出现一对记录：
+
+```
+10:23:41 [MCP] initialize cline 3.0 protocol=2024-11-05
+10:23:41 [MCP] tools/list -> 51 tools
+10:23:44 [MCP] -> app_list {"include_system": false}
+10:23:44 [MCP] <- app_list ok 812ms 2431B
+```
+
+失败/异常行标红，`清空` 只清界面、`打开日志` 用系统默认程序打开完整日志。
+stdio 模式由客户端拉起进程，日志在客户端自己的 MCP 日志里，不进这个控制台。
+
 ### 配置后的验证清单
 
 1. 在终端运行 GUI 复制的「启动命令」并在末尾加 `--version`，应输出 `Badger MCP 1.3.1`。
@@ -1052,6 +1067,7 @@ Badger/
 │   ├── emulator.py      # AVD 与第三方模拟器
 │   ├── mumu.py          # MuMu 15 CLI、动态 ADB 端口、连接
 │   ├── mcp_server.py    # 51 个 MCP 工具、stdio 与 HTTP/SSE
+│   ├── mcp_log.py       # MCP 活动日志：行格式、级别映射、stderr 输出
 │   ├── frida_manager.py # Frida 会话/脚本生命周期
 │   ├── hook_catalog.py  # Hook 脚本元数据
 │   ├── apk_analysis.py  # 拉取、jadx、规则扫描、报告
@@ -1111,6 +1127,11 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - `Attach` 依赖目标进程可见且允许 ptrace；MuMu 本地化进程名已回退到应用表 PID，但应用反调试仍可能导致附加失败，建议改用 Spawn。
 - 仓库不提交 Android 系统镜像；`install_android.bat --check` 可检查，一键脚本把 JDK/SDK/emulator/system image 下载到 `android-sdk/`。x86_64 AVD 需要 BIOS 开启虚拟化。
 - MCP 的 `adb_shell` 能力较强，请只在授权设备上使用；服务本身不做权限沙箱。
+
+## 贡献者
+
+- [24-2021](https://github.com/24-2021)：项目作者，Android 实验室、Frida 集成、GUI、MCP 与安全审计。
+- [0xAmoxicillin](https://github.com/0xAmoxicillin)：macOS 构建支持（`.app` 打包、Homebrew `adb`、按平台下载 JRE）与 MCP 源码读取修正（PR #1）。
 
 ## 参考项目与资料
 

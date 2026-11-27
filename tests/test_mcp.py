@@ -290,3 +290,66 @@ def test_mcp_security_checklist_tool():
     payload = json.loads(responses[1]["result"]["content"][0]["text"])
     assert payload["total"] == 41
     assert all(item["status"] == "not_tested" for item in payload["items"])
+
+
+def test_mcp_tool_calls_are_traced_on_stderr():
+    responses, stderr = _run_mcp(
+        [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "pytest", "version": "1"},
+                },
+            },
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "crypto_transform",
+                    "arguments": {
+                        "data": "00112233445566778899aabbccddeeff",
+                        "action": "encrypt",
+                        "algorithm": "AES",
+                        "mode": "ECB",
+                        "padding": "none",
+                        "key": "000102030405060708090a0b0c0d0e0f",
+                        "key_format": "hex",
+                        "input_format": "hex",
+                        "output_format": "hex",
+                    },
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {"name": "no_such_tool", "arguments": {}},
+            },
+        ]
+    )
+    assert len(responses) == 4, (responses, stderr)
+    assert "[mcp] initialize pytest 1" in stderr
+    assert "[mcp] tools/list -> 51 tools" in stderr
+    assert "[mcp] -> crypto_transform" in stderr
+    ok_line = [line for line in stderr.splitlines() if line.startswith("[mcp] <- crypto_transform ok")]
+    assert ok_line, stderr
+    assert "ms" in ok_line[0] and "B" in ok_line[0]
+    assert "[mcp] <- no_such_tool error" in stderr
+
+
+def test_mcp_log_line_format_and_levels():
+    from src.mcp_log import level_of, strip_prefix
+
+    assert strip_prefix("[mcp] -> app_list {}") == "-> app_list {}"
+    assert strip_prefix("plain line") == "plain line"
+    assert strip_prefix("[mcp]") == ""
+    assert level_of("<- app_list ok 12ms 3B") == "info"
+    assert level_of("Traceback (most recent call last):") == "error"
+    assert level_of("failed to connect") == "error"
+    assert level_of("warning: deprecated option") == "warning"

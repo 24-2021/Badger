@@ -511,3 +511,65 @@ def test_install_local_avd_runs_in_app_and_streams_logs(monkeypatch, tmp_path):
     finally:
         window.close()
         app.processEvents()
+
+
+def test_mcp_console_tails_the_server_log(monkeypatch, tmp_path):
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / "gui_config.json"))
+    monkeypatch.setattr(gui.App, "_refresh_devices", lambda self, persist=True: None)
+    app = QApplication.instance() or QApplication([])
+    window = gui.App()
+    try:
+        window._device_timer.stop()
+        log_path = tmp_path / "mcp_server.log"
+        window._mcp_log_path = str(log_path)
+        window._mcp_console.clear_all()
+        window._mcp_console_offset = 0
+        window._mcp_console_pending = ""
+
+        log_path.write_text(
+            "[mcp] initialize pytest 1 protocol=2024-11-05\n"
+            "[mcp] -> system_status {}\n"
+            "[mcp] <- system_status ok 4ms 132B\n",
+            encoding="utf-8",
+        )
+        window._pump_mcp_console()
+        text = window._mcp_console.records_text()
+        assert "initialize pytest 1" in text
+        assert "system_status ok 4ms 132B" in text
+        assert "[mcp]" not in text
+
+        window._pump_mcp_console()
+        assert window._mcp_console.records_text() == text
+
+        with open(log_path, "a", encoding="utf-8") as handle:
+            handle.write("Traceback (most recent call last):\n")
+        window._pump_mcp_console()
+        assert "Traceback" in window._mcp_console.records_text()
+        assert window._mcp_console._records[-1][1] == "error"
+
+        # A restart reopens the log with "w"; the shorter file must be read again.
+        log_path.write_text("[mcp] initialize cline 2\n", encoding="utf-8")
+        window._pump_mcp_console()
+        assert "initialize cline 2" in window._mcp_console.records_text()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_mcp_console_sits_right_under_the_mcp_card(monkeypatch, tmp_path):
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / "gui_config.json"))
+    monkeypatch.setattr(gui.App, "_refresh_devices", lambda self, persist=True: None)
+    app = QApplication.instance() or QApplication([])
+    window = gui.App()
+    try:
+        window._device_timer.stop()
+        window._show("auto")
+        assert window._authors_label.text() == "by 24 & 0xAmoxicillin"
+        console_card = window._mcp_console.parentWidget()
+        page_layout = console_card.parentWidget().layout()
+        assert page_layout.indexOf(console_card) == page_layout.indexOf(window._auto_tools.parentWidget()) + 1
+        assert window._mcp_console.isVisibleTo(console_card)
+        assert window._mcp_console.minimumHeight() == 110
+    finally:
+        window.close()
+        app.processEvents()

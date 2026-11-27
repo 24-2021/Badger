@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, urlparse
 from src.automation import AutomationError, AutomationSession, MAX_TOOL_TEXT
 from src.crypto_tools import analyze_payload, transform_payload
 from src.emulator import external_emulator_addresses
+from src.mcp_log import call_finished, call_started, emit
 from src.security_audit import (
     audit_apk,
     audit_device,
@@ -741,6 +742,11 @@ class McpServer:
         params = request.get("params") or {}
         if method == "initialize":
             self._initialized = True
+            client = params.get("clientInfo") or {}
+            emit(
+                f"initialize {client.get('name', 'client')} {client.get('version', '')} "
+                f"protocol={params.get('protocolVersion', '?')}"
+            )
             self._write(
                 {
                     "jsonrpc": "2.0",
@@ -760,6 +766,7 @@ class McpServer:
             self._write({"jsonrpc": "2.0", "id": msg_id, "result": {}})
             return
         if method == "tools/list":
+            emit(f"tools/list -> {len(TOOLS)} tools")
             self._write({"jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOLS}})
             return
         if method == "resources/list":
@@ -771,8 +778,11 @@ class McpServer:
         if method == "tools/call":
             name = str(params.get("name", ""))
             args = params.get("arguments") or {}
+            started = call_started(name, args)
             if not isinstance(args, dict):
-                self._tool_result(msg_id, {"error": "arguments 必须是对象"}, True)
+                payload = {"error": "arguments 必须是对象"}
+                self._tool_result(msg_id, payload, True)
+                call_finished(name, started, payload, True)
                 return
             try:
                 payload = self.client.dispatch(name, args)
@@ -796,11 +806,15 @@ class McpServer:
                             "result": {"content": content, "structuredContent": payload, "isError": False},
                         }
                     )
+                    call_finished(name, started, payload)
                     return
                 self._tool_result(msg_id, payload)
+                call_finished(name, started, payload)
             except Exception as exc:
                 message = str(exc) or type(exc).__name__
-                self._tool_result(msg_id, {"error": message, "tool": name}, True)
+                payload = {"error": message, "tool": name}
+                self._tool_result(msg_id, payload, True)
+                call_finished(name, started, payload, True)
             return
         if msg_id is None:
             return
