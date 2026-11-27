@@ -4,69 +4,7 @@
 
 > 仅用于已获得明确授权的应用与设备。请勿用于未授权的渗透、破解或数据获取。
 
-## 更新记录
 
-### v1.3.1
-
-- 新增 **Android 客户端安全检测**：`src/security_audit.py` 按 `安卓安全测试/Android客户端安全.pdf` 的 2.1–2.10 检测项输出 41 项清单，`pass` 只由证据得出，未执行/无法访问的项保持 `manual` / `not_tested`。
-- 新增 6 个 MCP 工具：`security_checklist`、`apk_security_audit`、`source_security_audit`、`device_security_audit`、`traffic_security_audit`、`security_report`；工具数由 **45 个增至 51 个**。
-- 新增 **APK 静态审计**：纯标准库解析二进制 `AndroidManifest.xml`，检查导出组件、debuggable/allowBackup、明文 HTTP、V1/V2/V3 签名与 Janus、Native 栈保护、证书/私钥、加固/第三方 SDK 线索。
-- 新增 **源码审计**：扫描 jadx 源码中的硬编码密钥/IV、AES-ECB/DES、TrustManager、HostnameVerifier、WebView SSL、HTTP/测试地址、日志泄露、SQL 拼接、动态广播和全局文件权限。
-- 新增 **运行时只读审计**：root/模拟器环境、包 flags、`/data/data` 权限、SharedPreferences/SQLite 敏感字段、logcat 泄露；不启动组件、不修改数据。
-- 新增 **流量审计**：明文 HTTP、密码/令牌/手机号/身份证、Cookie 属性、JWT、sign/nonce/timestamp 完整性候选字段，敏感值默认打码。
-- 新增 **聚合报告**：`security_report` 输出 `analysis/<包名>/security_report.md` 与 `.json`，包含覆盖矩阵、按级别发现、证据、限制与未测项。
-- 新增 skill `skills/android-client-security/SKILL.md`：把 PDF 2.1–2.10 映射到 Badger GUI + MCP 调用和证据要求。
-- 新增 **MCP 日志页**：左侧导航「运行日志」之后的独立模块，实时显示握手与每次工具调用（`src/mcp_log.py` 统一 `-> 工具 参数` / `<- 工具 ok 耗时 大小` 格式与级别）；`mcp_server` 无论被 GUI 还是 AI 客户端拉起都写入 `analysis/mcp.log`，支持清空与打开日志/进程输出。
-- 贡献者新增 [0xAmoxicillin](https://github.com/0xAmoxicillin)（macOS 构建与 MCP 源码读取修正，PR #1）。
-- 统一版本号为 `1.3.1`：GUI、MCP `serverInfo`、`automation.status()`、`pyproject.toml`、打包信息。
-- 测试由 131 个增至 **156 个**，新增清单合并、合成 APK/Manifest、二进制 AXML、源码规则、流量脱敏与完整性候选、设备权限/logcat、报告落盘与 MCP 工具调用、MCP 日志页。
-
-### v1.3.0
-
-- 新增 **请求/响应解密与编码分析**：捕获页「解密 / 解码」弹窗自动识别 Base64、hex、URL、gzip/zlib、JWT 并递归解码；检测 JSON/表单中的高熵字段、AES 分组对齐与哈希长度提示。分析在本地完成，不上传数据。
-- 新增 **AES/DES/3DES/RC4/XOR/RSA 加解密**：AES 支持 CBC/ECB/CTR/CFB/OFB/GCM，DES/3DES 支持 CBC/ECB/CFB/OFB；支持 hex、Base64、UTF-8 密钥与 IV，PKCS7/zero/无填充，GCM tag/AAD，以及 RSA OAEP-SHA256、OAEP-SHA1、PKCS1v15。密钥/IV 可手动输入，也可从 Frida `Crypto` 事件一键填入。
-- `crypto_trace.js` 改为结构化事件：记录 `Cipher.init/update/doFinal/getTag/updateAAD`、`SecretKeySpec`、`IvParameterSpec`、`GCMParameterSpec`、`KeyGenerator.generateKey`、`MessageDigest`、`Mac`、`Signature` 与 PBE 参数；密钥/IV 与数据按上限截断，避免事件洪泛。
-- MCP 新增 `crypto_analyze` / `crypto_transform`，工具数由 43 个增至 **45 个**。
-- 新增依赖 `pycryptodome`；Windows exe 已加入 Crypto 相关 hidden imports，源码启动与冻结版均可用。
-- 测试由 118 个增至 **131 个**，新增 AES NIST 向量、GCM、JWT/编码链、密钥格式、RSA 往返、MCP 工具调用与 GUI 解密弹窗。
-
-### v1.2.0
-
-- **项目更名为 Badger**：GUI、MCP、包名、证书、AVD、临时目录、JADX 启动器、Hook 注释与报告标题统一使用新名称；升级后需重新安装一次代理/手动 CA，旧 AVD 名称不再作为默认值。
-- 新增 **Windows 单文件 exe**：`Badger-v1.2.0-win64.exe` 内置 Hook、adb、frida-server 与绿色图标，无需 Python；同一份源码仍可用 `python main.py` / `start_gui.bat` 启动，功能与 exe 一致。
-- **主题升级**：深色主题改为纯黑背景与中性灰层级，主色由绿色调整为蓝色，覆盖按钮、导航、链接、输入框焦点与选中态；浅色主题同步切换蓝色，状态色仍保留绿/黄/红语义。
-- 修复 **spawn 前同时注入多个 Hook 脚本导致目标进程秒崩**：Frida 16.x 在 Android 15 上会让多个脚本的 `Java.perform` 递归压爆 Java 桥栈。Spawn 与 Attach 现在都把本次选中的脚本合并到同一个 `badger-hooks` 运行时；会话中再注入第二个脚本时会卸载旧脚本、重建合并源码，单脚本会话也会迁移到该运行时。逐脚本卸载/重载仍会更新这个合并运行时，界面状态列与运行日志保持同步。
-- 修复 Frida 会话断开后管理器仍显示“已附加”的问题；断线后可重新启动会话。
-- 修复 **Attach 模式在 MuMu 上按包名找不到进程**：部分模拟器把进程名上报为应用标签（如“高德地图”），现在从 `enumerate_applications()` 的 `identifier` 回退解析 PID；Attach 超时会提示改用 Spawn。
-- 修复 **SharedPreferences 读取钩子导致高德启动 SIGSEGV**：写入钩子立即挂载，读取钩子延后 6 秒挂载，避开启动期原生网络线程竞态；实测高德 Spawn 稳定 30 秒、Attach 稳定 12 秒。
-- 新增 **HTTP/HTTPS MITM 代理**：纯 Python X.509 证书链，无 `cryptography` 依赖；`adb reverse` + 全局代理 + 临时系统 CA 挂载，实测捕获高德 25/25 个 HTTPS 请求；GUI 与 MCP 均支持启动/停止/端点/HAR。
-- 新增 **API 捕获二级代理**：默认关闭，可把 Badger 解密后的请求转发到 Burp/Yakit 等上游 HTTP 代理；HTTP 使用 absolute-form，HTTPS 使用 `CONNECT` + TLS，并跳过上游证书校验以兼容 MITM CA。GUI 勾选即可启用，MCP `proxy_start` 支持 `upstream_host` / `upstream_port`。
-- **API 捕获详情改为 Burp 风格**：请求包、响应包按起始行 + 头部 + 空行 + Body 展示；请求行归一化为 origin-form，缺失 `Host` 自动补全，隐藏代理专用头；原头部与 Body 仍保留在「字段详情」。
-- 新增 **一键安装 Burp/Yakit CA**：侧边栏「证书安装」或控制台「安装证书」支持 PEM、CRT、CER、DER 与 PEM 证书包，自动推送到模拟器并合并挂载到 `/system` 与 Android 14+ 的 APEX 信任库；无 root 时回退用户证书库并提示限制。停止代理只卸载 Badger 临时 CA，手动证书继续保留。
-- 新增 **控制台主动连接 ADB**：填写 `主机:端口` 后点「连接 ADB」，自动轮询到设备真正 `device` 后刷新并选中；地址会记住，下次启动可直接复用。
-- 修复 **应用管理刷新按钮在调试会话运行中被禁用**：现在可在会话运行期间刷新/加载应用列表；加载中会禁用按钮并显示「刷新中… / 加载中…」。
-- 新增 **MCP 反编译源码审计**：`analysis_packages/files/read/search/findings`，带路径越界防护、行号范围、正则上下文与大小上限。
-- 新增 **脱壳 DEX 反编译合并**：APK 分析会把 `dex_dump/*.dex` 反编译到 `jadx_dex/`，再合并进 `jadx/sources`；同名类优先运行时脱壳版本，资源仍取 base APK；新增/覆盖 `.java` 数写入报告与 MCP 返回值。
-- **安装脚本按公网地区选源**：创建项目内 `android-sdk/`、`android-avd/`；中国大陆自动使用腾讯云 Android SDK/清华 TUNA JDK 镜像，其他地区或检测失败使用 Google/Adoptium 官方源，镜像失败自动回退；支持 `--region CN` 覆盖检测。
-- MCP 工具由 33 个增至 **43 个**；测试由 76 个增至 **118 个**，覆盖代理 HTTP/HTTPS 抓包、二级代理链与 HAR、CA 证书解析/安装/CA 轮换、源码索引、脱壳 DEX 多输入反编译与源码合并、Frida Attach PID 回退、主动 ADB 连接与延迟注册、安装源地区选择与回退等。
-- 统一版本号为 `1.2.0`：GUI 侧边栏、MCP `serverInfo`、`automation.status()` 与 `pyproject.toml`。
-- 文档：新增完整使用流程与 12 张真实界面截图；补齐 Claude Desktop、Cursor、Cline、VS Code 与 HTTP/SSE 的 MCP 配置、自检方法、故障排查和安全边界。
-
-### v1.1.0
-
-- 新增 **AI 自动化 / MCP** 页面：复制 MCP 启动命令/客户端 JSON，真实启动 stdio 子进程做 `initialize` + `tools/list` 自检，查看项目内 adb、Frida 与 frida-server 状态。
-- 新增 `install.bat` / `install.sh` 一键安装（虚拟环境 + 项目内 Android SDK/AVD）与 `install_android.bat` / `install_android.sh` 只装模拟器环境。
-- 项目内新增 `android-sdk/`、`android-avd/` 本地环境；GUI 与 MCP 自动注入 `ANDROID_SDK_ROOT`、`ANDROID_HOME`、`ANDROID_AVD_HOME`。
-- 新增无第三方依赖的 MCP 服务 `mcp_server.py`，支持 stdio 与 HTTP/SSE，向 Claude Desktop / Cursor / Cline 暴露 33 个工具；GUI 可一键启动/停止本机 HTTP 服务。
-- 新增 MuMu 15 联动：通过 `mumu-cli info` 读取动态 ADB 端口，启动/连接并自动选中设备。
-- 新增本地 JADX：GUI「下载到项目」把 JADX 1.5.7 + JRE 17 安装到 `tools/`，不依赖系统 Java。
-- APK 分析新增「保存源码」：反编译完成后一键把完整 jadx 输出（`.java`、资源和清单）复制到用户选择的位置，重名目录自动追加序号。
-- 新增 `src/automation.py`：设备选择、应用安装/启动、Frida 会话、HTTP 捕获游标、Logcat 游标、UI 自动化、截图、APK 分析统一封装。
-- 新增 `src/emulator.py`：查找 Android SDK emulator、列出/启动/等待/停止 AVD，以及 MuMu、LDPlayer、Nox、BlueStacks 的 `adb connect` 地址。
-- 项目内自带 Windows `adb`（`platform-tools/`）与 frida-server 16.5.6 资产（`tools/frida-server/`，x86_64 / arm64）；运行时按设备 ABI 解压并推送。
-- 新增 `start_gui.bat` / `start_mcp.bat`，优先使用项目内 `.venv`。
-- 新增项目根目录 `adb.cmd`，启动脚本会把 `platform-tools` 加入 `PATH`；项目内路径配置保存为相对路径。
-- 测试覆盖 MCP JSON-RPC（stdio/HTTP）、MuMu 动态端口、jadx 部分反编译、源码导出、模拟器解析/本地 SDK 发现、自动化缓冲区、Frida 部署、应用启动回退、路径配置与 GUI 9 页构建（v1.1.0 为 76 个）。
 
 ## 功能
 
@@ -412,7 +350,7 @@ Java 桥栈。会话建立后手动注入第二个脚本时，程序先卸载旧
 ![MCP HTTP 服务与自检](docs/screenshots/07-mcp.png)
 
 1. 进入「AI 自动化」页。「MCP 自检」会真实启动 `mcp_server.py` stdio 子进程，完成
-   `initialize` + `tools/list`，确认协议版本和 51 个工具。
+   `initialize` + `tools/list`，确认协议版本和 55 个工具。
 2. 需要让 Cursor、Cline 等客户端共享同一个服务时，点击「一键启动 MCP」；GUI 会优先在
    `127.0.0.1:8765` 起 HTTP 服务，端口被占用时自动顺延。截图展示的是默认 `8765`；配置和
    调用必须以状态栏/复制出的实际 URL 为准。
@@ -552,7 +490,7 @@ GUI「API 捕获」页填写端口（默认 8899）后点击 **开始代理**；
 
 「二级代理」默认关闭。开启后 Badger 先完成客户端侧 MITM 解密，再把明文请求转发给 Burp/Yakit：HTTP 使用 absolute-form 请求行，HTTPS 先向上游发送 `CONNECT host:port`，再在隧道内建立 TLS。上游代理通常会用自己的 CA 二次 MITM，因此 Badger 对上游这一跳不校验证书；`proxy_status` 的 `upstream_proxy` 返回是否启用及地址。
 
-抓到的记录包含 `method`、`url`、`host`、`status`、`ms`、请求/响应头与 Body；`proxy_endpoints` 按 host+path 聚合，`proxy_export_har` 导出 HAR 1.2。通过「证书安装」页或「控制台 → 安装证书」上传的 Burp/Yakit CA 保存在 `/data/local/tmp/badger-user-certs`，每次重建信任库时与代理 CA 合并。停止代理只卸载代理 CA，手动证书继续挂载；设备重启后挂载失效，需重新安装。`proxy_stop` 会清空全局代理、移除 reverse，并在没有手动证书时卸载 bind mount 与清理暂存目录。
+抓到的记录包含 `method`、`url`、`host`、`status`、`ms`、请求/响应头与 Body；`proxy_endpoints` 按 host+path 聚合，`proxy_export_har` 导出 HAR 1.2。AI 客户端可直接用 `traffic_search` 过滤流量、`traffic_get` 取完整包、`http_replay` 改包重放、`http_send` 直发验证，这些请求同样进入本机表格与 HAR（详见 [AI 主动发包与重放](#ai-主动发包与重放)）。通过「证书安装」页或「控制台 → 安装证书」上传的 Burp/Yakit CA 保存在 `/data/local/tmp/badger-user-certs`，每次重建信任库时与代理 CA 合并。停止代理只卸载代理 CA，手动证书继续挂载；设备重启后挂载失效，需重新安装。`proxy_stop` 会清空全局代理、移除 reverse，并在没有手动证书时卸载 bind mount 与清理暂存目录。
 
 > 仅对已授权设备/应用使用。无 root 的模拟器只能写入用户 CA，Android 14+ 目标可能仍不信任；此时需 root 或改用 Frida 绕过。
 
@@ -651,7 +589,7 @@ adb connect 127.0.0.1:62001    # Nox
 ## MCP（AI 自动化）
 
 `mcp_server.py` 是**无额外 MCP SDK 依赖**的 JSON-RPC 服务，协议版本 `2024-11-05`，
-向客户端暴露 **51 个工具**，同时支持 stdio 与 HTTP/SSE。stdio 与 HTTP 在代码层固定为
+向客户端暴露 **55 个工具**，同时支持 stdio 与 HTTP/SSE。stdio 与 HTTP 在代码层固定为
 UTF-8，不依赖 Windows 代码页或 `PYTHONIOENCODING`。
 
 ### 选择 stdio 还是 HTTP/SSE
@@ -681,7 +619,7 @@ start_mcp.bat --version
 预期输出：
 
 ```text
-Badger MCP 1.3.1
+Badger MCP 1.3.2
 ```
 
 再确认 Frida 绑定可用：
@@ -720,7 +658,7 @@ macOS 把 `command` 改为项目内的 `.../.venv/bin/python`，其余结构相�
 自身已固定 UTF-8。
 
 保存后从开始菜单/托盘彻底重启 Claude Desktop，再在对话工具列表里确认出现 `Badger`
-和 51 个工具。GUI「AI 自动化」页的「复制客户端配置」生成的 JSON 与本例结构一致，可直接
+和 55 个工具。GUI「AI 自动化」页的「复制客户端配置」生成的 JSON 与本例结构一致，可直接
 替换其中的绝对路径使用。
 
 ### Cursor 配置
@@ -850,7 +788,7 @@ curl -s http://127.0.0.1:8765/health
 预期返回（字段顺序可能不同）：
 
 ```json
-{"ok":true,"server":"Badger","version":"1.3.1","protocol":"2024-11-05","transport":"http","tools":51}
+{"ok":true,"server":"Badger","version":"1.3.2","protocol":"2024-11-05","transport":"http","tools":55}
 ```
 
 手工验证 `initialize`、`tools/list` 和 `system_status`（Git Bash / WSL / macOS / Linux）：
@@ -887,8 +825,8 @@ curl -N http://127.0.0.1:8765/sse
 
 | 按钮 | 实际行为 | 适用场景 |
 |---|---|---|
-| **MCP 自检** | 启动真实 stdio 子进程，执行 `initialize` + `tools/list`，随后退出 | 验证 Python、脚本路径和 51 个工具，不常驻 |
-| **一键启动 MCP** | 后台启动 `mcp_server.py --http`，状态变为 `HTTP 运行中 · 51 个工具` | Cursor/Cline/脚本共享服务；关闭 GUI 即结束 |
+| **MCP 自检** | 启动真实 stdio 子进程，执行 `initialize` + `tools/list`，随后退出 | 验证 Python、脚本路径和 55 个工具，不常驻 |
+| **一键启动 MCP** | 后台启动 `mcp_server.py --http`，状态变为 `HTTP 运行中 · 55 个工具` | Cursor/Cline/脚本共享服务；关闭 GUI 即结束 |
 | **复制客户端配置** | 生成 `mcpServers` + `command`/`args` 的 stdio JSON | Claude Desktop、Cline、Cursor 的 stdio 模式 |
 | **复制 HTTP 配置** | 生成当前实际端口的 `{"url": "..."}` JSON | Cursor/Cline 的 Remote/HTTP 模式 |
 | **复制命令** | 复制 `"<python>" "<mcp_server.py>"` | 终端手工启动、排查客户端拉起失败 |
@@ -908,9 +846,9 @@ MCP 的活动记录在**左侧「MCP 日志」模块**（「运行日志」之�
 
 ### 配置后的验证清单
 
-1. 在终端运行 GUI 复制的「启动命令」并在末尾加 `--version`，应输出 `Badger MCP 1.3.1`。
-2. GUI 点「MCP 自检」，应提示 `自检通过 · 51 个工具`，协议为 `2024-11-05`。
-3. HTTP 模式访问 `/health`，`tools` 必须是 `51`，`transport` 是 `http`。
+1. 在终端运行 GUI 复制的「启动命令」并在末尾加 `--version`，应输出 `Badger MCP 1.3.2`。
+2. GUI 点「MCP 自检」，应提示 `自检通过 · 55 个工具`，协议为 `2024-11-05`。
+3. HTTP 模式访问 `/health`，`tools` 必须是 `55`，`transport` 是 `http`。
 4. 客户端里调用 `system_status`，确认 `adb_online`、`frida_version`、`devices` 与
    `adb_error` 符合预期。
 5. 再调用 `adb_devices` 或 `app_list`。若这里失败，先修设备/adb，不要怀疑 MCP 握手。
@@ -930,7 +868,7 @@ MCP 的活动记录在**左侧「MCP 日志」模块**（「运行日志」之�
 | HTTP 404 | 路径写成 `/`、`/api` 或 SSE/Streamable 混用 | POST 用 `/mcp`；SSE 用 `/sse` 或 `GET /mcp` |
 | HTTP 403 `origin not allowed` | 客户端带了非本机 `Origin`，或从局域网访问 | 使用 `localhost`/`127.0.0.1`；不要绑定 `0.0.0.0` |
 | 中文乱码 | 旧终端代码页或客户端未按 UTF-8 解码 | 设置 `PYTHONIOENCODING=utf-8`；Windows 终端可 `chcp 65001`；服务端固定 UTF-8 |
-| `tools/list` 只有旧工具 | 客户端缓存/旧进程仍在运行 | 结束旧 MCP 进程，重启客户端；确认版本 `1.3.1` |
+| `tools/list` 只有旧工具 | 客户端缓存/旧进程仍在运行 | 结束旧 MCP 进程，重启客户端；确认版本 `1.3.2` |
 | `adb devices` 为空 | MCP 进程找不到项目 adb，或设备未授权 | 配置 `--adb` 绝对路径；先在 GUI 里确认设备在线 |
 | `frida-server` 未运行 | 设备无 root、未部署或被杀 | GUI 点「推送并启动 frida-server」；模拟器 `adb root`，真机 `su` |
 | `apk_analyze` 超时 | jadx 大 APK 耗时超过客户端默认超时 | 改用 GUI 分析，或提高客户端工具超时；先「仅拉取 APK」再分析 |
@@ -948,6 +886,7 @@ MCP 的 `adb_shell`、`app_install`、`proxy_start` 能力较强，只在自有�
 | 应用 | `app_list`、`app_details`、`app_install`、`app_launch`、`app_stop` |
 | Frida | `hooks_list`、`frida_server_start`、`frida_session_start`、`frida_script_load`、`frida_session_stop` |
 | 捕获 | `capture_start`、`capture_poll`、`capture_stop` |
+| 流量 / 发包 | `traffic_search`、`traffic_get`、`http_send`、`http_replay` |
 | 代理 | `proxy_start`、`proxy_stop`、`proxy_status`、`proxy_endpoints`、`proxy_export_har` |
 | 日志 | `logcat_start`、`logcat_poll`、`logcat_stop` |
 | APK | `apk_pull`、`apk_analyze` |
@@ -958,6 +897,28 @@ MCP 的 `adb_shell`、`app_install`、`proxy_start` 能力较强，只在自有�
 
 `capture_poll` 与 `logcat_poll` 使用游标：把上次返回的 `cursor` 作为下一次 `after`，避免重复读取。
 
+### AI 主动发包与重放
+
+| 工具 | 参数 | 作用 |
+|---|---|---|
+| `traffic_search` | `host`、`method`、`contains`、`status`、`source`、`after`、`limit` | 过滤代理/Frida/AI 产生的流量，返回 `id`、状态、耗时、来源与 `cursor`，不返回 Body |
+| `traffic_get` | `id` | 取单条完整请求/响应包，可直接交给 `crypto_analyze` / `crypto_transform` |
+| `http_send` | `method`、`url`、`headers`、`body`、`body_base64`、`timeout`、`verify_tls`、`follow_redirects` | 从主机直发原始 HTTP/1.1，自动补 `Host`/`Content-Length`，结果进入捕获缓冲区 |
+| `http_replay` | `id` + `method`/`url`/`headers`/`set_headers`/`remove_headers`/`body` | 按抓到的原始包改包重放，未覆盖的头（Cookie、Authorization）继续沿用 |
+
+`headers` 三种写法都接受：原始 `Name: value` 多行文本、JSON 对象、`[{"name","value"}]` 列表。
+重放结果标记 `source=mcp-replay` 与 `replay_of=<原 id>`；`http_send` 标记 `source=mcp`。
+两者都会 `capture.add`，因此 GUI 表格、`capture_poll`、`traffic_search` 与 HAR 导出都能看到。
+
+```json
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"http_send","arguments":{"method":"POST","url":"https://api.example.com/v1/login","headers":"Content-Type: application/json","body":"{\"user\":\"test\"}"}}}
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"traffic_search","arguments":{"host":"api.example.com","method":"POST","source":"mcp"}}}
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"http_replay","arguments":{"id":1,"set_headers":{"X-User-Id":"2"},"body":"{\"user\":\"admin\"}"}}}
+```
+
+注意：`http_send`/`http_replay` 由主机侧发起，不带设备会话、App 的 UA/证书或客户端签名逻辑；
+需要还原 App 行为时优先用 `http_replay` 并补齐签名头，必要时再回到设备上触发。
+
 ### AI 渗透测试工作流
 
 ```text
@@ -967,6 +928,10 @@ system_status → adb_devices
 → capture_start(package, mode="spawn")
 → 用户操作 App 触发 API；或 ui_dump / ui_tap / ui_text 驱动
 → capture_poll(after=cursor) / logcat_poll(after=cursor)
+→ traffic_search(host, method, contains, status) → traffic_get(id)
+→ crypto_analyze / crypto_transform（解密参数或签名）
+→ http_replay(id, set_headers, body) 或 http_send(url, headers, body) 验证越权/注入
+→ traffic_search(source="mcp-replay") 对比响应差异
 → screen_capture / ui_dump 取证
 → apk_pull(package) → apk_analyze(package, use_jadx=true)
 → analysis_packages → analysis_search / analysis_read / analysis_findings
@@ -1027,6 +992,14 @@ MCP 调用示例：
 
 键名为规则名，`regex` 为 Python 正则，`severity` 可取 critical/high/medium/low/info。
 
+内置规则分三类：
+
+- **密钥类**：`AWS Access Key`、`AWS Secret Key`、`GitHub Token`、`Slack Token`、`Stripe Key`、`SendGrid Key`、`钉钉机器人`、`企业微信 Webhook`、`硬编码密码/密钥`（含 `client_secret`）、`签名密钥`、`Bearer Token`、`JWT`。
+- **数据类**：`URL 内嵌凭据`（`https://user:pass@host`）、`数据库连接串`、`私钥`、`Firebase`、`身份证`、`中国手机号`。
+- **地址类**：`URL`、`内网地址`（RFC1918/回环/链路本地）、`公网 IP 地址`。
+
+降误报行为：密钥类规则会丢弃占位符（`YOUR_KEY`、`xxxxxxxx`、`changeme`、`${...}`、`<...>`、纯中文提示串）；`JWT` 必须首段能解出含 `alg` 的 JSON；`Bearer Token` 校验结构；`URL` 忽略 schema/规范/库文档主机（`schemas.android.com`、`w3.org`、`json-schema.org`、`github.com` 等）与图片/字体/媒体资源后缀；`公网 IP 地址` 不再报内网与回环（交给「内网地址」）；测试手机号（如 `13800138000`）被忽略；同一归一化 URL/IP/手机号跨文件只保留首条。`example.com` 仍按真实发现上报，便于测试自定义规则。
+
 ## 输出结构
 
 ```text
@@ -1066,7 +1039,7 @@ Badger/
 │   ├── source_index.py  # MCP 只读反编译源码索引
 │   ├── emulator.py      # AVD 与第三方模拟器
 │   ├── mumu.py          # MuMu 15 CLI、动态 ADB 端口、连接
-│   ├── mcp_server.py    # 51 个 MCP 工具、stdio 与 HTTP/SSE
+│   ├── mcp_server.py    # 55 个 MCP 工具、stdio 与 HTTP/SSE
 │   ├── mcp_log.py       # MCP 活动日志：行格式、级别映射、analysis/mcp.log 落盘与轮转
 │   ├── frida_manager.py # Frida 会话/脚本生命周期
 │   ├── hook_catalog.py  # Hook 脚本元数据
@@ -1104,6 +1077,8 @@ Badger/
 - emulator 路径、本地 `android-sdk` 发现、Device/字典序列解析、AVD 列表解析、boot 轮询、第三方地址。
 - 一键安装脚本的镜像包、代理参数、sdkmanager 路径与 `--sdk_root=` 参数格式。
 - MCP 子进程 `initialize` / `tools/list` / `tools/call` 的真实 JSON-RPC 往返，以及 HTTP `/health`、`/mcp` 往返。
+- `http_send` / `http_replay` / `traffic_search` / `traffic_get` 端到端（本地 HTTP 服务），以及原始头解析与 302 跟随。
+- APK 规则正反例：占位符与伪 JWT 不报、新增泄露点命中、内网/公网 IP 与手机号分流、库 URL 忽略、跨文件去重。
 - 客户端安全清单合并、合成 APK 的 Manifest/组件/签名/证书、二进制 AXML、源码规则、流量脱敏与 sign/nonce、设备权限/logcat、报告落盘。
 - MuMu 动态端口解析与 Qt 环境隔离。
 - jadx 部分反编译（退出码非 0 但已生成 `.java`）不丢结果。
@@ -1144,3 +1119,79 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - [Frida CodeShare](https://codeshare.frida.re/)：Hook 脚本与思路参考。
 - [Spade-sec/First](https://github.com/Spade-sec/First)：参考项目。
 - [24-2021/24adbspy](https://github.com/24-2021/24adbspy)：ADB 调试与设备交互参考项目。
+
+## 更新记录
+
+### v1.3.2
+
+- 新增 **AI 主动发包**：MCP 工具 `http_send`（原始 HTTP/1.1，自动补 `Host`/`Content-Length`，支持 `body_base64`、`verify_tls=false`、跟随重定向）与 `http_replay`（按捕获 id 改方法/URL/头/Body 重放，未覆盖的 Cookie/Authorization 沿用），让 AI 自己触发接口验证越权、注入与 IDOR。
+- 新增 **流量检索**：`traffic_search`（host/method/包含文本/状态码/来源过滤，带游标）与 `traffic_get`（取完整请求响应包），可直接接 `crypto_analyze`/`crypto_transform` 解密参数后再重放。MCP 工具数由 **51 个增至 55 个**。
+- `http_send`/`http_replay` 的结果写入统一捕获缓冲区（`source=mcp` / `mcp-replay`，附 `replay_of`），GUI 表格、`capture_poll`、`traffic_search` 与 HAR 导出都能看到；代理运行时同步进入代理记录，且不重复触发入库回调。
+- MCP 工作流提示补充「抓取 → 筛包 → 取包 → 解密 → 改包重放 → 对比响应」链路，并注明主机直连不带设备会话与 App 签名逻辑。
+- **APK 扫描降误报**：占位符（`YOUR_KEY`、`xxxxxxxx`、`changeme`、`${...}`、`<...>`）、伪 JWT（首段必须解出含 `alg` 的 JSON）、库/规范主机（`schemas.android.com`、`w3.org`、`json-schema.org`、`github.com` 等）与图片/字体资源 URL、测试手机号、内网/回环 IP 均不再误报。
+- **APK 泄露点新增**：AWS Secret Key、GitHub Token、Slack Token、Stripe Key、SendGrid Key、钉钉机器人、企业微信 Webhook、URL 内嵌凭据、签名密钥、内网地址、中国手机号；同类 URL/IP/手机号按归一化值跨文件去重。
+- 文档：README 更新记录移到文末，新增「AI 主动发包与重放」用法与内置规则说明。
+- 统一版本号为 `1.3.2`：GUI、MCP `serverInfo`、`automation.status()`、`pyproject.toml`、打包信息。
+- 测试由 156 个增至 **164 个**，新增发包/重放端到端、原始请求头解析与重定向跟随、APK 规则正反例与跨文件去重。
+
+### v1.3.1
+
+- 新增 **Android 客户端安全检测**：`src/security_audit.py` 按 `安卓安全测试/Android客户端安全.pdf` 的 2.1–2.10 检测项输出 41 项清单，`pass` 只由证据得出，未执行/无法访问的项保持 `manual` / `not_tested`。
+- 新增 6 个 MCP 工具：`security_checklist`、`apk_security_audit`、`source_security_audit`、`device_security_audit`、`traffic_security_audit`、`security_report`；工具数由 **45 个增至 51 个**。
+- 新增 **APK 静态审计**：纯标准库解析二进制 `AndroidManifest.xml`，检查导出组件、debuggable/allowBackup、明文 HTTP、V1/V2/V3 签名与 Janus、Native 栈保护、证书/私钥、加固/第三方 SDK 线索。
+- 新增 **源码审计**：扫描 jadx 源码中的硬编码密钥/IV、AES-ECB/DES、TrustManager、HostnameVerifier、WebView SSL、HTTP/测试地址、日志泄露、SQL 拼接、动态广播和全局文件权限。
+- 新增 **运行时只读审计**：root/模拟器环境、包 flags、`/data/data` 权限、SharedPreferences/SQLite 敏感字段、logcat 泄露；不启动组件、不修改数据。
+- 新增 **流量审计**：明文 HTTP、密码/令牌/手机号/身份证、Cookie 属性、JWT、sign/nonce/timestamp 完整性候选字段，敏感值默认打码。
+- 新增 **聚合报告**：`security_report` 输出 `analysis/<包名>/security_report.md` 与 `.json`，包含覆盖矩阵、按级别发现、证据、限制与未测项。
+- 新增 skill `skills/android-client-security/SKILL.md`：把 PDF 2.1–2.10 映射到 Badger GUI + MCP 调用和证据要求。
+- 新增 **MCP 日志页**：左侧导航「运行日志」之后的独立模块，实时显示握手与每次工具调用（`src/mcp_log.py` 统一 `-> 工具 参数` / `<- 工具 ok 耗时 大小` 格式与级别）；`mcp_server` 无论被 GUI 还是 AI 客户端拉起都写入 `analysis/mcp.log`，支持清空与打开日志/进程输出。
+- 贡献者新增 [0xAmoxicillin](https://github.com/0xAmoxicillin)（macOS 构建与 MCP 源码读取修正，PR #1）。
+- 统一版本号为 `1.3.1`：GUI、MCP `serverInfo`、`automation.status()`、`pyproject.toml`、打包信息。
+- 测试由 131 个增至 **156 个**，新增清单合并、合成 APK/Manifest、二进制 AXML、源码规则、流量脱敏与完整性候选、设备权限/logcat、报告落盘与 MCP 工具调用、MCP 日志页。
+
+### v1.3.0
+
+- 新增 **请求/响应解密与编码分析**：捕获页「解密 / 解码」弹窗自动识别 Base64、hex、URL、gzip/zlib、JWT 并递归解码；检测 JSON/表单中的高熵字段、AES 分组对齐与哈希长度提示。分析在本地完成，不上传数据。
+- 新增 **AES/DES/3DES/RC4/XOR/RSA 加解密**：AES 支持 CBC/ECB/CTR/CFB/OFB/GCM，DES/3DES 支持 CBC/ECB/CFB/OFB；支持 hex、Base64、UTF-8 密钥与 IV，PKCS7/zero/无填充，GCM tag/AAD，以及 RSA OAEP-SHA256、OAEP-SHA1、PKCS1v15。密钥/IV 可手动输入，也可从 Frida `Crypto` 事件一键填入。
+- `crypto_trace.js` 改为结构化事件：记录 `Cipher.init/update/doFinal/getTag/updateAAD`、`SecretKeySpec`、`IvParameterSpec`、`GCMParameterSpec`、`KeyGenerator.generateKey`、`MessageDigest`、`Mac`、`Signature` 与 PBE 参数；密钥/IV 与数据按上限截断，避免事件洪泛。
+- MCP 新增 `crypto_analyze` / `crypto_transform`，工具数由 43 个增至 **45 个**。
+- 新增依赖 `pycryptodome`；Windows exe 已加入 Crypto 相关 hidden imports，源码启动与冻结版均可用。
+- 测试由 118 个增至 **131 个**，新增 AES NIST 向量、GCM、JWT/编码链、密钥格式、RSA 往返、MCP 工具调用与 GUI 解密弹窗。
+
+### v1.2.0
+
+- **项目更名为 Badger**：GUI、MCP、包名、证书、AVD、临时目录、JADX 启动器、Hook 注释与报告标题统一使用新名称；升级后需重新安装一次代理/手动 CA，旧 AVD 名称不再作为默认值。
+- 新增 **Windows 单文件 exe**：`Badger-v1.2.0-win64.exe` 内置 Hook、adb、frida-server 与绿色图标，无需 Python；同一份源码仍可用 `python main.py` / `start_gui.bat` 启动，功能与 exe 一致。
+- **主题升级**：深色主题改为纯黑背景与中性灰层级，主色由绿色调整为蓝色，覆盖按钮、导航、链接、输入框焦点与选中态；浅色主题同步切换蓝色，状态色仍保留绿/黄/红语义。
+- 修复 **spawn 前同时注入多个 Hook 脚本导致目标进程秒崩**：Frida 16.x 在 Android 15 上会让多个脚本的 `Java.perform` 递归压爆 Java 桥栈。Spawn 与 Attach 现在都把本次选中的脚本合并到同一个 `badger-hooks` 运行时；会话中再注入第二个脚本时会卸载旧脚本、重建合并源码，单脚本会话也会迁移到该运行时。逐脚本卸载/重载仍会更新这个合并运行时，界面状态列与运行日志保持同步。
+- 修复 Frida 会话断开后管理器仍显示“已附加”的问题；断线后可重新启动会话。
+- 修复 **Attach 模式在 MuMu 上按包名找不到进程**：部分模拟器把进程名上报为应用标签（如“高德地图”），现在从 `enumerate_applications()` 的 `identifier` 回退解析 PID；Attach 超时会提示改用 Spawn。
+- 修复 **SharedPreferences 读取钩子导致高德启动 SIGSEGV**：写入钩子立即挂载，读取钩子延后 6 秒挂载，避开启动期原生网络线程竞态；实测高德 Spawn 稳定 30 秒、Attach 稳定 12 秒。
+- 新增 **HTTP/HTTPS MITM 代理**：纯 Python X.509 证书链，无 `cryptography` 依赖；`adb reverse` + 全局代理 + 临时系统 CA 挂载，实测捕获高德 25/25 个 HTTPS 请求；GUI 与 MCP 均支持启动/停止/端点/HAR。
+- 新增 **API 捕获二级代理**：默认关闭，可把 Badger 解密后的请求转发到 Burp/Yakit 等上游 HTTP 代理；HTTP 使用 absolute-form，HTTPS 使用 `CONNECT` + TLS，并跳过上游证书校验以兼容 MITM CA。GUI 勾选即可启用，MCP `proxy_start` 支持 `upstream_host` / `upstream_port`。
+- **API 捕获详情改为 Burp 风格**：请求包、响应包按起始行 + 头部 + 空行 + Body 展示；请求行归一化为 origin-form，缺失 `Host` 自动补全，隐藏代理专用头；原头部与 Body 仍保留在「字段详情」。
+- 新增 **一键安装 Burp/Yakit CA**：侧边栏「证书安装」或控制台「安装证书」支持 PEM、CRT、CER、DER 与 PEM 证书包，自动推送到模拟器并合并挂载到 `/system` 与 Android 14+ 的 APEX 信任库；无 root 时回退用户证书库并提示限制。停止代理只卸载 Badger 临时 CA，手动证书继续保留。
+- 新增 **控制台主动连接 ADB**：填写 `主机:端口` 后点「连接 ADB」，自动轮询到设备真正 `device` 后刷新并选中；地址会记住，下次启动可直接复用。
+- 修复 **应用管理刷新按钮在调试会话运行中被禁用**：现在可在会话运行期间刷新/加载应用列表；加载中会禁用按钮并显示「刷新中… / 加载中…」。
+- 新增 **MCP 反编译源码审计**：`analysis_packages/files/read/search/findings`，带路径越界防护、行号范围、正则上下文与大小上限。
+- 新增 **脱壳 DEX 反编译合并**：APK 分析会把 `dex_dump/*.dex` 反编译到 `jadx_dex/`，再合并进 `jadx/sources`；同名类优先运行时脱壳版本，资源仍取 base APK；新增/覆盖 `.java` 数写入报告与 MCP 返回值。
+- **安装脚本按公网地区选源**：创建项目内 `android-sdk/`、`android-avd/`；中国大陆自动使用腾讯云 Android SDK/清华 TUNA JDK 镜像，其他地区或检测失败使用 Google/Adoptium 官方源，镜像失败自动回退；支持 `--region CN` 覆盖检测。
+- MCP 工具由 33 个增至 **43 个**；测试由 76 个增至 **118 个**，覆盖代理 HTTP/HTTPS 抓包、二级代理链与 HAR、CA 证书解析/安装/CA 轮换、源码索引、脱壳 DEX 多输入反编译与源码合并、Frida Attach PID 回退、主动 ADB 连接与延迟注册、安装源地区选择与回退等。
+- 统一版本号为 `1.2.0`：GUI 侧边栏、MCP `serverInfo`、`automation.status()` 与 `pyproject.toml`。
+- 文档：新增完整使用流程与 12 张真实界面截图；补齐 Claude Desktop、Cursor、Cline、VS Code 与 HTTP/SSE 的 MCP 配置、自检方法、故障排查和安全边界。
+
+### v1.1.0
+
+- 新增 **AI 自动化 / MCP** 页面：复制 MCP 启动命令/客户端 JSON，真实启动 stdio 子进程做 `initialize` + `tools/list` 自检，查看项目内 adb、Frida 与 frida-server 状态。
+- 新增 `install.bat` / `install.sh` 一键安装（虚拟环境 + 项目内 Android SDK/AVD）与 `install_android.bat` / `install_android.sh` 只装模拟器环境。
+- 项目内新增 `android-sdk/`、`android-avd/` 本地环境；GUI 与 MCP 自动注入 `ANDROID_SDK_ROOT`、`ANDROID_HOME`、`ANDROID_AVD_HOME`。
+- 新增无第三方依赖的 MCP 服务 `mcp_server.py`，支持 stdio 与 HTTP/SSE，向 Claude Desktop / Cursor / Cline 暴露 33 个工具；GUI 可一键启动/停止本机 HTTP 服务。
+- 新增 MuMu 15 联动：通过 `mumu-cli info` 读取动态 ADB 端口，启动/连接并自动选中设备。
+- 新增本地 JADX：GUI「下载到项目」把 JADX 1.5.7 + JRE 17 安装到 `tools/`，不依赖系统 Java。
+- APK 分析新增「保存源码」：反编译完成后一键把完整 jadx 输出（`.java`、资源和清单）复制到用户选择的位置，重名目录自动追加序号。
+- 新增 `src/automation.py`：设备选择、应用安装/启动、Frida 会话、HTTP 捕获游标、Logcat 游标、UI 自动化、截图、APK 分析统一封装。
+- 新增 `src/emulator.py`：查找 Android SDK emulator、列出/启动/等待/停止 AVD，以及 MuMu、LDPlayer、Nox、BlueStacks 的 `adb connect` 地址。
+- 项目内自带 Windows `adb`（`platform-tools/`）与 frida-server 16.5.6 资产（`tools/frida-server/`，x86_64 / arm64）；运行时按设备 ABI 解压并推送。
+- 新增 `start_gui.bat` / `start_mcp.bat`，优先使用项目内 `.venv`。
+- 新增项目根目录 `adb.cmd`，启动脚本会把 `platform-tools` 加入 `PATH`；项目内路径配置保存为相对路径。
+- 测试覆盖 MCP JSON-RPC（stdio/HTTP）、MuMu 动态端口、jadx 部分反编译、源码导出、模拟器解析/本地 SDK 发现、自动化缓冲区、Frida 部署、应用启动回退、路径配置与 GUI 9 页构建（v1.1.0 为 76 个）。

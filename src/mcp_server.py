@@ -36,7 +36,7 @@ from src.security_audit import (
 )
 from src.source_index import SourceIndex
 
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 PROTOCOL_VERSION = "2024-11-05"
 
 
@@ -62,6 +62,17 @@ def _int(description: str, default: Optional[int] = None) -> Dict[str, Any]:
 
 def _bool(description: str, default: bool = False) -> Dict[str, Any]:
     return {"type": "boolean", "description": description, "default": default}
+
+
+def _headers(description: str) -> Dict[str, Any]:
+    return {
+        "description": description,
+        "anyOf": [
+            {"type": "string", "description": "raw block, one 'Name: value' per line"},
+            {"type": "object", "additionalProperties": {"type": "string"}},
+            {"type": "array", "items": {"type": "object"}},
+        ],
+    }
 
 
 def _tool(name: str, description: str, schema: Dict[str, Any]) -> Dict[str, Any]:
@@ -224,6 +235,63 @@ TOOLS = [
         "proxy_export_har",
         "Export all captured proxy requests as a HAR 1.2 file.",
         _schema({"path": _str("output .har path; defaults to analysis/captures_<time>.har")}),
+    ),
+    _tool(
+        "traffic_search",
+        "Filter captured HTTP traffic (proxy, Frida http_trace and AI-sent requests) by host/method/status/source/URL substring. Returns ids for traffic_get and http_replay.",
+        _schema(
+            {
+                "host": _str("host substring, e.g. api.example.com"),
+                "method": _str("HTTP method filter"),
+                "contains": _str("URL / method / source substring"),
+                "status": _int("exact status code; 0 = any", 0),
+                "source": _str("proxy, okhttp, mcp or mcp-replay"),
+                "after": _int("only ids greater than this cursor", 0),
+                "limit": _int("max events", 100),
+            }
+        ),
+    ),
+    _tool(
+        "traffic_get",
+        "Return one captured request/response by id: full request line, headers, body and the response. Feed bodies to crypto_analyze/crypto_transform.",
+        _schema({"id": _int("event id from traffic_search / capture_poll")}, ["id"]),
+    ),
+    _tool(
+        "http_send",
+        "Send a raw HTTP/1.1 request from the host (no device needed), record it into the capture buffer, and return status/headers/body. Use it to trigger an API for testing or to probe parameters. Authorized targets only.",
+        _schema(
+            {
+                "method": {"type": "string", "description": "GET/POST/PUT/PATCH/DELETE", "default": "GET"},
+                "url": _str("absolute http(s) URL including query string"),
+                "headers": _headers("extra request headers; Host/Content-Length are managed"),
+                "body": _str("request body text, or Base64 when body_base64=true"),
+                "body_base64": _bool("decode body from Base64 (binary payloads)", False),
+                "timeout": {"type": "number", "description": "seconds", "default": 30},
+                "verify_tls": _bool("verify the server certificate", False),
+                "follow_redirects": _bool("follow 301/302/303/307/308", False),
+            },
+            ["url"],
+        ),
+    ),
+    _tool(
+        "http_replay",
+        "Replay a captured request by id with modified method/URL/headers/body, keep cookies and tokens unless overridden, and record the new exchange. The core primitive for IDOR, auth bypass, mass-assignment and replay tests.",
+        _schema(
+            {
+                "id": _int("captured event id to replay"),
+                "method": _str("override method"),
+                "url": _str("override URL"),
+                "headers": _headers("replace the whole header block"),
+                "set_headers": _headers("merge/replace individual header names"),
+                "remove_headers": {"type": "array", "items": {"type": "string"}, "description": "header names to drop"},
+                "body": _str("override body; omitted keeps the captured body"),
+                "body_base64": _bool("decode body from Base64", False),
+                "timeout": {"type": "number", "description": "seconds", "default": 30},
+                "verify_tls": _bool("verify the server certificate", False),
+                "follow_redirects": _bool("follow redirects", False),
+            },
+            ["id"],
+        ),
     ),
     _tool(
         "crypto_analyze",
@@ -536,6 +604,39 @@ class Client:
             "proxy_status": lambda: self.session.proxy_status(),
             "proxy_endpoints": lambda: self.session.proxy_endpoints(),
             "proxy_export_har": lambda: self.session.proxy_export_har(str(args.get("path", ""))),
+            "traffic_search": lambda: self.session.traffic_search(
+                str(args.get("host", "")),
+                str(args.get("method", "")),
+                str(args.get("contains", "")),
+                int(args.get("status", 0) or 0),
+                str(args.get("source", "")),
+                int(args.get("after", 0) or 0),
+                int(args.get("limit", 100) or 100),
+            ),
+            "traffic_get": lambda: self.session.traffic_get(int(args.get("id", 0) or 0)),
+            "http_send": lambda: self.session.traffic_send(
+                str(args.get("method", "GET")),
+                str(args.get("url", "")),
+                headers=args.get("headers"),
+                body=str(args.get("body", "")),
+                body_base64=bool(args.get("body_base64", False)),
+                timeout=float(args.get("timeout", 30) or 30),
+                verify_tls=bool(args.get("verify_tls", False)),
+                follow_redirects=bool(args.get("follow_redirects", False)),
+            ),
+            "http_replay": lambda: self.session.traffic_replay(
+                int(args.get("id", 0) or 0),
+                str(args.get("method", "")),
+                str(args.get("url", "")),
+                headers=args.get("headers"),
+                body=args.get("body"),
+                set_headers=args.get("set_headers"),
+                remove_headers=args.get("remove_headers"),
+                body_base64=bool(args.get("body_base64", False)),
+                timeout=float(args.get("timeout", 30) or 30),
+                verify_tls=bool(args.get("verify_tls", False)),
+                follow_redirects=bool(args.get("follow_redirects", False)),
+            ),
             "crypto_analyze": lambda: analyze_payload(
                 str(args.get("data", "")), str(args.get("content_type", ""))
             ),
@@ -686,7 +787,11 @@ class Client:
                 "app_install(apk_path) → app_launch(package)",
                 "proxy_start(package, mode='spawn') — 本地 MITM 代理 + adb reverse + CA + SSL 绕过",
                 "重启目标 App；或 ui_dump/ui_tap/ui_text 驱动界面触发 API",
-                "capture_poll(after=cursor) 读取 HTTP 请求/响应；proxy_endpoints 查看去重接口",
+                "capture_poll(after=cursor) 读取 HTTP 请求/响应；traffic_search 按 host/状态过滤",
+                "traffic_get(id) 取完整请求包 → crypto_analyze/crypto_transform 解密字段",
+                "http_send 主动触发接口（改参数/越权/重放），或 http_replay(id, set_headers/body) 改包重放",
+                "对重放结果再 traffic_search(source='mcp-replay') 对比状态码、长度与响应体差异",
+                "traffic_security_audit / security_report 汇总流量问题并落盘",
                 "proxy_export_har(path) 导出 HAR 供 AI/人工审计",
                 "logcat_start(package) → 复现后再 logcat_poll(after=cursor)",
                 "screen_capture / ui_dump 获取视觉与控件证据",
@@ -700,6 +805,7 @@ class Client:
                 "若代理不可用，capture_start 用 http_trace.js + universal_ssl_bypass.js 做 App 层捕获。",
                 "Frida 需要设备 root；模拟器可 adb root，真机需要 su 或已授权 frida-server。",
                 "服务端证书固定、Native 校验与不可绕过的反调试不在通用脚本保证范围内。",
+                "http_send/http_replay 从主机直连，不带设备 Cookie/UA/证书，也不经过 App 的签名逻辑；需要设备会话时优先重放抓到的包并补 Header。",
             ],
         }
 

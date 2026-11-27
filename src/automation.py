@@ -23,7 +23,7 @@ from collections import deque
 from typing import Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
 from .adb import Adb, AdbError, PackageInfo, find_adb, valid_package
-from .api_proxy import ApiProxy, CertificateAuthority, ProxyError
+from .api_proxy import ApiProxy, CertificateAuthority, ProxyError, coerce_headers, send_http_request
 from .pure_x509 import subject_hash_old as _subject_hash_old
 from .apk_analysis import (
     AnalysisResult,
@@ -184,6 +184,22 @@ class EventBuffer:
     def clear(self) -> None:
         with self._lock:
             self._items.clear()
+
+    def get(self, item_id: int) -> Optional[dict]:
+        with self._lock:
+            for item in reversed(self._items):
+                if int(item.get("id", 0)) == int(item_id):
+                    return dict(item)
+        return None
+
+    def snapshot(self) -> List[dict]:
+        with self._lock:
+            return [dict(item) for item in self._items]
+
+    @property
+    def cursor(self) -> int:
+        with self._lock:
+            return self._seq
 
     def poll(self, after: int = 0, limit: int = 100) -> Dict[str, object]:
         limit = max(1, min(int(limit), 500))
@@ -483,7 +499,7 @@ class AutomationSession:
         emulator = find_emulator(self.emulator_path)
         return {
             "name": "Badger",
-            "version": "1.3.1",
+            "version": "1.3.2",
             "adb_path": self.adb_path,
             "adb_version": adb_version,
             "adb_error": adb_error,
@@ -1114,6 +1130,152 @@ class AutomationSession:
         except OSError as exc:
             raise AutomationError(f"导出 HAR 失败: {exc}") from exc
         return {"path": saved, "entries": len(self.proxy.records()), "format": "har"}
+
+    # ── AI-driven traffic (send / replay) ────────────────────────────
+
+    def traffic_search(
+        self,
+        host: str = "",
+        method: str = "",
+        contains: str = "",
+        status: int = 0,
+        source: str = "",
+        after: int = 0,
+        limit: int = 100,
+    ) -> Dict[str, object]:
+        """Filter captured HTTP events without returning full bodies."""
+        needle = contains.strip().lower()
+        method = method.strip().upper()
+        source = source.strip().lower()
+        host_needle = host.strip().lower()
+        limit = max(1, min(int(limit), 500))
+        matched = []
+        for item in self.capture.snapshot():
+            if int(item.get("id", 0)) <= int(after):
+                continue
+            if method and str(item.get("method", "")).upper() != method:
+                continue
+            if source and str(item.get("source", "")).lower() != source:
+                continue
+            if host_needle and host_needle not in str(item.get("host", "")).lower():
+                continue
+            try:
+                if status and int(item.get("status", 0) or 0) != int(status):
+                    continue
+            except (TypeError, ValueError):
+                continue
+            if needle and needle not in (
+                f"{item.get('method', '')} {item.get('url', '')} {item.get('source', '')}"
+            ).lower():
+                continue
+            matched.append(
+                {
+                    "id": item.get("id"),
+                    "time": item.get("time", ""),
+                    "method": item.get("method", ""),
+                    "url": item.get("url", ""),
+                    "host": item.get("host", ""),
+                    "status": item.get("status", 0),
+                    "ms": item.get("ms", 0),
+                    "source": item.get("source", ""),
+                    "bytes": len(str(item.get("resp_body", "")).encode("utf-8")),
+                    "error": item.get("error", ""),
+                }
+            )
+        return {
+            "events": matched[:limit],
+            "total": len(matched),
+            "cursor": self.capture.cursor,
+            "hint": "用 traffic_get(id) 取完整请求/响应，http_replay(id, ...) 改包重放。",
+        }
+
+    def traffic_get(self, event_id: int) -> Dict[str, object]:
+        record = self.capture.get(int(event_id))
+        if record is None:
+            raise AutomationError(f"没有 id={event_id} 的请求，先 traffic_search / capture_poll 拿 id")
+        return record
+
+    def traffic_send(
+        self,
+        method: str,
+        url: str,
+        headers=None,
+        body: str = "",
+        body_base64: bool = False,
+        timeout: float = 30.0,
+        verify_tls: bool = False,
+        follow_redirects: bool = False,
+        source: str = "mcp",
+    ) -> Dict[str, object]:
+        try:
+            record = send_http_request(
+                method,
+                url,
+                headers=headers,
+                body=body,
+                body_base64=body_base64,
+                timeout=timeout,
+                verify_tls=verify_tls,
+                follow_redirects=follow_redirects,
+                source=source,
+            )
+        except ProxyError as exc:
+            raise AutomationError(str(exc)) from exc
+        stored = self.capture.add(record)
+        if self.proxy is not None:
+            self.proxy.remember(stored)
+        return stored
+
+    def traffic_replay(
+        self,
+        event_id: int = 0,
+        method: str = "",
+        url: str = "",
+        headers=None,
+        body: Optional[str] = None,
+        set_headers=None,
+        remove_headers: Optional[List[str]] = None,
+        body_base64: bool = False,
+        timeout: float = 30.0,
+        verify_tls: bool = False,
+        follow_redirects: bool = False,
+    ) -> Dict[str, object]:
+        base = self.capture.get(int(event_id)) if event_id else None
+        if base is None:
+            raise AutomationError("http_replay 需要有效的 id（先用 traffic_search / capture_poll 查询）")
+        method_now = (method or str(base.get("method", "GET"))).upper()
+        url_now = url or str(base.get("url", ""))
+        if headers is not None:
+            merged = coerce_headers(headers)
+        else:
+            merged = coerce_headers(str(base.get("req_headers", "")))
+            if set_headers:
+                overrides = coerce_headers(set_headers)
+                names = {name.lower() for name, _ in overrides}
+                merged = [(k, v) for k, v in merged if k.lower() not in names] + overrides
+            if remove_headers:
+                drop = {str(name).strip().lower() for name in remove_headers}
+                merged = [(k, v) for k, v in merged if k.lower() not in drop]
+        body_now = base.get("req_body", "") if body is None else body
+        try:
+            record = send_http_request(
+                method_now,
+                url_now,
+                headers=merged,
+                body=str(body_now or ""),
+                body_base64=body_base64,
+                timeout=timeout,
+                verify_tls=verify_tls,
+                follow_redirects=follow_redirects,
+                source="mcp-replay",
+            )
+        except ProxyError as exc:
+            raise AutomationError(str(exc)) from exc
+        record["replay_of"] = int(event_id)
+        stored = self.capture.add(record)
+        if self.proxy is not None:
+            self.proxy.remember(stored)
+        return stored
 
     @staticmethod
     def _ca_mounts(adb: Adb) -> List[str]:

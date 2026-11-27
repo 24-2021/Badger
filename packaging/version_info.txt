@@ -17,12 +17,12 @@ VSVersionInfo(
           [
             StringStruct("CompanyName", "Badger"),
             StringStruct("FileDescription", "Badger Android Security Debugger"),
-            StringStruct("FileVersion", "1.3.1"),
+            StringStruct("FileVersion", "1.3.2"),
             StringStruct("InternalName", "Badger"),
             StringStruct("LegalCopyright", "24 & 0xAmoxicillin"),
             StringStruct("OriginalFilename", "Badger.exe"),
             StringStruct("ProductName", "Badger"),
-            StringStruct("ProductVersion", "1.3.1"),
+            StringStruct("ProductVersion", "1.3.2"),
           ],
         )
       ]

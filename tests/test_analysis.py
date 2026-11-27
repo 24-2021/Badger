@@ -367,3 +367,96 @@ def test_analyze_reports_missing_apk_and_dumps(tmp_path):
 
     assert result.findings == []
     assert "没有 APK 或脱壳 DEX 可供分析" in result.errors
+
+
+def test_scan_text_skips_placeholders_and_fake_jwt():
+    text = (
+        'password = "YOUR_TOKEN"\n'
+        'api_key: "xxxxxxxx"\n'
+        'token = "changeme"\n'
+        'auth = "Bearer YOUR_ACCESS_TOKEN_1234567890"\n'
+        'jwt = "eyJub3RhanNvbg.eyJzdWIiOiIxIn0.abcdefgh"\n'
+    )
+    rules = {finding.rule for finding in scan_text(text, "Config.java", compile_rules())}
+    assert "硬编码密码/密钥" not in rules
+    assert "Bearer Token" not in rules
+    assert "JWT" not in rules
+
+    real = scan_text(
+        'auth = "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefgh"\n',
+        "Config.java",
+        compile_rules(),
+    )
+    rules = {finding.rule for finding in real}
+    assert "Bearer Token" in rules and "JWT" in rules
+
+
+def test_scan_text_detects_new_leak_rules():
+    text = (
+        'gh = "ghp_' + "A" * 36 + '"\n'
+        'slack = "xoxb-123456789012-abcdefgh"\n'
+        'stripe = "sk_live_' + "a" * 24 + '"\n'
+        'sendgrid = "SG.' + "b" * 22 + "." + "c" * 43 + '"\n'
+        'ding = "https://oapi.dingtalk.com/robot/send?access_token=' + "d" * 32 + '"\n'
+        'wecom = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=' + "e" * 32 + '"\n'
+        'ftp = "ftp://admin:s3cret@files.example.com/data"\n'
+        'sign = sign_key = "8f3a9b2c7d1e" ==\n'
+        'aws = aws_secret_access_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"\n'
+    )
+    rules = {finding.rule for finding in scan_text(text, "Leaks.java", compile_rules())}
+    for name in (
+        "GitHub Token",
+        "Slack Token",
+        "Stripe Key",
+        "SendGrid Key",
+        "钉钉机器人",
+        "企业微信 Webhook",
+        "URL 内嵌凭据",
+        "签名密钥",
+        "AWS Secret Key",
+    ):
+        assert name in rules, name
+
+
+def test_scan_text_splits_private_and_public_ip_and_phones():
+    text = (
+        'a = "10.1.2.3"\n'
+        'b = "192.168.1.5"\n'
+        'c = "9.9.9.9"\n'
+        'd = "13812345678"\n'
+        'e = "13800138000"\n'
+    )
+    findings = scan_text(text, "Net.java", compile_rules())
+    by_rule = {}
+    for finding in findings:
+        by_rule.setdefault(finding.rule, []).append(finding.match)
+    assert sorted(by_rule.get("内网地址", [])) == ["10.1.2.3", "192.168.1.5"]
+    assert by_rule.get("IPv4") == ["9.9.9.9"]
+    assert by_rule.get("中国手机号") == ["13812345678"]
+
+
+def test_scan_text_ignores_library_and_schema_urls():
+    text = (
+        '<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n'
+        '<svg xmlns="https://www.w3.org/2000/svg"/>\n'
+        'see = "https://github.com/square/okhttp"\n'
+        'api = "https://api.example.com/v1/users"\n'
+    )
+    urls = [f.match for f in scan_text(text, "Layout.xml", compile_rules()) if f.rule == "URL"]
+    assert urls == ["https://api.example.com/v1/users"]
+
+
+def test_analyze_dedupes_repeated_url_across_files(tmp_path):
+    apk = tmp_path / "base.apk"
+    with zipfile.ZipFile(apk, "w") as archive:
+        archive.writestr("classes.dex", b"\x00https://api.example.com/v1/users\x00")
+        archive.writestr("assets/config.json", '{"url": "https://api.example.com/v1/users"}')
+    result = analyze(
+        "com.example.app",
+        [str(apk)],
+        str(tmp_path / "work"),
+        use_jadx=False,
+    )
+    urls = [finding for finding in result.findings if finding.rule == "URL"]
+    assert len(urls) == 1
+    assert urls[0].match == "https://api.example.com/v1/users"

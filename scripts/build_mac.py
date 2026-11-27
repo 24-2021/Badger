@@ -13,7 +13,7 @@ BUILD = ROOT / ".build"
 ICON_PNG = BUILD / "icon-source.png"
 ICON_ICNS = BUILD / "badger.icns"
 DIST = ROOT / "dist"
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 
 
 def _render_icon() -> None:

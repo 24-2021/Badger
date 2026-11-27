@@ -28,7 +28,7 @@ import time
 import zlib
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 try:
     from . import pure_x509
@@ -444,6 +444,15 @@ class ApiProxy:
     def clear(self) -> None:
         with self._lock:
             self._records.clear()
+
+    def remember(self, record: dict) -> dict:
+        """Keep an externally sent request (e.g. from MCP) without re-emitting it."""
+        stored = dict(record)
+        with self._lock:
+            self._records.append(stored)
+            if len(self._records) > self.max_records:
+                del self._records[: len(self._records) - self.max_records]
+        return dict(stored)
 
     def _publish(self, record: dict) -> None:
         with self._lock:
@@ -951,12 +960,13 @@ def _record_error(
     req_body: str = "",
     req_version: str = "HTTP/1.1",
     req_target: str = "",
+    source: str = "proxy",
 ) -> dict:
     parsed = urlsplit(url)
     return {
         "kind": "http",
         "type": "http",
-        "source": "proxy",
+        "source": source,
         "time": _dt.datetime.now().strftime("%H:%M:%S"),
         "started": _utcnow().isoformat(),
         "method": method,
@@ -975,6 +985,49 @@ def _record_error(
         "resp_body": "",
         "error": error,
     }
+
+
+def read_http_response(stream, method: str) -> Tuple[int, str, List[Tuple[str, str]], bytes]:
+    """Read exactly one HTTP/1.1 response from a socket file object."""
+    return ApiProxy._read_response(stream, method)
+
+
+def _header_text(headers: Sequence[Tuple[str, str]]) -> str:
+    return "".join(f"{key}: {value}\r\n" for key, value in headers)
+
+
+def coerce_headers(headers) -> List[Tuple[str, str]]:
+    """Normalise header input from MCP clients into ordered (name, value) pairs.
+
+    Accepts a raw ``Name: value`` block, a mapping, or a list of dicts/pairs.
+    """
+    if not headers:
+        return []
+    if isinstance(headers, str):
+        pairs: List[Tuple[str, str]] = []
+        for line in headers.replace("\r\n", "\n").split("\n"):
+            line = line.strip()
+            if not line or ":" not in line:
+                continue
+            key, value = line.split(":", 1)
+            if key.strip():
+                pairs.append((key.strip(), value.strip()))
+        return pairs
+    if isinstance(headers, dict):
+        return [(str(key).strip(), str(value)) for key, value in headers.items() if str(key).strip()]
+    pairs = []
+    for item in headers:
+        if isinstance(item, dict):
+            name = item.get("name") or item.get("key") or ""
+            if str(name).strip():
+                pairs.append((str(name).strip(), str(item.get("value", ""))))
+        elif isinstance(item, (list, tuple)) and len(item) == 2:
+            pairs.append((str(item[0]).strip(), str(item[1])))
+        elif isinstance(item, str) and ":" in item:
+            key, value = item.split(":", 1)
+            if key.strip():
+                pairs.append((key.strip(), value.strip()))
+    return pairs
 
 
 def _parse_header_text(text: str) -> List[dict]:
@@ -1005,3 +1058,153 @@ def _query_pairs(url: str) -> List[dict]:
         key, _, value = part.partition("=")
         pairs.append({"name": key, "value": value})
     return pairs
+
+
+def send_http_request(
+    method: str,
+    url: str,
+    headers=None,
+    body: str = "",
+    body_base64: bool = False,
+    timeout: float = 30.0,
+    verify_tls: bool = False,
+    follow_redirects: bool = False,
+    max_redirects: int = 5,
+    source: str = "mcp",
+) -> dict:
+    """Send one raw HTTP/1.1 request from the host and return a capture-shaped record.
+
+    Used by the MCP tools so an AI can trigger, replay and mutate requests
+    without going through the device.  The returned dict matches proxy records,
+    hence the GUI table and ``capture_poll`` accept it unchanged.
+    """
+    verb = str(method or "GET").strip().upper()
+    target_url = str(url or "").strip()
+    parsed = urlsplit(target_url)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https") or not parsed.hostname:
+        raise ProxyError("URL 必须是 http://host/... 或 https://host/... 形式")
+    if body_base64:
+        try:
+            payload = base64.b64decode(str(body or ""), validate=False)
+        except (ValueError, TypeError) as exc:
+            raise ProxyError(f"body 不是合法 Base64: {exc}") from exc
+    else:
+        payload = str(body or "").encode("utf-8")
+
+    base_pairs = coerce_headers(headers)
+    timeout = max(1.0, min(float(timeout or 30.0), 300.0))
+    started = _utcnow().isoformat()
+    started_clock = time.monotonic()
+    hops: List[str] = []
+    current = target_url
+    method_now = verb
+    payload_now = payload
+
+    for _hop in range(max(0, int(max_redirects)) + 1 if follow_redirects else 1):
+        parsed = urlsplit(current)
+        scheme = parsed.scheme.lower()
+        if scheme not in ("http", "https") or not parsed.hostname:
+            raise ProxyError(f"重定向目标不合法: {current}")
+        host = parsed.hostname
+        port = parsed.port or (443 if scheme == "https" else 80)
+        path = parsed.path or "/"
+        if parsed.query:
+            path += "?" + parsed.query
+        authority = _authority(host, port, scheme)
+
+        pairs = [
+            (key, value)
+            for key, value in base_pairs
+            if key.lower() not in {"content-length", "transfer-encoding", "connection"}
+        ]
+        if not any(key.lower() == "host" for key, _ in pairs):
+            pairs.insert(0, ("Host", authority))
+        if payload_now or method_now in ("POST", "PUT", "PATCH"):
+            pairs.append(("Content-Length", str(len(payload_now))))
+        pairs.append(("Connection", "close"))
+
+        head = f"{method_now} {path} HTTP/1.1\r\n".encode("latin-1")
+        head += b"".join(f"{key}: {value}\r\n".encode("latin-1") for key, value in pairs)
+        head += b"\r\n"
+
+        try:
+            sock = socket.create_connection((host, port), timeout=timeout)
+        except OSError as exc:
+            return _record_error(
+                method_now,
+                current,
+                host,
+                port,
+                f"{type(exc).__name__}: {exc}",
+                req_headers=_header_text(pairs),
+                req_body=_decode_body(payload_now, pairs, 65536),
+                req_target=path,
+                source=source,
+            )
+        try:
+            sock.settimeout(timeout)
+            if scheme == "https":
+                context = ssl.create_default_context()
+                if not verify_tls:
+                    context.check_hostname = False
+                    context.verify_mode = ssl.CERT_NONE
+                sock = context.wrap_socket(sock, server_hostname=host)
+            sock.sendall(head + payload_now)
+            status, reason, resp_headers, resp_body = read_http_response(
+                sock.makefile("rb"), method_now
+            )
+        except (OSError, ssl.SSLError, ProxyError, ValueError) as exc:
+            return _record_error(
+                method_now,
+                current,
+                host,
+                port,
+                f"{type(exc).__name__}: {exc}",
+                req_headers=_header_text(pairs),
+                req_body=_decode_body(payload_now, pairs, 65536),
+                req_target=path,
+                source=source,
+            )
+        finally:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+        if follow_redirects and status in (301, 302, 303, 307, 308):
+            location = _header_value(resp_headers, "location")
+            if location:
+                hops.append(current)
+                current = urljoin(current, location)
+                if status == 303 or (status in (301, 302) and method_now == "POST"):
+                    method_now = "GET"
+                    payload_now = b""
+                continue
+        break
+
+    elapsed = int((time.monotonic() - started_clock) * 1000)
+    record = {
+        "kind": "http",
+        "type": "http",
+        "source": source,
+        "time": _dt.datetime.now().strftime("%H:%M:%S"),
+        "started": started,
+        "method": method_now,
+        "url": current,
+        "scheme": scheme,
+        "host": urlsplit(current).hostname or "",
+        "status": status,
+        "ms": elapsed,
+        "req_version": "HTTP/1.1",
+        "req_target": path,
+        "req_headers": _header_text(pairs),
+        "req_body": _decode_body(payload_now, pairs, 65536),
+        "resp_version": "HTTP/1.1",
+        "resp_reason": reason,
+        "resp_headers": _safe_text(_header_text(resp_headers), 16384),
+        "resp_body": _decode_body(resp_body, resp_headers, 131072),
+    }
+    if hops:
+        record["redirects"] = hops
+    return record

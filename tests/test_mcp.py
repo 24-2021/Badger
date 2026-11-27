@@ -52,9 +52,10 @@ def test_mcp_initialize_and_tools_list():
     assert init["result"]["protocolVersion"] == "2024-11-05"
     assert init["result"]["serverInfo"]["name"] == "Badger"
     tools = responses[1]["result"]["tools"]
-    assert len(tools) == 51
+    assert len(tools) == 55
     names = {tool["name"] for tool in tools}
     assert {"system_status", "emulator_start", "capture_start", "capture_poll", "apk_analyze", "security_checklist", "security_report"} <= names
+    assert {"traffic_search", "traffic_get", "http_send", "http_replay"} <= names
     for tool in tools:
         assert tool["inputSchema"]["type"] == "object"
         assert isinstance(tool["description"], str) and tool["description"]
@@ -225,7 +226,7 @@ def test_mcp_http_roundtrip():
         with urllib.request.urlopen(server.url.replace("/mcp", "/health"), timeout=5) as response:
             health = json.load(response)
         assert health["ok"] is True
-        assert health["tools"] == 51
+        assert health["tools"] == 55
 
         evil = urllib.request.Request(
             server.url,
@@ -250,7 +251,7 @@ def test_mcp_http_roundtrip():
         assert init["result"]["protocolVersion"] == "2024-11-05"
 
         tools = post({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-        assert len(tools["result"]["tools"]) == 51
+        assert len(tools["result"]["tools"]) == 55
 
         hooks = post(
             {
@@ -335,7 +336,7 @@ def test_mcp_tool_calls_are_traced_on_stderr(mcp_log_file):
     )
     assert len(responses) == 4, (responses, stderr)
     assert "[mcp] initialize pytest 1" in stderr
-    assert "[mcp] tools/list -> 51 tools" in stderr
+    assert "[mcp] tools/list -> 55 tools" in stderr
     assert "[mcp] -> crypto_transform" in stderr
     ok_line = [line for line in stderr.splitlines() if line.startswith("[mcp] <- crypto_transform ok")]
     assert ok_line, stderr
@@ -346,7 +347,7 @@ def test_mcp_tool_calls_are_traced_on_stderr(mcp_log_file):
     with open(mcp_log_file, encoding="utf-8") as handle:
         written = handle.read().splitlines()
     assert "[mcp] initialize pytest 1 protocol=2024-11-05" in written
-    assert "[mcp] tools/list -> 51 tools" in written
+    assert "[mcp] tools/list -> 55 tools" in written
     assert any(line.startswith("[mcp] <- crypto_transform ok") for line in written)
     assert any(line.startswith("[mcp] <- no_such_tool error") for line in written)
 
@@ -375,3 +376,106 @@ def test_mcp_log_line_format_and_levels():
     assert level_of("Traceback (most recent call last):") == "error"
     assert level_of("failed to connect") == "error"
     assert level_of("warning: deprecated option") == "warning"
+
+
+def test_mcp_http_send_and_replay_roundtrip():
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def _reply(self, status, payload):
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):  # noqa: N802
+            self._reply(200, {"path": self.path, "replay": self.headers.get("X-Replay", "")})
+
+        def do_POST(self):  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            data = self.rfile.read(length)
+            self._reply(201, {"echo": data.decode("utf-8"), "auth": self.headers.get("Authorization", "")})
+
+        def log_message(self, *args):  # pragma: no cover - silence test server
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        responses, stderr = _run_mcp(
+            [
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {"protocolVersion": "2024-11-05", "capabilities": {}},
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "http_send",
+                        "arguments": {
+                            "method": "POST",
+                            "url": f"{base}/login",
+                            "headers": "Authorization: Bearer t1\r\nContent-Type: application/json",
+                            "body": '{"u":"a"}',
+                        },
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "traffic_search",
+                        "arguments": {"host": "127.0.0.1", "source": "mcp"},
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "http_replay",
+                        "arguments": {
+                            "id": 1,
+                            "method": "GET",
+                            "url": f"{base}/profile?uid=2",
+                            "set_headers": {"X-Replay": "yes"},
+                        },
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "tools/call",
+                    "params": {"name": "traffic_get", "arguments": {"id": 1}},
+                },
+            ]
+        )
+    finally:
+        server.shutdown()
+
+    assert len(responses) == 5, (responses, stderr)
+    sent = responses[1]["result"]["structuredContent"]
+    assert sent["status"] == 201 and sent["source"] == "mcp"
+    assert json.loads(sent["resp_body"])["echo"] == '{"u":"a"}'
+
+    search = responses[2]["result"]["structuredContent"]
+    assert search["total"] == 1 and search["events"][0]["id"] == 1
+
+    replay = responses[3]["result"]["structuredContent"]
+    assert replay["status"] == 200 and replay["source"] == "mcp-replay"
+    assert replay["replay_of"] == 1 and replay["url"].endswith("/profile?uid=2")
+    assert "X-Replay: yes" in replay["req_headers"]
+
+    stored = responses[4]["result"]["structuredContent"]
+    assert stored["method"] == "POST" and "Bearer t1" in stored["req_headers"]

@@ -11,14 +11,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from src.api_proxy import ApiProxy, CertificateAuthority, subject_hash_old
+from src.api_proxy import ApiProxy, CertificateAuthority, ProxyError, coerce_headers, send_http_request, subject_hash_old
 
 
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def do_GET(self):  # noqa: N802
-        body = json.dumps({"path": self.path, "ok": True}).encode("utf-8")
+        if self.path.startswith("/redirect"):
+            self.send_response(302)
+            self.send_header("Location", "/final?from=302")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body = json.dumps({"path": self.path, "ok": True, "header": self.headers.get("X-Token", "")}).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -276,3 +282,45 @@ def test_leaf_cache_is_scoped_to_ca_and_rotates(tmp_path):
     second_leaf, _ = second.leaf_for("example.com")
     assert second_leaf != first_leaf
     assert os.path.isfile(second_leaf)
+
+
+def test_coerce_headers_accepts_raw_mapping_and_pairs():
+    assert coerce_headers("X-A: 1\r\nX-B: two") == [("X-A", "1"), ("X-B", "two")]
+    assert coerce_headers({"X-A": "1"}) == [("X-A", "1")]
+    assert coerce_headers([{"name": "X-A", "value": "1"}, ("X-B", "2")]) == [("X-A", "1"), ("X-B", "2")]
+    assert coerce_headers(None) == []
+
+
+def test_send_http_request_builds_record_and_follows_redirects():
+    server = _http_server()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        record = send_http_request(
+            "POST",
+            f"{base}/login?x=1",
+            headers="X-Token: abc\r\nContent-Type: application/json",
+            body='{"u":"a"}',
+            source="mcp",
+        )
+        assert record["status"] == 201 and record["source"] == "mcp"
+        assert record["method"] == "POST"
+        assert record["url"].endswith("/login?x=1")
+        assert "X-Token: abc" in record["req_headers"]
+        assert "Content-Length: 9" in record["req_headers"]
+        assert '{"u":"a"}' in record["resp_body"]
+        assert not record.get("error")
+
+        hop = send_http_request("GET", f"{base}/redirect", headers={"X-Token": "t"}, follow_redirects=True)
+        assert hop["status"] == 200
+        assert hop["url"].endswith("/final?from=302")
+        assert hop["redirects"] == [f"{base}/redirect"]
+        assert '"header": "t"' in hop["resp_body"]
+
+        raw = send_http_request("POST", f"{base}/bin", body="AAEC", body_base64=True)
+        assert raw["status"] == 201
+        assert '"echo"' in raw["resp_body"] and "AAEC" not in raw["resp_body"]
+
+        with pytest.raises(ProxyError):
+            send_http_request("GET", "ftp://example.com/x")
+    finally:
+        server.shutdown()

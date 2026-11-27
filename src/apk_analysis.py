@@ -1,8 +1,10 @@
 """APK pulling, jadx decompilation and sensitive-string scanning."""
 from __future__ import annotations
 
+import base64
 import filecmp
 import html
+import ipaddress
 import json
 import os
 import re
@@ -12,6 +14,7 @@ import time
 import zipfile
 from dataclasses import asdict, dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from urllib.parse import urlsplit
 
 from .app_paths import APP_DIR
 
@@ -41,23 +44,96 @@ class Rule:
 BUILTIN_RULES: List[Rule] = [
     Rule("阿里云 AccessKey", r"LTAI[0-9A-Za-z]{12,24}", "critical", "阿里云 AccessKey ID"),
     Rule("AWS AccessKey", r"AKIA[0-9A-Z]{16}", "critical", "AWS Access Key ID"),
+    Rule("AWS Secret Key", r"(?i)aws_?secret_?access_?key\s*[:=]\s*[\"']?([A-Za-z0-9/+=]{40})", "critical", "AWS Secret Access Key"),
     Rule("腾讯云 SecretId", r"AKID[0-9A-Za-z]{30,40}", "critical", "腾讯云 SecretId"),
     Rule("Google API Key", r"AIza[0-9A-Za-z_\-]{35}", "high", "Google API Key"),
+    Rule("GitHub Token", r"(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})", "critical", "GitHub Personal Access Token"),
+    Rule("Slack Token", r"xox[abposr]-[A-Za-z0-9-]{10,}", "high", "Slack Bot/User Token"),
+    Rule("Stripe Key", r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}", "high", "Stripe Secret/Restricted Key"),
+    Rule("SendGrid Key", r"SG\.[\w-]{22}\.[\w-]{43}", "high", "SendGrid API Key"),
+    Rule("钉钉机器人", r"https://oapi\.dingtalk\.com/robot/send\?access_token=[0-9a-f]{32,}", "high", "钉钉群机器人 Webhook"),
+    Rule("企业微信 Webhook", r"https://qyapi\.weixin\.qq\.com/cgi-bin/webhook/send\?key=[\w-]{20,}", "high", "企业微信群机器人 Webhook"),
     Rule("私钥", r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----", "critical", "硬编码私钥"),
     Rule("JWT", r"eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}", "high", "JWT / Token"),
     Rule("数据库连接串", r"(?i)(?:jdbc|mongodb(?:\+srv)?|mysql|redis|postgres(?:ql)?)://[^\s\"'<>]+", "high", "数据库连接串"),
+    Rule("URL 内嵌凭据", r"(?i)\b(?:ftp|sftp|ssh|telnet|ldap|ldaps|redis|mongodb(?:\+srv)?|amqp):\/\/[^\/\s:@]+:[^\/\s@]+@", "high", "URL 中带明文账号密码"),
     Rule(
         "硬编码密码/密钥",
-        r"(?i)(?:password|passwd|pwd|secret|token|api[_-]?key|app[_-]?secret|access[_-]?key)\s*[:=]\s*[\"']([^\"'\n]{6,120})[\"']",
+        r"(?i)(?:password|passwd|pwd|secret|token|api[_-]?key|app[_-]?secret|access[_-]?key|client[_-]?secret)\s*[:=]\s*[\"']([^\"'\n]{6,120})[\"']",
         "high",
         "字段赋值中的密码或密钥",
     ),
-    Rule("Bearer Token", r"(?i)Bearer\s+[A-Za-z0-9\-._~+/]{20,}", "medium", "Bearer 认证头"),
+    Rule(
+        "签名密钥",
+        r"(?i)(?:sign(?:ature)?[_-]?(?:key|secret)|app[_-]?secret|salt)\s*[:=]\s*[\"']([^\"'\n]{6,120})[\"']",
+        "high",
+        "签名/加盐密钥",
+    ),
+    Rule("Bearer Token", r"(?i)Bearer\s+([A-Za-z0-9\-._~+/]{20,}={0,2})", "medium", "Bearer 认证头"),
     Rule("Firebase 地址", r"https://[a-z0-9\-]+\.firebaseio\.com", "medium", "Firebase Realtime Database"),
     Rule("身份证号", r"\b[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b", "medium", "中国居民身份证号"),
+    Rule("内网地址", r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b", "medium", "硬编码内网 IP"),
+    Rule("中国手机号", r"\b1[3-9]\d{9}\b", "low", "硬编码手机号"),
     Rule("URL", r"https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]{8,}", "low", "硬编码 HTTP 地址"),
-    Rule("IPv4", r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "low", "硬编码 IP 地址"),
+    Rule("IPv4", r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "low", "公网 IP 地址"),
 ]
+
+_PLACEHOLDER_RULES = {"硬编码密码/密钥", "签名密钥", "Bearer Token", "AWS Secret Key"}
+
+# Library namespaces and schema URLs that appear in every APK; they are not leaks.
+_NOISE_HOSTS = {
+    "schemas.android.com",
+    "www.w3.org",
+    "w3.org",
+    "ns.adobe.com",
+    "xmlpull.org",
+    "xml.org",
+    "www.xml.org",
+    "json-schema.org",
+    "json.org",
+    "www.json.org",
+    "localhost",
+    "127.0.0.1",
+    "0.0.0.0",
+    "developer.android.com",
+    "play.google.com",
+    "apache.org",
+    "www.apache.org",
+    "opensource.org",
+    "www.opensource.org",
+    "creativecommons.org",
+    "mozilla.org",
+    "www.mozilla.org",
+    "purl.org",
+    "ietf.org",
+    "www.ietf.org",
+    "unicode.org",
+    "www.unicode.org",
+    "kotlinlang.org",
+    "github.com",
+    "goo.gl",
+    "schemas.xmlsoap.org",
+    "xmlns.com",
+    "xmlns.jcp.org",
+    "java.sun.com",
+    "docs.oracle.com",
+}
+
+_URL_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".css", ".js", ".woff", ".woff2", ".ttf", ".mp3", ".mp4")
+
+_PLACEHOLDER_RE = re.compile(
+    r"(?i)(?:"
+    r"^(?:x{3,}|\*{3,}|\.{3,}|-{3,})$"
+    r"|^(?:your|my)[_-].+"
+    r"|^<[^<>]*>$"
+    r"|^\$\{[^}]*\}$"
+    r"|^\{\{[^}]*\}\}$"
+    r"|^(?:changeme|change[_-]?me|placeholder|example|sample|dummy|testing|none|null|nil|true|false|undefined|todo)$"
+    r")"
+)
+
+_TEST_PHONES = {"13800138000", "13800000000", "13900000000", "10000000000"}
+
 
 _SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 
@@ -173,6 +249,103 @@ def _is_boring_ip(value: str) -> bool:
     return any(part > 255 for part in octets)
 
 
+def _is_private_ip(value: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_multicast
+
+
+def _is_placeholder(value: str) -> bool:
+    """Reject template/demo values that make password rules noisy."""
+    text = str(value or "").strip().strip("\"'")
+    if len(text) < 4:
+        return True
+    if _PLACEHOLDER_RE.search(text):
+        return True
+    return not any(ch.isascii() and ch.isalnum() for ch in text)
+
+
+def _noise_host(host: str) -> bool:
+    host = (host or "").lower().rstrip(".")
+    if not host:
+        return True
+    if host in _NOISE_HOSTS:
+        return True
+    if host.endswith((".github.io", ".w3.org", ".apache.org")):
+        return True
+    return host.startswith(("schemas.", "xmlns."))
+
+
+def _is_noise_url(value: str) -> bool:
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return False
+    if _noise_host(parsed.hostname or ""):
+        return True
+    return value.lower().split("?")[0].endswith(_URL_SUFFIXES)
+
+
+def _valid_jwt(value: str) -> bool:
+    parts = value.split(".")
+    if len(parts) != 3 or not parts[0].startswith("eyJ"):
+        return False
+    try:
+        raw = base64.urlsafe_b64decode(parts[0] + "=" * (-len(parts[0]) % 4))
+        header = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return False
+    return isinstance(header, dict) and "alg" in header
+
+
+def _is_known_phone(value: str) -> bool:
+    if value in _TEST_PHONES:
+        return True
+    tail = value[3:]
+    return len(set(tail)) <= 2
+
+
+def _dedupe_value(finding: Finding) -> str:
+    """Cross-file identity for low-value values that repeat in every source file."""
+    if finding.rule == "URL":
+        try:
+            parsed = urlsplit(finding.match)
+        except ValueError:
+            return finding.match
+        host = (parsed.hostname or "").lower()
+        if host.startswith("www."):
+            host = host[4:]
+        if not host:
+            return finding.match
+        return f"{parsed.scheme.lower()}://{host}{parsed.path.rstrip('/')}?{parsed.query}"
+    if finding.rule in ("IPv4", "内网地址", "中国手机号"):
+        return finding.match
+    return ""
+
+
+def _accepted_value(rule_name: str, match: "re.Match[str]") -> Optional[str]:
+    """Apply false-positive filters shared by line scans and DEX string scans."""
+    value = match.group(0).strip()
+    if not value:
+        return None
+    secret = match.group(1) if match.groups() else value
+    if rule_name in _PLACEHOLDER_RULES and _is_placeholder(secret):
+        return None
+    if rule_name == "JWT" and not _valid_jwt(value):
+        return None
+    if rule_name == "URL" and _is_noise_url(value):
+        return None
+    if rule_name == "IPv4" and (_is_boring_ip(value) or _is_private_ip(value)):
+        return None
+    if rule_name == "中国手机号" and _is_known_phone(value):
+        return None
+    if len(value) > 300:
+        value = value[:300] + "..."
+    return value
+
+
 def scan_text(
     text: str,
     display_name: str,
@@ -189,15 +362,9 @@ def scan_text(
             if per_rule.get(rule.name, 0) >= MAX_PER_RULE_FILE:
                 continue
             for match in pattern.finditer(line):
-                value = match.group(0).strip()
+                value = _accepted_value(rule.name, match)
                 if not value:
                     continue
-                if rule.name == "IPv4" and _is_boring_ip(value):
-                    continue
-                if rule.name == "URL" and value.endswith((".png", ".jpg", ".gif", ".svg")):
-                    continue
-                if len(value) > 300:
-                    value = value[:300] + "..."
                 findings.append(
                     Finding(
                         rule=rule.name,
@@ -226,15 +393,9 @@ def scan_dex_bytes(
     per_rule: Dict[str, int] = {}
     for rule, pattern in rules:
         for match in pattern.finditer(text):
-            value = match.group(0).strip()
+            value = _accepted_value(rule.name, match)
             if not value:
                 continue
-            if rule.name == "IPv4" and _is_boring_ip(value):
-                continue
-            if rule.name == "URL" and value.endswith((".png", ".jpg", ".gif", ".svg")):
-                continue
-            if len(value) > 300:
-                value = value[:300] + "..."
             findings.append(
                 Finding(
                     rule=rule.name,
@@ -692,9 +853,17 @@ def analyze(
         result.errors.extend(errors)
 
     unique: Dict[Tuple[str, str, str, int], Finding] = {}
+    seen_values = set()
     for finding in result.findings:
         key = (finding.rule, finding.file, finding.match, finding.line)
-        unique.setdefault(key, finding)
+        if key in unique:
+            continue
+        duplicate_key = _dedupe_value(finding)
+        if duplicate_key:
+            if duplicate_key in seen_values:
+                continue
+            seen_values.add(duplicate_key)
+        unique[key] = finding
     result.findings = list(unique.values())
     result.elapsed = time.time() - started
     log(
