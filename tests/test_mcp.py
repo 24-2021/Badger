@@ -480,3 +480,75 @@ def test_mcp_http_send_and_replay_roundtrip():
 
     stored = responses[4]["result"]["structuredContent"]
     assert stored["method"] == "POST" and "Bearer t1" in stored["req_headers"]
+
+
+def _http_status(server, method, path, headers=None, skip_host=False, body=None):
+    import http.client
+
+    conn = http.client.HTTPConnection(server.host, server.port, timeout=10)
+    try:
+        conn.putrequest(method, path, skip_host=skip_host)
+        for key, value in (headers or {}).items():
+            conn.putheader(key, value)
+        conn.endheaders(body)
+        response = conn.getresponse()
+        response.read()
+        return response.status
+    finally:
+        conn.close()
+
+
+def test_mcp_http_rejects_foreign_host_and_origin_on_all_methods():
+    session = AutomationSession(on_event=lambda event: None)
+    server = McpHttpServer(session, "127.0.0.1", 0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # DNS-rebinding style request: loopback socket, attacker-controlled Host.
+        assert _http_status(server, "GET", "/health", {"Host": "evil.example"}, skip_host=True) == 403
+        assert (
+            _http_status(
+                server,
+                "POST",
+                "/mcp",
+                {"Host": "evil.example", "Content-Type": "application/json", "Content-Length": "2"},
+                skip_host=True,
+                body=b"{}",
+            )
+            == 403
+        )
+        # Cross-origin GET (SSE stream) must be refused as well as POST.
+        assert _http_status(server, "GET", "/sse", {"Origin": "http://evil.example"}) == 403
+        assert _http_status(server, "DELETE", "/mcp", {"Origin": "http://evil.example"}) == 403
+        # Legitimate loopback clients keep working.
+        assert _http_status(server, "GET", "/health") == 200
+        assert _http_status(server, "GET", "/health", {"Origin": "http://localhost:3000"}) == 200
+        assert (
+            _http_status(
+                server, "GET", "/health", {"Host": f"localhost:{server.port}"}, skip_host=True
+            )
+            == 200
+        )
+    finally:
+        server.shutdown()
+        session.close()
+
+
+def test_mcp_http_rejects_oversized_request_body():
+    from src.mcp_server import MAX_REQUEST_BYTES
+
+    session = AutomationSession(on_event=lambda event: None)
+    server = McpHttpServer(session, "127.0.0.1", 0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        status = _http_status(
+            server,
+            "POST",
+            "/mcp",
+            {"Content-Type": "application/json", "Content-Length": str(MAX_REQUEST_BYTES + 1)},
+        )
+        assert status == 413
+    finally:
+        server.shutdown()
+        session.close()

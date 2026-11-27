@@ -38,6 +38,10 @@ from src.source_index import SourceIndex
 
 VERSION = "1.3.3"
 PROTOCOL_VERSION = "2024-11-05"
+# HTTP transport hardening: cap request bodies and only trust loopback Host headers.
+MAX_REQUEST_BYTES = 8 * 1024 * 1024
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_WILDCARD_BINDS = frozenset({"", "0.0.0.0", "::"})
 
 
 def _schema(properties: Optional[Dict[str, Any]] = None, required: Optional[List[str]] = None) -> Dict[str, Any]:
@@ -1090,6 +1094,26 @@ class _McpHttpHandler(BaseHTTPRequestHandler):
     def _origin_allowed(self) -> bool:
         return not self.headers.get("Origin") or bool(self._cors_origin())
 
+    def _host_allowed(self) -> bool:
+        """Reject foreign Host headers (DNS rebinding) unless bound to a wildcard."""
+        bound = str(getattr(self.mcp, "host", "") or "")
+        if bound in _WILDCARD_BINDS:
+            return True  # user explicitly exposed the service on the network
+        raw = self.headers.get("Host", "")
+        if not raw:
+            return True  # HTTP/1.0 clients may omit Host
+        try:
+            host = urlparse("//" + raw).hostname or ""
+        except ValueError:
+            return False
+        return host in _LOOPBACK_HOSTS or host == bound.lower()
+
+    def _request_allowed(self) -> bool:
+        if self._origin_allowed() and self._host_allowed():
+            return True
+        self._send_json(403, {"error": "origin not allowed"})
+        return False
+
     def _send_json(self, code: int, payload: Dict[str, Any]) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
@@ -1116,6 +1140,10 @@ class _McpHttpHandler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             length = 0
+        if length > MAX_REQUEST_BYTES:
+            self.close_connection = True  # body is left unread; do not reuse the socket
+            self._send_json(413, {"error": "request body too large"})
+            return None
         raw = self.rfile.read(max(0, length))
         try:
             payload = json.loads(raw.decode("utf-8"))
@@ -1147,8 +1175,7 @@ class _McpHttpHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_DELETE(self) -> None:
-        if not self._origin_allowed():
-            self._send_json(403, {"error": "origin not allowed"})
+        if not self._request_allowed():
             return
         if urlparse(self.path).path == "/mcp":
             self._send_empty(204)
@@ -1156,6 +1183,8 @@ class _McpHttpHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": "not found"})
 
     def do_GET(self) -> None:
+        if not self._request_allowed():
+            return
         parsed = urlparse(self.path)
         if parsed.path in ("/health", "/healthz"):
             self._send_json(
@@ -1176,8 +1205,7 @@ class _McpHttpHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": "not found", "paths": ["/mcp", "/sse", "/messages", "/health"]})
 
     def do_POST(self) -> None:
-        if not self._origin_allowed():
-            self._send_json(403, {"error": "origin not allowed"})
+        if not self._request_allowed():
             return
         parsed = urlparse(self.path)
         request = self._read_json()
