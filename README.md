@@ -40,10 +40,10 @@
 
 不想安装 Python/SDK 时，直接下载：
 
-[Badger-v1.3.1-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.1/Badger-v1.3.1-win64.exe)
+[Badger-v1.3.2-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.2/Badger-v1.3.2-win64.exe)
 
 ```text
-SHA256: 9d2f8e05e126af63cdf698dec03a2f8ee9873eae803aa7d2dd9316a2ec979e90
+SHA256: aaf1846649b83bbd0c409492e4687c9a09fca417e7ed1882c122706808ffa2a4
 ```
 
 - 双击运行，无需 Python。首次启动会在 exe 同目录生成 `hook_scripts/`、`platform-tools/`、`analysis/` 与 `gui_config.json`；不会覆盖已有 Hook 或配置。
