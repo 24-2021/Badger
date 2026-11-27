@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qsl, unquote_to_bytes
 
 MAX_INPUT = 2 * 1024 * 1024
+MAX_DECOMPRESSED = 16 * 1024 * 1024  # zip-bomb guard for gzip/zlib layers
 MAX_PREVIEW = 4096
 MAX_CANDIDATES = 60
 
@@ -300,17 +301,25 @@ def _hash_hint(value: str) -> Optional[Dict[str, Any]]:
     }
 
 
+def _bounded_inflate(value: bytes, wbits: int) -> Optional[bytes]:
+    """Inflate ``value`` but refuse streams that are truncated or expand past the cap."""
+    inflater = zlib.decompressobj(wbits)
+    try:
+        output = inflater.decompress(value, MAX_DECOMPRESSED + 1)
+    except zlib.error:
+        return None
+    if len(output) > MAX_DECOMPRESSED or not inflater.eof:
+        return None
+    return output
+
+
 def _decompress(value: bytes) -> Optional[Tuple[bytes, str]]:
     if value.startswith(b"\x1f\x8b"):
-        try:
-            return gzip.decompress(value), "gzip"
-        except OSError:
-            return None
+        output = _bounded_inflate(value, 16 + zlib.MAX_WBITS)
+        return (output, "gzip") if output is not None else None
     if value.startswith(b"\x78"):
-        try:
-            return zlib.decompress(value), "zlib"
-        except zlib.error:
-            return None
+        output = _bounded_inflate(value, zlib.MAX_WBITS)
+        return (output, "zlib") if output is not None else None
     return None
 
 
