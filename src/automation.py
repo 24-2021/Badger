@@ -273,6 +273,19 @@ def _asset_for_abi(abi: str) -> Optional[str]:
     return None
 
 
+def _frida_version_warning(asset: str) -> str:
+    """Explain a frida-server / Python frida version mismatch, or return ''."""
+    match = re.match(r"frida-server-([0-9.]+)-android-", os.path.basename(asset or ""))
+    server = match.group(1) if match else ""
+    client = frida_module_version()
+    if server and client and server != client:
+        return (
+            f"frida-server {server} 与 Python frida {client} 版本不一致，连接大概率失败；"
+            f"请放入 frida-server-{client}-android-<abi>.xz"
+        )
+    return ""
+
+
 def _frida_root_mode(adb: Adb, auto_root: bool = True) -> str:
     """Return 'root', 'su', or '' after trying adb root."""
     if auto_root:
@@ -311,6 +324,7 @@ def deploy_frida_server(adb: Adb, auto_root: bool = True) -> Dict[str, object]:
             f"请把 frida-server 放到 {FRIDA_SERVER_DIR}"
         )
 
+    version_warning = _frida_version_warning(asset)
     root_mode = _frida_root_mode(adb, auto_root)
     if not root_mode:
         raise AutomationError(
@@ -356,9 +370,10 @@ def deploy_frida_server(adb: Adb, auto_root: bool = True) -> Dict[str, object]:
         time.sleep(0.5)
     if not running:
         detail = f" ({start_error})" if start_error else ""
+        hint = f" {version_warning}。" if version_warning else ""
         raise AutomationError(
             f"frida-server 启动失败: {message}{detail}. 模拟器可先执行 adb root；"
-            "真机需要 root 或可用的 su。"
+            f"真机需要 root 或可用的 su。{hint}"
         )
     return {
         "serial": adb.serial,
@@ -367,6 +382,7 @@ def deploy_frida_server(adb: Adb, auto_root: bool = True) -> Dict[str, object]:
         "asset": os.path.basename(asset),
         "abi": abi,
         "root": root_mode,
+        "version_warning": version_warning,
     }
 
 
