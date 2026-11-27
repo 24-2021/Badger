@@ -28,6 +28,8 @@ from .pure_x509 import subject_hash_old as _subject_hash_old
 from .apk_analysis import (
     AnalysisResult,
     analyze,
+    decompile_inputs,
+    detect_jadx,
     export_html,
     export_json,
     load_custom_rules,
@@ -46,6 +48,8 @@ from .emulator import (
 )
 from .frida_manager import FridaError, FridaManager
 from .hook_catalog import HookInfo, discover_hooks, read_script
+from .hook_gen import generate as generate_hook_scripts
+from .server_audit import build_surface, probe as probe_server, save_findings as save_server_findings
 
 BASE_DIR = APP_DIR
 HOOK_DIR = os.path.join(BASE_DIR, "hook_scripts")
@@ -499,7 +503,7 @@ class AutomationSession:
         emulator = find_emulator(self.emulator_path)
         return {
             "name": "Badger",
-            "version": "1.3.2",
+            "version": "1.3.3",
             "adb_path": self.adb_path,
             "adb_version": adb_version,
             "adb_error": adb_error,
@@ -808,7 +812,13 @@ class AutomationSession:
         scripts: List[Tuple[str, str]] = []
         missing: List[str] = []
         for name in selected:
-            hook = hooks.get(os.path.basename(str(name)))
+            wanted = os.path.basename(str(name))
+            hook = hooks.get(str(name).replace("\\", "/")) or hooks.get(wanted)
+            if hook is None:
+                hook = next(
+                    (item for key, item in hooks.items() if key.rsplit("/", 1)[-1] == wanted),
+                    None,
+                )
             if hook is None:
                 missing.append(str(name))
                 continue
@@ -1276,6 +1286,43 @@ class AutomationSession:
         if self.proxy is not None:
             self.proxy.remember(stored)
         return stored
+
+    # ── server-side API testing (MCP) ─────────────────────────────────
+
+    def api_surface(self, host: str = "", source: str = "", limit: int = 200) -> Dict[str, object]:
+        """Group captured traffic into an endpoint/parameter inventory."""
+        records = self.capture.snapshot()
+        if source.strip():
+            wanted = source.strip().lower()
+            records = [item for item in records if str(item.get("source", "")).lower() == wanted]
+        return build_surface(records, host=host, limit=limit)
+
+    def api_scan(
+        self,
+        ids: Optional[Sequence[int]] = None,
+        host: str = "",
+        checks: Optional[Sequence[str]] = None,
+        max_requests: int = 30,
+        timeout: float = 15.0,
+        package: str = "",
+    ) -> Dict[str, object]:
+        """Probe captured endpoints: auth drop, IDOR, CORS, methods, error leaks."""
+        records = self.capture.snapshot()
+        wanted_ids = {int(value) for value in (ids or []) if str(value).strip()}
+        if wanted_ids:
+            records = [item for item in records if int(item.get("id", 0) or 0) in wanted_ids]
+        if host.strip():
+            needle = host.strip().lower()
+            records = [item for item in records if needle in str(item.get("url", "")).lower()]
+        if not records:
+            raise AutomationError("没有匹配的捕获记录；先用 traffic_search / proxy_start / http_send 产生流量")
+        package_name = package.strip()
+        if package_name and not valid_package(package_name):
+            raise AutomationError(f"包名不合法: {package_name}")
+        result = probe_server(self, records, checks=checks, max_requests=max_requests, timeout=timeout)
+        if package_name:
+            result["path"] = save_server_findings(self.analysis_dir, package_name, result)
+        return result
 
     @staticmethod
     def _ca_mounts(adb: Adb) -> List[str]:
@@ -1792,6 +1839,107 @@ class AutomationSession:
             "findings": findings,
             "log_tail": logs[-5:],
         }
+
+    def decompile_apk(
+        self,
+        package: str = "",
+        apk_path: str = "",
+        output_dir: str = "",
+        jadx_path: str = "",
+        clean: bool = False,
+        timeout: int = 1800,
+    ) -> Dict[str, object]:
+        """Run jadx on an APK (or pulled APKs) and return the source tree summary."""
+        files: List[str] = []
+        if apk_path:
+            target = os.path.abspath(os.path.expanduser(apk_path))
+            if os.path.isdir(target):
+                files = [
+                    os.path.join(target, name)
+                    for name in sorted(os.listdir(target))
+                    if name.lower().endswith(".apk")
+                ]
+            elif os.path.isfile(target):
+                files = [target]
+            else:
+                raise AutomationError(f"APK 路径不存在: {target}")
+        elif package:
+            pulled = self.pull_apks(package)
+            files = list(pulled["apk_files"])
+        else:
+            raise AutomationError("package 与 apk_path 至少提供一个")
+        if not files:
+            raise AutomationError("没有找到 APK 文件")
+        target_package = package.strip() or os.path.splitext(os.path.basename(files[0]))[0] or "unknown"
+        work = output_dir.strip() or os.path.join(self.analysis_dir, target_package, "jadx")
+        work = os.path.abspath(work)
+        if not detect_jadx(jadx_path):
+            raise AutomationError("未找到 jadx：安装 tools/jadx（或 jadx_setup）或用 jadx_path 指定 jadx.bat/jadx")
+        logs: List[str] = []
+        started = time.time()
+        ok = decompile_inputs(
+            files,
+            work,
+            jadx_path,
+            logs.append,
+            timeout=max(60, min(int(timeout or 1800), 7200)),
+            clean_output=bool(clean),
+        )
+        sources = os.path.join(work, "sources")
+        java_files = 0
+        for base, _dirs, names in os.walk(sources):
+            java_files += sum(1 for name in names if name.endswith(".java"))
+        if not ok:
+            raise AutomationError("jadx 未产出源码: " + (logs[-1] if logs else "未知错误"))
+        packages = sorted(
+            {
+                "/".join(os.path.relpath(base, sources).split(os.sep)[:2])
+                for base, _dirs, names in os.walk(sources)
+                if any(name.endswith(".java") for name in names)
+            }
+            - {"."}
+        )
+        return {
+            "ok": True,
+            "package": target_package,
+            "apk_files": files,
+            "output_dir": work,
+            "sources": sources,
+            "java_files": java_files,
+            "packages": packages[:80],
+            "elapsed": round(time.time() - started, 2),
+            "log_tail": logs[-8:],
+            "note": "用 analysis_files/analysis_read/analysis_search 读取源码，再 hook_generate 生成脚本。",
+        }
+
+    def hook_generate(
+        self,
+        package: str,
+        topics: Optional[Sequence[str]] = None,
+        class_filter: str = "",
+        method_filter: str = "",
+        max_targets: int = 60,
+        output_dir: str = "",
+    ) -> Dict[str, object]:
+        """Generate Frida scripts from decompiled Java sources."""
+        if not valid_package(package):
+            raise AutomationError(f"包名不合法: {package}")
+        sources = os.path.join(self.analysis_dir, package, "jadx", "sources")
+        if not os.path.isdir(sources):
+            raise AutomationError("未找到反编译源码；先运行 apk_decompile(package) 或 apk_analyze(use_jadx=true)")
+        target = output_dir.strip() or os.path.join(self.hook_dir, "generated")
+        try:
+            return generate_hook_scripts(
+                sources,
+                package,
+                target,
+                topics=topics,
+                class_filter=class_filter,
+                method_filter=method_filter,
+                max_targets=max(1, min(int(max_targets or 60), 200)),
+            )
+        except (ValueError, FileNotFoundError) as exc:
+            raise AutomationError(str(exc)) from exc
 
     # ── UI automation and screenshots ─────────────────────────────────
 

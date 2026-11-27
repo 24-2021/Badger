@@ -8,6 +8,7 @@ dist/
 analysis/*
 !analysis/.gitkeep
 gui_config.json
+hook_scripts/generated/
 *.log
 *.zip
 .DS_Store

@@ -36,7 +36,7 @@ from src.security_audit import (
 )
 from src.source_index import SourceIndex
 
-VERSION = "1.3.2"
+VERSION = "1.3.3"
 PROTOCOL_VERSION = "2024-11-05"
 
 
@@ -161,6 +161,24 @@ TOOLS = [
     ),
     _tool("hooks_list", "List Frida hook scripts available to the AI.", _schema()),
     _tool(
+        "hook_generate",
+        "Generate Frida hook scripts from decompiled sources: finds crypto / network / root-detection / storage / native classes, hooks their methods and adds framework fallbacks. Writes hook_scripts/generated/ and returns loadable names.",
+        _schema(
+            {
+                "package": _str("analysis directory name with jadx/sources"),
+                "topics": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["crypto", "network", "root", "storage", "native"]},
+                    "description": "default: all topics",
+                },
+                "class_filter": _str("substring filter on the class name"),
+                "method_filter": _str("substring filter on hook method names"),
+                "max_targets": _int("max classes per topic", 60),
+            },
+            ["package"],
+        ),
+    ),
+    _tool(
         "frida_server_start",
         "Deploy and start the bundled frida-server matching the device ABI (may require adb root/su).",
         _schema({"auto_root": _bool("try adb root first", True)}),
@@ -232,6 +250,17 @@ TOOLS = [
         _schema(),
     ),
     _tool(
+        "api_surface",
+        "Build a server-side API inventory from captured traffic: endpoints (path templates), query/body parameter names, auth headers, status codes and test hints. Start here before api_scan.",
+        _schema(
+            {
+                "host": _str("host substring filter, e.g. api.example.com"),
+                "source": _str("proxy, okhttp, mcp, mcp-probe or mcp-replay"),
+                "limit": _int("max endpoints", 200),
+            }
+        ),
+    ),
+    _tool(
         "proxy_export_har",
         "Export all captured proxy requests as a HAR 1.2 file.",
         _schema({"path": _str("output .har path; defaults to analysis/captures_<time>.har")}),
@@ -291,6 +320,24 @@ TOOLS = [
                 "follow_redirects": _bool("follow redirects", False),
             },
             ["id"],
+        ),
+    ),
+    _tool(
+        "api_scan",
+        "Actively probe captured endpoints: drop auth headers, bump object ids (IDOR), send an evil Origin (CORS), OPTIONS method discovery, and report stack-trace leaks. Every probe is recorded into the capture buffer. Authorized targets only.",
+        _schema(
+            {
+                "ids": {"type": "array", "items": {"type": "integer"}, "description": "capture ids from traffic_search / api_surface"},
+                "host": _str("host substring: probe every captured endpoint on this host"),
+                "checks": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["errors", "unauth", "idor", "cors", "methods"]},
+                    "description": "default: all",
+                },
+                "max_requests": _int("request budget", 30),
+                "timeout": {"type": "number", "description": "per-request seconds", "default": 15},
+                "package": _str("optional package name; saves findings to analysis/<package>/server_findings.json"),
+            }
         ),
     ),
     _tool(
@@ -406,6 +453,20 @@ TOOLS = [
         _schema({"package": _str("Android package name"), "output_dir": _str("optional output directory")}, ["package"]),
     ),
     _tool(
+        "apk_decompile",
+        "Run jadx on a device package or a local APK and return the source tree summary (analysis/<package>/jadx/sources) for analysis_read and hook_generate.",
+        _schema(
+            {
+                "package": _str("installed package; pulls the APKs first"),
+                "apk_path": _str("local APK file or directory"),
+                "output_dir": _str("jadx output dir; defaults to analysis/<package>/jadx"),
+                "jadx_path": _str("explicit jadx executable"),
+                "clean": _bool("delete the output dir first", False),
+                "timeout": _int("jadx timeout seconds", 1800),
+            }
+        ),
+    ),
+    _tool(
         "apk_analyze",
         "Pull (optional), optionally jadx-decompile, scan secrets and write findings.json/report.html.",
         _schema(
@@ -512,6 +573,7 @@ TOOLS = [
                 "include_source": _bool("include jadx source audit", True),
                 "include_device": _bool("include runtime audit", True),
                 "include_traffic": _bool("include captured traffic audit", True),
+                "include_server": _bool("include api_scan server findings from analysis/<package>/server_findings.json", True),
                 "output": _str("optional Markdown output path"),
             },
             ["package"],
@@ -569,6 +631,13 @@ class Client:
             "app_launch": lambda: self.session.launch_app(str(args.get("package", ""))),
             "app_stop": lambda: self.session.stop_app(str(args.get("package", ""))),
             "hooks_list": lambda: self.session.hooks(),
+            "hook_generate": lambda: self.session.hook_generate(
+                str(args.get("package", "")),
+                args.get("topics") or None,
+                str(args.get("class_filter", "")),
+                str(args.get("method_filter", "")),
+                int(args.get("max_targets", 60) or 60),
+            ),
             "frida_server_start": lambda: self.session.ensure_frida_server(bool(args.get("auto_root", True))),
             "frida_session_start": lambda: self.session.start_session(
                 str(args.get("package", "")),
@@ -603,6 +672,11 @@ class Client:
             "proxy_stop": lambda: self.session.proxy_stop(),
             "proxy_status": lambda: self.session.proxy_status(),
             "proxy_endpoints": lambda: self.session.proxy_endpoints(),
+            "api_surface": lambda: self.session.api_surface(
+                str(args.get("host", "")),
+                str(args.get("source", "")),
+                int(args.get("limit", 200) or 200),
+            ),
             "proxy_export_har": lambda: self.session.proxy_export_har(str(args.get("path", ""))),
             "traffic_search": lambda: self.session.traffic_search(
                 str(args.get("host", "")),
@@ -636,6 +710,14 @@ class Client:
                 timeout=float(args.get("timeout", 30) or 30),
                 verify_tls=bool(args.get("verify_tls", False)),
                 follow_redirects=bool(args.get("follow_redirects", False)),
+            ),
+            "api_scan": lambda: self.session.api_scan(
+                args.get("ids") or [],
+                str(args.get("host", "")),
+                args.get("checks") or None,
+                int(args.get("max_requests", 30) or 30),
+                float(args.get("timeout", 15) or 15),
+                str(args.get("package", "")),
             ),
             "crypto_analyze": lambda: analyze_payload(
                 str(args.get("data", "")), str(args.get("content_type", ""))
@@ -695,6 +777,14 @@ class Client:
             "apk_pull": lambda: self.session.pull_apks(
                 str(args.get("package", "")), str(args.get("output_dir", ""))
             ),
+            "apk_decompile": lambda: self.session.decompile_apk(
+                str(args.get("package", "")),
+                str(args.get("apk_path", "")),
+                str(args.get("output_dir", "")),
+                str(args.get("jadx_path", "")),
+                bool(args.get("clean", False)),
+                int(args.get("timeout", 1800) or 1800),
+            ),
             "apk_analyze": lambda: self.session.analyze_apk(
                 str(args.get("package", "")),
                 str(args.get("apk_path", "")),
@@ -740,6 +830,7 @@ class Client:
                 bool(args.get("include_device", True)),
                 bool(args.get("include_traffic", True)),
                 str(args.get("output", "")),
+                bool(args.get("include_server", True)),
             ),
         }
         handler = handlers.get(name)
@@ -791,12 +882,14 @@ class Client:
                 "traffic_get(id) 取完整请求包 → crypto_analyze/crypto_transform 解密字段",
                 "http_send 主动触发接口（改参数/越权/重放），或 http_replay(id, set_headers/body) 改包重放",
                 "对重放结果再 traffic_search(source='mcp-replay') 对比状态码、长度与响应体差异",
+                "api_surface(host) 汇总服务端端点/参数/鉴权头 → api_scan(ids/host, checks=[unauth,idor,cors,methods,errors]) 自动探测并落盘 server_findings.json",
                 "traffic_security_audit / security_report 汇总流量问题并落盘",
                 "proxy_export_har(path) 导出 HAR 供 AI/人工审计",
                 "logcat_start(package) → 复现后再 logcat_poll(after=cursor)",
                 "screen_capture / ui_dump 获取视觉与控件证据",
-                "apk_pull(package) → apk_analyze(package, use_jadx=true)",
+                "apk_pull(package) → apk_analyze(package, use_jadx=true) 或 apk_decompile(package)",
                 "analysis_packages → analysis_search(pattern) → analysis_read(path, start_line/end_line)",
+                "hook_generate(package, topics=['crypto','network']) → frida_script_load(name='generated/gen_<package>_crypto.js')",
                 "analysis_findings(package) 读取静态扫描结果，再回到 analysis_read 复核证据",
                 "capture_stop / logcat_stop → 生成 findings.json/report.html",
             ],

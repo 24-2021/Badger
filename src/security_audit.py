@@ -8,6 +8,7 @@ grep.  No component is launched and no file is modified.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import struct
@@ -2106,12 +2107,15 @@ def render_report(
     source_result: Optional[Dict[str, Any]],
     device_result: Optional[Dict[str, Any]],
     traffic_result: Optional[Dict[str, Any]],
+    server_result: Optional[Dict[str, Any]] = None,
     generated: str = "",
 ) -> Dict[str, Any]:
-    coverage = merge_coverage(apk_result or {}, source_result or {}, device_result or {}, traffic_result or {})
+    coverage = merge_coverage(
+        apk_result or {}, source_result or {}, device_result or {}, traffic_result or {}
+    )
     matrix = build_checklist(coverage)
     all_findings: List[Dict[str, Any]] = []
-    for result in (apk_result, source_result, device_result, traffic_result):
+    for result in (apk_result, source_result, device_result, traffic_result, server_result):
         if isinstance(result, dict):
             all_findings.extend(result.get("findings") or [])
     all_findings.sort(key=lambda item: (_sev_rank(str(item.get("severity"))), item.get("check", ""), item.get("title", "")))
@@ -2198,8 +2202,21 @@ def render_report(
                 f"- 疑似完整性字段: {', '.join(traffic_result.get('integrity_candidates', [])[:10]) or '无'}",
             ]
         )
+    if server_result:
+        summary = server_result.get("summary") or {}
+        lines.extend(
+            [
+                "",
+                "## 服务端 / API 探测",
+                "",
+                f"- 探测请求: {server_result.get('requests', 0)}；检查项: {', '.join(server_result.get('checks', []))}",
+                f"- 发现: 高危 {summary.get('high', 0)} / 中危 {summary.get('medium', 0)} / "
+                f"低危 {summary.get('low', 0)} / 信息 {summary.get('info', 0)}",
+                "- 未授权、IDOR、CORS、方法枚举与报错泄露均为自动化初筛，需人工确认业务影响。",
+            ]
+        )
     limitations = []
-    for result in (apk_result, source_result, device_result, traffic_result):
+    for result in (apk_result, source_result, device_result, traffic_result, server_result):
         if isinstance(result, dict):
             limitations.extend(result.get("limitations") or [])
             limitations.extend(result.get("errors") or [])
@@ -2227,6 +2244,7 @@ def run_security_report(
     include_device: bool = True,
     include_traffic: bool = True,
     output: str = "",
+    include_server: bool = True,
 ) -> Dict[str, Any]:
     if not valid_package(package):
         raise ValueError(f"包名不合法: {package}")
@@ -2236,6 +2254,17 @@ def run_security_report(
     source_result: Optional[Dict[str, Any]] = None
     device_result: Optional[Dict[str, Any]] = None
     traffic_result: Optional[Dict[str, Any]] = None
+    server_result: Optional[Dict[str, Any]] = None
+    if include_server:
+        server_path = os.path.join(analysis_dir, package, "server_findings.json")
+        if os.path.isfile(server_path):
+            try:
+                with open(server_path, "r", encoding="utf-8") as handle:
+                    server_result = json.load(handle)
+            except (OSError, ValueError) as exc:
+                errors.append(f"读取服务端探测结果失败: {exc}")
+        else:
+            errors.append("没有 server_findings.json；先运行 api_scan(package=...) 探测服务端")
     files: List[str] = []
     if apk_path:
         files = resolve_apk_files(apk_path)
@@ -2266,7 +2295,9 @@ def run_security_report(
         proxy = getattr(session, "proxy", None)
         records = proxy.records() if proxy is not None else []
         traffic_result = audit_traffic(records)
-    report = render_report(package, apk_result, source_result, device_result, traffic_result)
+    report = render_report(
+        package, apk_result, source_result, device_result, traffic_result, server_result
+    )
     target = output.strip() or os.path.join(analysis_dir, package, "security_report.md")
     target = os.path.abspath(os.path.expanduser(target))
     os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -2280,6 +2311,7 @@ def run_security_report(
         "source": source_result,
         "device": device_result,
         "traffic": traffic_result,
+        "server": server_result,
         "checklist": report["checklist"],
         "findings": report["findings"],
         "errors": errors,
@@ -2288,8 +2320,6 @@ def run_security_report(
             "不得把未测试项写成通过。",
         ],
     }
-    import json
-
     with open(json_path, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, ensure_ascii=False, indent=2)
     return {

@@ -100,22 +100,43 @@ class HookInfo:
     path: str
 
 
-def discover_hooks(hook_dir: str) -> List[HookInfo]:
+def _script_title(filename: str) -> str:
+    name = filename.rsplit("/", 1)[-1][:-3]
+    prefix = "gen_"
+    if name.startswith(prefix):
+        name = name[len(prefix):]
+    return name.replace("_", " ")
+
+
+def _script_entries(hook_dir: str) -> List[tuple]:
+    entries: List[tuple] = []
     if not os.path.isdir(hook_dir):
-        return []
-    hooks: List[HookInfo] = []
+        return entries
     for filename in sorted(os.listdir(hook_dir)):
-        if not filename.endswith(".js"):
-            continue
+        if filename.endswith(".js"):
+            entries.append((filename, os.path.join(hook_dir, filename)))
+    generated = os.path.join(hook_dir, "generated")
+    if os.path.isdir(generated):
+        for filename in sorted(os.listdir(generated)):
+            if filename.endswith(".js"):
+                entries.append(
+                    ("generated/" + filename, os.path.join(generated, filename))
+                )
+    return entries
+
+
+def discover_hooks(hook_dir: str) -> List[HookInfo]:
+    hooks: List[HookInfo] = []
+    for filename, path in _script_entries(hook_dir):
         meta = _BUILTINS.get(filename, {})
         hooks.append(
             HookInfo(
                 filename=filename,
-                title=meta.get("title", filename[:-3]),
+                title=meta.get("title", _script_title(filename)),
                 category=meta.get("category", "自定义"),
                 description=meta.get("description", "用户自定义脚本"),
                 builtin=filename in _BUILTINS,
-                path=os.path.join(hook_dir, filename),
+                path=path,
             )
         )
     order = {name: index for index, name in enumerate(CATEGORY_ORDER)}
@@ -133,7 +154,8 @@ def builtin_names() -> List[str]:
 
 
 def find_hook(hook_dir: str, filename: str) -> Optional[HookInfo]:
+    wanted = str(filename or "").replace("\\", "/").strip()
     for hook in discover_hooks(hook_dir):
-        if hook.filename == filename:
+        if hook.filename == wanted or hook.filename.rsplit("/", 1)[-1] == wanted.rsplit("/", 1)[-1]:
             return hook
     return None

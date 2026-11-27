@@ -52,10 +52,11 @@ def test_mcp_initialize_and_tools_list():
     assert init["result"]["protocolVersion"] == "2024-11-05"
     assert init["result"]["serverInfo"]["name"] == "Badger"
     tools = responses[1]["result"]["tools"]
-    assert len(tools) == 55
+    assert len(tools) == 59
     names = {tool["name"] for tool in tools}
     assert {"system_status", "emulator_start", "capture_start", "capture_poll", "apk_analyze", "security_checklist", "security_report"} <= names
     assert {"traffic_search", "traffic_get", "http_send", "http_replay"} <= names
+    assert {"api_surface", "api_scan", "apk_decompile", "hook_generate"} <= names
     for tool in tools:
         assert tool["inputSchema"]["type"] == "object"
         assert isinstance(tool["description"], str) and tool["description"]
@@ -226,7 +227,7 @@ def test_mcp_http_roundtrip():
         with urllib.request.urlopen(server.url.replace("/mcp", "/health"), timeout=5) as response:
             health = json.load(response)
         assert health["ok"] is True
-        assert health["tools"] == 55
+        assert health["tools"] == 59
 
         evil = urllib.request.Request(
             server.url,
@@ -251,7 +252,7 @@ def test_mcp_http_roundtrip():
         assert init["result"]["protocolVersion"] == "2024-11-05"
 
         tools = post({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-        assert len(tools["result"]["tools"]) == 55
+        assert len(tools["result"]["tools"]) == 59
 
         hooks = post(
             {
@@ -336,7 +337,7 @@ def test_mcp_tool_calls_are_traced_on_stderr(mcp_log_file):
     )
     assert len(responses) == 4, (responses, stderr)
     assert "[mcp] initialize pytest 1" in stderr
-    assert "[mcp] tools/list -> 55 tools" in stderr
+    assert "[mcp] tools/list -> 59 tools" in stderr
     assert "[mcp] -> crypto_transform" in stderr
     ok_line = [line for line in stderr.splitlines() if line.startswith("[mcp] <- crypto_transform ok")]
     assert ok_line, stderr
@@ -347,7 +348,7 @@ def test_mcp_tool_calls_are_traced_on_stderr(mcp_log_file):
     with open(mcp_log_file, encoding="utf-8") as handle:
         written = handle.read().splitlines()
     assert "[mcp] initialize pytest 1 protocol=2024-11-05" in written
-    assert "[mcp] tools/list -> 55 tools" in written
+    assert "[mcp] tools/list -> 59 tools" in written
     assert any(line.startswith("[mcp] <- crypto_transform ok") for line in written)
     assert any(line.startswith("[mcp] <- no_such_tool error") for line in written)
 

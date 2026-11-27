@@ -1,6 +1,6 @@
 # Badger
 
-面向 Android App 的安全调试桌面工具。界面参考同目录下的 `First`（微信小程序调试工具），功能针对 Android 重写：ADB 设备/应用管理、Frida 会话、Hook 脚本、API 捕获、APK 反编译与敏感信息扫描、Logcat，以及 **MCP 自动化** 与 **AVD 模拟器** 支持。
+面向 Android App 的安全调试桌面工具。界面参考同目录下的 `First`（微信小程序调试工具），功能针对 Android 重写：ADB 设备/应用管理、Frida 会话、Hook 脚本、API 捕获、APK 反编译与敏感信息扫描、Logcat，以及 **MCP 自动化**、**客户端 + 服务端联合安全测试** 与 **AVD 模拟器** 支持。
 
 > 仅用于已获得明确授权的应用与设备。请勿用于未授权的渗透、破解或数据获取。
 
@@ -18,8 +18,10 @@
 - **捕获页证书入口**：「API 捕获」页可直接生成并安装 Badger CA、导出 PEM/CER、导入 Burp/Yakit 证书，也可勾选「注入 SSL 绕过」对控制台所选包名注入 Frida 脚本。
 - **CA 切换安全**：代理叶子证书按当前 CA 指纹缓存；CA 被替换后不会复用旧 CA 签发的叶子证书。系统信任库安装会修正 SELinux 标签，但仍需强制停止并重启目标应用（包括 Chrome），因为 Android 在进程启动时缓存信任锚。
 - **外部流量捕获**：内置无第三方依赖的 HTTP/HTTPS MITM 代理；`adb reverse` + 全局代理抓取 App 的 OkHttp、WebView、原生网络请求，记录请求/响应头、Body、状态码与耗时，支持端点聚合与 HAR 导出；可选把解密流量转发到 Burp/Yakit 二级代理。
+- **服务端 API 测试**：把捕获流量聚合成端点/参数清单（路径模板归一化 `{id}/{uuid}/{hex}`），再按预算自动重放检查——去鉴权重放、对象编号 +1（IDOR）、任意 `Origin`（CORS）、`OPTIONS` 方法枚举与响应报错泄露；所有探测请求写入抓包缓冲（`source=mcp-probe`），结果落盘 `analysis/<包名>/server_findings.json` 并可并入安全报告。
 - **APK 分析**：按包名拉取 base/split APK，可选 jadx 反编译；若 `dex_dump/` 已有运行时脱壳 DEX，会把它们反编译并合并进同一份 `jadx/sources`；内置规则扫描 AccessKey、私钥、JWT、数据库连接串、硬编码密码、Bearer、Firebase、身份证、URL/IP 等；自动生成 `findings.json` 与 `report.html`；支持自定义规则 `patterns.json`；反编译完成后可「保存源码」到任意目录，并可通过 MCP `analysis_*` 工具只读审计源码。
 - **运行时脱壳**：用 `dex_dump.js` 记录 `DexClassLoader` / `InMemoryDexClassLoader` 入口并扫描内存中的 DEX，宿主保存到 `analysis/<包名>/dex_dump/`；APK 分析页可「反编译脱壳 DEX」，把运行时 DEX 反编译后合并到 `jadx/sources`，同名类以脱壳版本为准；取消「反编译源码」时只对 DEX 原始字节做敏感信息扫描。`obfuscation_trace.js` 记录类加载、反射和动态代理元数据，辅助定位混淆入口。
+- **自动反编译 / Hook 生成**：`apk_decompile` 独立跑 jadx（设备包或本地 APK），产出 `analysis/<包名>/jadx/sources`；`hook_generate` 在源码里定位加密、网络、反调试、存储、Native 类与方法，套用固定模板生成 `hook_scripts/generated/gen_<包名>_<主题>.js`，`frida_script_load(name="generated/...")` 直接加载，避免 AI 盲写 JS。
 - **AI 自动化**：MCP 工具服务、AVD 启动、第三方模拟器连接、APK 安装、应用启动/停止、MCP 工作流提示。
 - **Logcat**：按 PID、Tag、文本、级别过滤，彩色显示，清空/导出。
 - **运行日志**：统一记录 ADB/Frida/Hook/分析事件，支持级别过滤、复制、导出。
@@ -589,8 +591,10 @@ adb connect 127.0.0.1:62001    # Nox
 ## MCP（AI 自动化）
 
 `mcp_server.py` 是**无额外 MCP SDK 依赖**的 JSON-RPC 服务，协议版本 `2024-11-05`，
-向客户端暴露 **55 个工具**，同时支持 stdio 与 HTTP/SSE。stdio 与 HTTP 在代码层固定为
-UTF-8，不依赖 Windows 代码页或 `PYTHONIOENCODING`。
+向客户端暴露 **59 个工具**，同时支持 stdio 与 HTTP/SSE。stdio 与 HTTP 在代码层固定为
+UTF-8，不依赖 Windows 代码页或 `PYTHONIOENCODING`。工具覆盖客户端（设备、Frida、APK、Hook）
+与服务端（端点清点、去鉴权/IDOR/CORS/方法/报错探测），可让 AI 在一条链路里完成
+「反编译 → 生成 Hook → 运行时抓包 → 服务端探测 → 联合报告」。
 
 ### 选择 stdio 还是 HTTP/SSE
 
@@ -619,7 +623,7 @@ start_mcp.bat --version
 预期输出：
 
 ```text
-Badger MCP 1.3.2
+Badger MCP 1.3.3
 ```
 
 再确认 Frida 绑定可用：
@@ -788,7 +792,7 @@ curl -s http://127.0.0.1:8765/health
 预期返回（字段顺序可能不同）：
 
 ```json
-{"ok":true,"server":"Badger","version":"1.3.2","protocol":"2024-11-05","transport":"http","tools":55}
+{"ok":true,"server":"Badger","version":"1.3.3","protocol":"2024-11-05","transport":"http","tools":59}
 ```
 
 手工验证 `initialize`、`tools/list` 和 `system_status`（Git Bash / WSL / macOS / Linux）：
@@ -825,8 +829,8 @@ curl -N http://127.0.0.1:8765/sse
 
 | 按钮 | 实际行为 | 适用场景 |
 |---|---|---|
-| **MCP 自检** | 启动真实 stdio 子进程，执行 `initialize` + `tools/list`，随后退出 | 验证 Python、脚本路径和 55 个工具，不常驻 |
-| **一键启动 MCP** | 后台启动 `mcp_server.py --http`，状态变为 `HTTP 运行中 · 55 个工具` | Cursor/Cline/脚本共享服务；关闭 GUI 即结束 |
+| **MCP 自检** | 启动真实 stdio 子进程，执行 `initialize` + `tools/list`，随后退出 | 验证 Python、脚本路径和 59 个工具，不常驻 |
+| **一键启动 MCP** | 后台启动 `mcp_server.py --http`，状态变为 `HTTP 运行中 · 59 个工具` | Cursor/Cline/脚本共享服务；关闭 GUI 即结束 |
 | **复制客户端配置** | 生成 `mcpServers` + `command`/`args` 的 stdio JSON | Claude Desktop、Cline、Cursor 的 stdio 模式 |
 | **复制 HTTP 配置** | 生成当前实际端口的 `{"url": "..."}` JSON | Cursor/Cline 的 Remote/HTTP 模式 |
 | **复制命令** | 复制 `"<python>" "<mcp_server.py>"` | 终端手工启动、排查客户端拉起失败 |
@@ -846,13 +850,13 @@ MCP 的活动记录在**左侧「MCP 日志」模块**（「运行日志」之�
 
 ### 配置后的验证清单
 
-1. 在终端运行 GUI 复制的「启动命令」并在末尾加 `--version`，应输出 `Badger MCP 1.3.2`。
-2. GUI 点「MCP 自检」，应提示 `自检通过 · 55 个工具`，协议为 `2024-11-05`。
-3. HTTP 模式访问 `/health`，`tools` 必须是 `55`，`transport` 是 `http`。
+1. 在终端运行 GUI 复制的「启动命令」并在末尾加 `--version`，应输出 `Badger MCP 1.3.3`。
+2. GUI 点「MCP 自检」，应提示 `自检通过 · 59 个工具`，协议为 `2024-11-05`。
+3. HTTP 模式访问 `/health`，`tools` 必须是 `59`，`transport` 是 `http`。
 4. 客户端里调用 `system_status`，确认 `adb_online`、`frida_version`、`devices` 与
    `adb_error` 符合预期。
 5. 再调用 `adb_devices` 或 `app_list`。若这里失败，先修设备/adb，不要怀疑 MCP 握手。
-6. 工具列表为空或少于 43 个，通常是客户端缓存了旧配置：完全退出客户端再启动，或删除
+6. 工具列表为空或少于 59 个，通常是客户端缓存了旧配置：完全退出客户端再启动，或删除
    旧的 MCP 进程后重试。
 
 ### 常见故障排查
@@ -868,7 +872,7 @@ MCP 的活动记录在**左侧「MCP 日志」模块**（「运行日志」之�
 | HTTP 404 | 路径写成 `/`、`/api` 或 SSE/Streamable 混用 | POST 用 `/mcp`；SSE 用 `/sse` 或 `GET /mcp` |
 | HTTP 403 `origin not allowed` | 客户端带了非本机 `Origin`，或从局域网访问 | 使用 `localhost`/`127.0.0.1`；不要绑定 `0.0.0.0` |
 | 中文乱码 | 旧终端代码页或客户端未按 UTF-8 解码 | 设置 `PYTHONIOENCODING=utf-8`；Windows 终端可 `chcp 65001`；服务端固定 UTF-8 |
-| `tools/list` 只有旧工具 | 客户端缓存/旧进程仍在运行 | 结束旧 MCP 进程，重启客户端；确认版本 `1.3.2` |
+| `tools/list` 只有旧工具 | 客户端缓存/旧进程仍在运行 | 结束旧 MCP 进程，重启客户端；确认版本 `1.3.3` |
 | `adb devices` 为空 | MCP 进程找不到项目 adb，或设备未授权 | 配置 `--adb` 绝对路径；先在 GUI 里确认设备在线 |
 | `frida-server` 未运行 | 设备无 root、未部署或被杀 | GUI 点「推送并启动 frida-server」；模拟器 `adb root`，真机 `su` |
 | `apk_analyze` 超时 | jadx 大 APK 耗时超过客户端默认超时 | 改用 GUI 分析，或提高客户端工具超时；先「仅拉取 APK」再分析 |
@@ -884,12 +888,13 @@ MCP 的 `adb_shell`、`app_install`、`proxy_start` 能力较强，只在自有�
 | 环境 | `system_status`、`adb_devices`、`select_device`、`adb_connect`、`adb_shell` |
 | 模拟器 | `emulator_list`、`emulator_start`、`emulator_wait`、`emulator_stop` |
 | 应用 | `app_list`、`app_details`、`app_install`、`app_launch`、`app_stop` |
-| Frida | `hooks_list`、`frida_server_start`、`frida_session_start`、`frida_script_load`、`frida_session_stop` |
+| Frida | `hooks_list`、`hook_generate`、`frida_server_start`、`frida_session_start`、`frida_script_load`、`frida_session_stop` |
 | 捕获 | `capture_start`、`capture_poll`、`capture_stop` |
 | 流量 / 发包 | `traffic_search`、`traffic_get`、`http_send`、`http_replay` |
+| 服务端 API | `api_surface`、`api_scan` |
 | 代理 | `proxy_start`、`proxy_stop`、`proxy_status`、`proxy_endpoints`、`proxy_export_har` |
 | 日志 | `logcat_start`、`logcat_poll`、`logcat_stop` |
-| APK | `apk_pull`、`apk_analyze` |
+| APK | `apk_pull`、`apk_analyze`、`apk_decompile` |
 | 反编译源码 | `analysis_packages`、`analysis_files`、`analysis_read`、`analysis_search`、`analysis_findings` |
 | 客户端安全 | `security_checklist`、`apk_security_audit`、`source_security_audit`、`device_security_audit`、`traffic_security_audit`、`security_report` |
 | UI | `ui_dump`、`ui_tap`、`ui_text`、`ui_swipe`、`screen_capture` |
@@ -919,6 +924,52 @@ MCP 的 `adb_shell`、`app_install`、`proxy_start` 能力较强，只在自有�
 注意：`http_send`/`http_replay` 由主机侧发起，不带设备会话、App 的 UA/证书或客户端签名逻辑；
 需要还原 App 行为时优先用 `http_replay` 并补齐签名头，必要时再回到设备上触发。
 
+### 服务端 API 测试（api_surface / api_scan）
+
+服务端测试只使用**已捕获的流量**，不主动爬站或扫外网；每条探测请求都经过代理/捕获通道记录，
+因此在 GUI 表格、`traffic_search` 与 HAR 导出里都能复核。
+
+| 工具 | 参数 | 作用 |
+|---|---|---|
+| `api_surface` | `host`、`source`、`limit` | 按 `方法 + scheme://host/路径模板` 聚合端点；数字/UUID/长 hex 归一为 `{id}`/`{uuid}`/`{hex}`；返回查询参数名、JSON/表单字段名、鉴权头、状态码、Content-Type 与测试提示 |
+| `api_scan` | `ids`、`host`、`checks`、`max_requests`、`timeout`、`package` | 在请求预算内重放探测：`unauth` 去鉴权后仍 2xx、`idor` 对象号 +1 后响应变化、`cors` 回显任意 `Origin`、`methods` 读 `Allow`、`errors` 命中异常/路径信息；`package` 合法时落盘 |
+
+`checks` 默认全部执行。探测结果结构：
+
+```json
+{"ok":true,"checks":["errors","unauth","idor","cors","methods"],"requests":12,
+ "findings":[{"check":"unauth","severity":"high","title":"去除鉴权头后仍返回成功",
+              "endpoint":"GET https://api.example.com/api/users/{id}","evidence":"...",
+              "request":{...},"response":{...},"recommendation":"..."}],
+ "summary":{"total":4,"high":2,"medium":1,"low":1,"info":0}}
+```
+
+```json
+{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"api_surface","arguments":{"host":"api.example.com"}}}
+{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"api_scan","arguments":{"host":"api.example.com","checks":["unauth","idor"],"max_requests":20,"package":"com.example.target"}}}
+{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"security_report","arguments":{"package":"com.example.target","include_server":true}}}
+```
+
+- 探测请求标记 `source=mcp-probe`；`max_requests` 是硬上限（1–200），达到后返回 `truncated=true`。
+- 2xx 但响应体是登录页/错误 JSON 时按软失败处理，不报未授权。
+- IDOR 只看「编号 +1 后仍 2xx 且响应体变化」，属于初筛；确认越权需人工核对资源归属。
+- `security_report(include_server=true)` 会读取 `analysis/<包名>/server_findings.json`，在报告中增加「服务端 / API 探测」章节并并入总发现表。
+
+### 自动反编译与 Hook 生成（apk_decompile / hook_generate）
+
+```text
+apk_decompile(package) 或 apk_decompile(apk_path="app.apk")
+→ analysis/<包名>/jadx/sources
+→ hook_generate(package, topics=["crypto","network","root","storage","native"])
+→ hook_scripts/generated/gen_<包名>_<主题>.js
+→ frida_script_load(name="generated/gen_<包名>_crypto.js")
+```
+
+- `apk_decompile` 复用 GUI 同款 jadx 探测（`tools/jadx` 或 `jadx_path`），支持 `clean` 与超时；返回 `java_files`、包前缀、`log_tail`，源码可直接交给 `analysis_read`/`analysis_search`。
+- `hook_generate` 先按主题正则扫描源码中的类与方法（每类最多 12 个方法、每主题最多 60 个类），再用固定模板生成 `Java.perform` 脚本；同时附带 Cipher/MessageDigest、OkHttp、`Runtime.exec`/Debug、SharedPreferences/SQLite、`System.loadLibrary` 等框架级兜底。
+- 脚本以 LF 写入，`hook_scripts/generated/` 默认不纳入版本控制；`hooks_list` 会以 `generated/<文件名>` 列出，`frida_script_load` 支持相对名与基名解析。
+- 生成的脚本只是起点：混淆/加固、Native 自实现算法或服务端下发代码仍需人工补充。
+
 ### AI 渗透测试工作流
 
 ```text
@@ -932,12 +983,14 @@ system_status → adb_devices
 → crypto_analyze / crypto_transform（解密参数或签名）
 → http_replay(id, set_headers, body) 或 http_send(url, headers, body) 验证越权/注入
 → traffic_search(source="mcp-replay") 对比响应差异
+→ api_surface(host) → api_scan(host/ids, checks=[unauth,idor,cors,methods,errors], package=...)
 → screen_capture / ui_dump 取证
-→ apk_pull(package) → apk_analyze(package, use_jadx=true)
+→ apk_pull(package) → apk_analyze(package, use_jadx=true) 或 apk_decompile(package)
 → analysis_packages → analysis_search / analysis_read / analysis_findings
+→ hook_generate(package, topics=[...]) → frida_script_load(name="generated/...")
 → apk_security_audit / source_security_audit
 → device_security_audit / traffic_security_audit
-→ security_checklist → security_report
+→ security_checklist → security_report(include_server=true)
 → capture_stop / logcat_stop
 ```
 
@@ -970,7 +1023,7 @@ MCP 调用示例：
 | `dex_dump.js` | `DexClassLoader` / `InMemoryDexClassLoader` / `DelegateLastClassLoader` 入口追踪 + 内存 DEX 扫描，导出到 `analysis/<包名>/dex_dump/` |
 | `obfuscation_trace.js` | 类加载（含 `findClass`）、`Class.forName`、反射 Method/Constructor、动态代理元数据 |
 
-脚本的 `send({type: ...})` 消息会进入运行日志或 API 捕获。自定义脚本放入 `hook_scripts/` 即会自动出现在列表。
+脚本的 `send({type: ...})` 消息会进入运行日志或 API 捕获。自定义脚本放入 `hook_scripts/` 即会自动出现在列表；`hook_generate` 生成的脚本放在 `hook_scripts/generated/`，在列表中显示为 `generated/<文件名>`，不会被内置脚本覆盖，也默认不提交到仓库。
 
 反模拟器/Root 脚本只处理设备本地检测，无法绕过服务端 Play Integrity / SafetyNet 判定；模拟器上伪装 `Build` 不等于可运行 ARM 原生库，ABI 字段刻意未改。
 
@@ -1009,7 +1062,15 @@ analysis/<package>/
 ├── jadx_dex/            # 脱壳 DEX 的中间反编译结果（存在 dex_dump 时）
 ├── dex_dump/            # dex_dump.js 保存的运行时 DEX
 ├── findings.json        # 结构化结果
+├── server_findings.json # api_scan 服务端探测结果（带 package 时）
+├── security_report.md   # security_report 聚合报告
+├── security_report.json
 └── report.html          # 可浏览报告
+
+hook_scripts/
+├── *.js                 # 15 个内置脚本
+└── generated/           # hook_generate 输出（默认 gitignore）
+    └── gen_<package>_<topic>.js
 ```
 
 README 截图保存在 `docs/screenshots/`；MCP 与模拟器运行日志在 `analysis/`（如
@@ -1039,10 +1100,12 @@ Badger/
 │   ├── source_index.py  # MCP 只读反编译源码索引
 │   ├── emulator.py      # AVD 与第三方模拟器
 │   ├── mumu.py          # MuMu 15 CLI、动态 ADB 端口、连接
-│   ├── mcp_server.py    # 55 个 MCP 工具、stdio 与 HTTP/SSE
+│   ├── mcp_server.py    # 59 个 MCP 工具、stdio 与 HTTP/SSE
 │   ├── mcp_log.py       # MCP 活动日志：行格式、级别映射、analysis/mcp.log 落盘与轮转
 │   ├── frida_manager.py # Frida 会话/脚本生命周期
 │   ├── hook_catalog.py  # Hook 脚本元数据
+│   ├── hook_gen.py      # 从反编译源码定位类/方法并生成 Hook 脚本
+│   ├── server_audit.py  # 服务端端点清点与去鉴权/IDOR/CORS/方法/报错探测
 │   ├── apk_analysis.py  # 拉取、jadx、规则扫描、报告
 │   ├── security_audit.py # 2.1-2.10 清单、APK/源码/设备/流量审计与报告
 │   ├── jadx_setup.py    # 本地 JADX/JRE 17 安装与启动器
@@ -1078,6 +1141,8 @@ Badger/
 - 一键安装脚本的镜像包、代理参数、sdkmanager 路径与 `--sdk_root=` 参数格式。
 - MCP 子进程 `initialize` / `tools/list` / `tools/call` 的真实 JSON-RPC 往返，以及 HTTP `/health`、`/mcp` 往返。
 - `http_send` / `http_replay` / `traffic_search` / `traffic_get` 端到端（本地 HTTP 服务），以及原始头解析与 302 跟随。
+- 服务端端点归一化与参数聚合，`api_scan` 的去鉴权/IDOR/CORS/方法/报错探测、请求预算与 findings 落盘。
+- Hook 生成：源码类/方法定位、主题与类名过滤、`generated/` 脚本发现与相对名解析、jadx 缺失报错与反编译摘要。
 - APK 规则正反例：占位符与伪 JWT 不报、新增泄露点命中、内网/公网 IP 与手机号分流、库 URL 忽略、跨文件去重。
 - 客户端安全清单合并、合成 APK 的 Manifest/组件/签名/证书、二进制 AXML、源码规则、流量脱敏与 sign/nonce、设备权限/logcat、报告落盘。
 - MuMu 动态端口解析与 Qt 环境隔离。
@@ -1102,6 +1167,8 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - `Attach` 依赖目标进程可见且允许 ptrace；MuMu 本地化进程名已回退到应用表 PID，但应用反调试仍可能导致附加失败，建议改用 Spawn。
 - 仓库不提交 Android 系统镜像；`install_android.bat --check` 可检查，一键脚本把 JDK/SDK/emulator/system image 下载到 `android-sdk/`。x86_64 AVD 需要 BIOS 开启虚拟化。
 - MCP 的 `adb_shell` 能力较强，请只在授权设备上使用；服务本身不做权限沙箱。
+- 服务端探测只覆盖已捕获的端点，不做爬虫/字典/被动流量发现；`unauth`/`idor` 是响应差异初筛，业务归属与影响必须人工确认，且存在被 WAF/风控记录的风险。
+- `hook_generate` 基于正则定位 jadx 源码，混淆后的类名、Kotlin 内联、Native 自实现算法与动态下发代码可能定位不到；生成脚本需人工核对后再注入。
 
 ## 贡献者
 
@@ -1121,6 +1188,17 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - [24-2021/24adbspy](https://github.com/24-2021/24adbspy)：ADB 调试与设备交互参考项目。
 
 ## 更新记录
+
+### v1.3.3
+
+- 新增 **服务端 API 测试**：`api_surface` 把捕获流量聚合成端点/参数清单（数字/UUID/长 hex 归一为 `{id}/{uuid}/{hex}`，汇总查询参数、JSON/表单字段、鉴权头、状态码与测试提示）；`api_scan` 在请求预算内自动重放检查去鉴权（`unauth`）、对象编号 +1（`idor`）、任意 `Origin`（`cors`）、`OPTIONS` 方法枚举（`methods`）与报错泄露（`errors`）。
+- 探测请求统一写入捕获缓冲（`source=mcp-probe`），GUI/`capture_poll`/`traffic_search`/HAR 均可复核；`package` 合法时落盘 `analysis/<包名>/server_findings.json`，`security_report(include_server=true)` 增加「服务端 / API 探测」章节并并入总发现表。
+- 新增 **独立反编译** `apk_decompile`：设备包或本地 APK 跑 jadx，返回 `analysis/<包名>/jadx/sources`、`java_files`、包前缀与日志尾部，源码可直接交给 `analysis_*` 工具。
+- 新增 **Hook 自动生成** `hook_generate`：按 crypto/network/root/storage/native 主题扫描 jadx 源码中的类与方法，套用固定模板 + 框架级兜底生成 `hook_scripts/generated/gen_<包名>_<主题>.js`；`hooks_list` 以 `generated/<文件名>` 展示，`frida_script_load` 支持相对名/基名加载。
+- MCP 工具数由 **55 个增至 59 个**，`pentest_workflow` 增加「服务端清点 → 探测 → 报告」与「反编译 → 生成 Hook → 加载」链路。
+- 服务端探测只使用已捕获流量，`max_requests` 硬上限 1–200，达到后 `truncated=true`；所有工具描述标注仅限授权目标。
+- 测试由 164 个增至 **178 个**，新增服务端端点聚合/探测（本地 HTTP 服务）与 Hook 生成/发现/反编译摘要。
+- 统一版本号为 `1.3.3`：GUI、MCP `serverInfo`、`automation.status()`、`pyproject.toml`、打包信息。
 
 ### v1.3.2
 
