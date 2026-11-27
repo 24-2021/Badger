@@ -257,12 +257,23 @@ def _check_archive_member(target: Path, name: str) -> None:
         raise SystemExit(f"归档包含越界路径，已拒绝解压: {name}")
 
 
+# Zip-bomb guard: the largest legitimate archive here is a JDK/SDK tool bundle.
+MAX_EXTRACT_BYTES = 3 * 1024 * 1024 * 1024
+
+
+def _check_extract_size(total: int, archive: Path) -> None:
+    if total > MAX_EXTRACT_BYTES:
+        raise SystemExit(f"归档解压后过大 ({total // 1024 // 1024} MiB)，已拒绝解压: {archive.name}")
+
+
 def extract_archive(archive: Path, target: Path) -> None:
     target.mkdir(parents=True, exist_ok=True)
     if zipfile.is_zipfile(archive):
         with zipfile.ZipFile(archive) as bundle:
-            for member in bundle.infolist():
+            infos = bundle.infolist()
+            for member in infos:
                 _check_archive_member(target, member.filename)
+            _check_extract_size(sum(item.file_size for item in infos), archive)
             bundle.extractall(target)
     elif tarfile.is_tarfile(archive):
         with tarfile.open(archive) as bundle:
@@ -274,7 +285,16 @@ def extract_archive(archive: Path, target: Path) -> None:
                     _check_archive_member(target, os.path.relpath(link, target))
                 elif member.islnk():
                     _check_archive_member(target, member.linkname)
-            bundle.extractall(target)
+                elif member.isdev():
+                    raise SystemExit(f"归档包含设备文件，已拒绝解压: {member.name}")
+            _check_extract_size(sum(item.size for item in members if item.isfile()), archive)
+            if hasattr(tarfile, "data_filter"):
+                try:
+                    bundle.extractall(target, filter="data")
+                except tarfile.FilterError as exc:
+                    raise SystemExit(f"归档包含不安全条目，已拒绝解压: {exc}") from exc
+            else:  # older Python: members were validated above
+                bundle.extractall(target)
     else:
         raise SystemExit(f"无法识别压缩格式: {archive}")
     if os.name != "nt":
