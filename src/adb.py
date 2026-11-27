@@ -104,6 +104,25 @@ def resolve_adb_path(value: str) -> str:
     return value
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _adb_names() -> Tuple[str, ...]:
+    return ("adb.exe", "adb") if _is_windows() else ("adb",)
+
+
+def _usable_adb(path: str) -> bool:
+    """A real adb for this OS: never a Windows .exe elsewhere, and executable."""
+    if not path or not os.path.isfile(path):
+        return False
+    if _is_windows():
+        return True
+    if path.lower().endswith(".exe"):
+        return False
+    return os.access(path, os.X_OK)
+
+
 def find_adb(explicit: str = "") -> str:
     """Return a usable adb path or an empty string.
 
@@ -115,7 +134,7 @@ def find_adb(explicit: str = "") -> str:
     if explicit:
         candidates.append(resolve_adb_path(explicit))
     here = project_dir()
-    for name in ("adb.exe", "adb"):
+    for name in _adb_names():
         candidates.append(os.path.join(here, "platform-tools", name))
     which = shutil.which("adb")
     if which:
@@ -123,7 +142,7 @@ def find_adb(explicit: str = "") -> str:
     for env_name in ("ANDROID_SDK_ROOT", "ANDROID_HOME"):
         root = os.environ.get(env_name, "")
         if root:
-            for name in ("adb.exe", "adb"):
+            for name in _adb_names():
                 candidates.append(os.path.join(root, "platform-tools", name))
     home = os.path.expanduser("~")
     candidates.extend(
@@ -137,7 +156,7 @@ def find_adb(explicit: str = "") -> str:
         ]
     )
     for path in candidates:
-        if path and os.path.isfile(path):
+        if _usable_adb(path):
             return os.path.abspath(path)
     return ""
 
