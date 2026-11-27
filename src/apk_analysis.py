@@ -71,6 +71,14 @@ BUILTIN_RULES: List[Rule] = [
         "签名/加盐密钥",
     ),
     Rule("Bearer Token", r"(?i)Bearer\s+([A-Za-z0-9\-._~+/]{20,}={0,2})", "medium", "Bearer 认证头"),
+    Rule("JSON 凭据字段", r'(?i)"[A-Za-z0-9_.-]{0,40}(?:password|passwd|pwd|secret|api_?key|access_?key|private_?key|token)[A-Za-z0-9_.-]{0,40}"\s*:\s*"([^"\n]{6,120})"', "high", "JSON 键值中的密码或密钥"),
+    Rule("驼峰命名密钥", r'\b[A-Za-z_]{0,40}(?:[Ss]ecret|[Aa]pi[Kk]ey|[Aa]ccess[Kk]ey|[Pp]rivate[Kk]ey|[Ss]ign[Kk]ey)[A-Za-z0-9_]{1,40}\s*=\s*"([^"\n]{8,120})"', "high", "变量名含 secret/apiKey 等的字符串赋值"),
+    Rule("XML 凭据资源", r'(?i)<string\s+name="[^"]{0,60}(?:password|passwd|secret|api_?key|access_?key|private_?key|token)[^"]{0,60}"[^>]*>([^<\s][^<]{5,120})</string>', "high", "strings.xml 中的密码或密钥"),
+    Rule("HTTP URL 内嵌凭据", r'(?i)\bhttps?://[^/\s:@"\'<>]{1,64}:[^/\s@"\'<>]{1,64}@[^\s"\'<>]+', "high", "HTTP(S) URL 中带明文账号密码"),
+    Rule("加密/PGP 私钥", r"-----BEGIN (?:ENCRYPTED PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----", "critical", "加密封装或 PGP 私钥"),
+    Rule("Telegram Bot Token", r"(?<!\d)\d{8,10}:AA[A-Za-z0-9_-]{30,}", "high", "Telegram Bot Token"),
+    Rule("微信 AppSecret", r'(?i)(?:wx|weixin|wechat)[A-Za-z_]{0,20}secret\s*[:=]\s*["\']?([0-9a-f]{32})(?![0-9a-f])', "high", "微信开放平台 AppSecret"),
+    Rule("Azure 存储密钥", r"AccountKey=[A-Za-z0-9+/]{60,}={0,2}", "critical", "Azure Storage AccountKey"),
     Rule("Firebase 地址", r"https://[a-z0-9\-]+\.firebaseio\.com", "medium", "Firebase Realtime Database"),
     Rule("身份证号", r"\b[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b", "medium", "中国居民身份证号"),
     Rule("内网地址", r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b", "medium", "硬编码内网 IP"),
@@ -134,6 +142,24 @@ _PLACEHOLDER_RE = re.compile(
 )
 
 _TEST_PHONES = {"13800138000", "13800000000", "13900000000", "10000000000"}
+
+# Newer value-capturing rules share the placeholder filter with the original ones.
+_EXTRA_SECRET_RULES = {"JSON 凭据字段", "驼峰命名密钥", "XML 凭据资源", "微信 AppSecret"}
+# Header/field names that show up as the *value* of a constant called TOKEN, PASSWORD, ...
+_NON_SECRET_VALUES = {
+    "authorization", "bearer", "token", "password", "passwd", "secret", "apikey", "api_key",
+    "access_token", "refresh_token", "content-type", "x-auth-token", "cookie", "set-cookie",
+}
+
+
+def _valid_idcard(value: str) -> bool:
+    """Check the ISO 7064 check digit so arbitrary 18-digit numbers are not reported."""
+    text = value.strip().upper()
+    if len(text) != 18 or not text[:17].isdigit():
+        return False
+    weights = (7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2)
+    total = sum(int(ch) * weight for ch, weight in zip(text[:17], weights))
+    return "10X98765432"[total % 11] == text[17]
 
 
 _SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
@@ -335,6 +361,12 @@ def _accepted_value(rule_name: str, match: "re.Match[str]") -> Optional[str]:
     if rule_name in _PLACEHOLDER_RULES and _is_placeholder(secret):
         return None
     if rule_name == "JWT" and not _valid_jwt(value):
+        return None
+    if rule_name == "身份证号" and not _valid_idcard(value):
+        return None
+    if (rule_name in _PLACEHOLDER_RULES or rule_name in _EXTRA_SECRET_RULES) and secret.strip("\"'").lower() in _NON_SECRET_VALUES:
+        return None
+    if rule_name in _EXTRA_SECRET_RULES and (_is_placeholder(secret) or secret.startswith(("@", "?"))):
         return None
     if rule_name == "URL" and _is_noise_url(value):
         return None
