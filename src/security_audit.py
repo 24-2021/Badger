@@ -1641,14 +1641,14 @@ JWT_RE = re.compile(r'eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}
 
 def _redact(value: str) -> str:
     value = value.strip()
-    if len(value) <= 4:
+    if len(value) <= 8:  # short secrets must not leak half of their characters
         return "***"
     return value[:2] + "***" + value[-2:]
 
 
 def _redact_url(url: str) -> str:
     url = re.sub(
-        r'(?i)((?:password|passwd|pwd|token|access_?token|refresh_?token|secret|phone|mobile|idcard|session_?id)=)[^&\s]+',
+        r'(?i)((?:password|passwd|pwd|token|access_?token|refresh_?token|secret|client_?secret|app_?secret|api_?key|access_?key|authorization|auth|phone|mobile|idcard|session_?id)=)[^&\s]+',
         r"\1***",
         url,
     )
@@ -1832,7 +1832,19 @@ def _parse_ls_line(line: str) -> Optional[Dict[str, Any]]:
 
 def _redact_evidence(text: str) -> str:
     text = text.strip()[:400]
-    text = re.sub(r'(?i)(password|passwd|pwd|token|secret)\s*[=:]\s*([^\s,;]{3,})', r"\1=***", text)
+    text = re.sub(
+        r'(?i)(password|passwd|pwd|token|secret|api_?key|access_?key|cookie)\s*[=:]\s*([^\s,;]{3,})',
+        r"\1=***",
+        text,
+    )
+    text = re.sub(r'(?i)\b(authorization\s*[=:]\s*)(?:bearer\s+|basic\s+)?[^\s,;]{3,}', r"\1***", text)
+    text = re.sub(r'(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}', "Bearer ***", text)
+    text = re.sub(r'eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}', "eyJ***", text)
+    text = re.sub(
+        r'(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)',
+        "******************",
+        text,
+    )
     text = re.sub(r'(?<!\d)1[3-9]\d{9}(?!\d)', "1**********", text)
     return text
 
