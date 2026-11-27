@@ -292,7 +292,7 @@ def test_mcp_security_checklist_tool():
     assert all(item["status"] == "not_tested" for item in payload["items"])
 
 
-def test_mcp_tool_calls_are_traced_on_stderr():
+def test_mcp_tool_calls_are_traced_on_stderr(mcp_log_file):
     responses, stderr = _run_mcp(
         [
             {
@@ -341,6 +341,28 @@ def test_mcp_tool_calls_are_traced_on_stderr():
     assert ok_line, stderr
     assert "ms" in ok_line[0] and "B" in ok_line[0]
     assert "[mcp] <- no_such_tool error" in stderr
+
+    # The same lines reach the file the GUI log page tails.
+    with open(mcp_log_file, encoding="utf-8") as handle:
+        written = handle.read().splitlines()
+    assert "[mcp] initialize pytest 1 protocol=2024-11-05" in written
+    assert "[mcp] tools/list -> 51 tools" in written
+    assert any(line.startswith("[mcp] <- crypto_transform ok") for line in written)
+    assert any(line.startswith("[mcp] <- no_such_tool error") for line in written)
+
+
+def test_mcp_log_note_appends_without_stderr(mcp_log_file):
+    import io
+    from contextlib import redirect_stderr
+
+    from src.mcp_log import note
+
+    buffer = io.StringIO()
+    with redirect_stderr(buffer):
+        note("启动 MCP HTTP 服务: http://127.0.0.1:8765/mcp")
+    assert buffer.getvalue() == ""
+    with open(mcp_log_file, encoding="utf-8") as handle:
+        assert handle.read().splitlines() == ["[mcp] 启动 MCP HTTP 服务: http://127.0.0.1:8765/mcp"]
 
 
 def test_mcp_log_line_format_and_levels():

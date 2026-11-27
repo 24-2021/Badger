@@ -1,24 +1,82 @@
-"""MCP activity log shared by the server and the GUI console.
+"""MCP activity log shared by the server and the GUI log page.
 
 The MCP server runs in its own process: stdio when a client spawns it, HTTP when
-the GUI starts it.  Every lifecycle step and tool call emits one line on stderr,
-which keeps stdout pure JSON-RPC; the GUI starts the HTTP service with stderr
-redirected to ``analysis/mcp_server.log`` and tails that file into the MCP
-console.  Line format and level mapping live here so both sides stay in sync.
+the GUI starts it.  Every lifecycle step and tool call is written to
+``analysis/mcp.log`` and, for stdio/HTTP troubleshooting, echoed on stderr;
+stdout stays pure JSON-RPC because clients parse it.
+
+Writing the file from inside the server is what makes the GUI log page see calls
+that a client started by itself: the child process appends to the same file the
+GUI tails, no matter who spawned it.  Line format and level mapping live here so
+server and GUI stay in sync.
 """
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from typing import Any
 
 PREFIX = "[mcp] "
+LOG_NAME = "mcp.log"
+MAX_BYTES = 4 * 1024 * 1024
+KEEP_BYTES = 512 * 1024
+
+
+def log_path() -> str:
+    """Activity log location: ``BADGER_MCP_LOG``, else ``<app>/analysis/mcp.log``."""
+    configured = os.environ.get("BADGER_MCP_LOG", "").strip()
+    if configured:
+        return configured
+    from src.app_paths import APP_DIR
+
+    return os.path.join(APP_DIR, "analysis", LOG_NAME)
+
+
+def _rotate(path: str) -> None:
+    """Keep the newest ``KEEP_BYTES`` so the file never grows without bound."""
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - KEEP_BYTES))
+            tail = handle.read()
+        start = tail.find(b"\n")
+        tail = tail[start + 1:] if start >= 0 else b""
+        with open(path, "wb") as handle:
+            handle.write(tail)
+    except OSError:
+        pass
+
+
+def _append(line: str) -> None:
+    """Append one line; failures must never break the JSON-RPC stream."""
+    path = log_path()
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        try:
+            too_big = os.path.getsize(path) > MAX_BYTES
+        except OSError:
+            too_big = False
+        if too_big:
+            _rotate(path)
+        with open(path, "a", encoding="utf-8", newline="\n") as handle:
+            handle.write(line + "\n")
+    except OSError:
+        pass
+
+
+def note(message: str) -> None:
+    """Record a GUI-side MCP event (start/stop) in the shared activity log."""
+    _append(PREFIX + message)
 
 
 def emit(message: str) -> None:
-    """Write one activity line to stderr; stdout belongs to JSON-RPC."""
-    print(PREFIX + message, file=sys.stderr, flush=True)
+    """Write one activity line to the log file and stderr; stdout stays JSON-RPC."""
+    line = PREFIX + message
+    _append(line)
+    print(line, file=sys.stderr, flush=True)
 
 
 def brief(value: Any, limit: int = 120) -> str:

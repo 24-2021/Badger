@@ -23,7 +23,7 @@ def test_main_window_builds_all_pages(monkeypatch, tmp_path):
     window = gui.App()
     try:
         assert window.windowTitle().startswith("Badger")
-        assert window._stack.count() == len(gui.MENU) == 10
+        assert window._stack.count() == len(gui.MENU) == 11
         for key, _symbol, _label in gui.MENU:
             window._show(key)
             assert window._stack.currentWidget() is not None
@@ -513,15 +513,15 @@ def test_install_local_avd_runs_in_app_and_streams_logs(monkeypatch, tmp_path):
         app.processEvents()
 
 
-def test_mcp_console_tails_the_server_log(monkeypatch, tmp_path):
+def test_mcp_log_page_tails_the_activity_file(monkeypatch, tmp_path):
     monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / "gui_config.json"))
     monkeypatch.setattr(gui.App, "_refresh_devices", lambda self, persist=True: None)
     app = QApplication.instance() or QApplication([])
     window = gui.App()
     try:
         window._device_timer.stop()
-        log_path = tmp_path / "mcp_server.log"
-        window._mcp_log_path = str(log_path)
+        log_path = tmp_path / "mcp.log"
+        window._mcp_activity_path = str(log_path)
         window._mcp_console.clear_all()
         window._mcp_console_offset = 0
         window._mcp_console_pending = ""
@@ -547,7 +547,7 @@ def test_mcp_console_tails_the_server_log(monkeypatch, tmp_path):
         assert "Traceback" in window._mcp_console.records_text()
         assert window._mcp_console._records[-1][1] == "error"
 
-        # A restart reopens the log with "w"; the shorter file must be read again.
+        # Rotation rewrote the file; the shorter version must be read again.
         log_path.write_text("[mcp] initialize cline 2\n", encoding="utf-8")
         window._pump_mcp_console()
         assert "initialize cline 2" in window._mcp_console.records_text()
@@ -556,20 +556,25 @@ def test_mcp_console_tails_the_server_log(monkeypatch, tmp_path):
         app.processEvents()
 
 
-def test_mcp_console_sits_right_under_the_mcp_card(monkeypatch, tmp_path):
+def test_mcp_log_page_has_its_own_nav_entry_after_run_logs(monkeypatch, tmp_path):
     monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / "gui_config.json"))
     monkeypatch.setattr(gui.App, "_refresh_devices", lambda self, persist=True: None)
     app = QApplication.instance() or QApplication([])
     window = gui.App()
     try:
         window._device_timer.stop()
-        window._show("auto")
+        page_ids = [page_id for page_id, _symbol, _text in gui.MENU]
+        assert page_ids.index("mcp") == page_ids.index("logs") + 1
+        assert window._page_map["mcp"] == window._page_map["logs"] + 1
         assert window._authors_label.text() == "by 24 & 0xAmoxicillin"
-        console_card = window._mcp_console.parentWidget()
-        page_layout = console_card.parentWidget().layout()
-        assert page_layout.indexOf(console_card) == page_layout.indexOf(window._auto_tools.parentWidget()) + 1
-        assert window._mcp_console.isVisibleTo(console_card)
-        assert window._mcp_console.minimumHeight() == 110
+        assert window._auto_log_hint.text().startswith("调用记录见左侧")
+
+        window._show("mcp")
+        page = window._mcp_console.parentWidget()
+        assert window._stack.widget(window._page_map["mcp"]) is page
+        assert window._mcp_console.isVisibleTo(page)
+        # The MCP card on the AI page no longer hosts the log view.
+        assert page is not window._auto_tools.parentWidget()
     finally:
         window.close()
         app.processEvents()

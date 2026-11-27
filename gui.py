@@ -86,6 +86,8 @@ from src.hook_catalog import HookInfo, discover_hooks, read_script
 from src.jadx_setup import install as install_local_jadx
 from src.jadx_setup import version as jadx_local_version
 from src.mcp_log import level_of as mcp_level_of
+from src.mcp_log import log_path as mcp_log_path
+from src.mcp_log import note as mcp_note
 from src.mcp_log import strip_prefix as mcp_strip_prefix
 from src.mumu import find_mumu_cli, prepare_instance
 from src.ui_theme import (
@@ -235,6 +237,7 @@ MENU = [
     ("auto", "⌘", "AI 自动化"),
     ("logcat", "≣", "Logcat"),
     ("logs", "≡", "运行日志"),
+    ("mcp", "▤", "MCP 日志"),
 ]
 
 
@@ -691,6 +694,7 @@ class App(QMainWindow):
         self._mcp_proc = None
         self._mcp_http_url = ""
         self._mcp_log_path = os.path.join(ANALYSIS_DIR, "mcp_server.log")
+        self._mcp_activity_path = mcp_log_path()
         self._mcp_start_generation = 0
         self._mcp_console_offset = 0
         self._mcp_console_pending = ""
@@ -734,6 +738,7 @@ class App(QMainWindow):
         self._refresh_hooks()
         self._refresh_editor_files()
         self._update_theme_label()
+        self._prime_mcp_console()
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
@@ -814,6 +819,7 @@ class App(QMainWindow):
         self._build_auto()
         self._build_logcat()
         self._build_logs()
+        self._build_mcp_log()
 
     def _build_sidebar(self) -> QFrame:
         c = THEMES[self._theme_name]
@@ -929,6 +935,7 @@ class App(QMainWindow):
             "auto": ("AI 自动化", "MCP 工具服务、AVD 模拟器与应用安装"),
             "logcat": ("Logcat", "按 PID / Tag / 级别过滤系统日志"),
             "logs": ("运行日志", "Badger 运行日志与脚本输出"),
+            "mcp": ("MCP 日志", "AI 调用 MCP 工具的握手、参数与结果，stdio 与 HTTP 都写入"),
         }
         title, subtitle = titles.get(page_id, ("", ""))
         self._page_title.setText(title)
@@ -1773,25 +1780,10 @@ class App(QMainWindow):
         mcp_lay.addLayout(mcp_actions)
         self._auto_tools = make_label("", cls="muted")
         mcp_lay.addWidget(self._auto_tools)
+        self._auto_log_hint = make_label("调用记录见左侧「MCP 日志」模块，stdio 与 HTTP 都会写入", cls="muted")
+        self._auto_log_hint.setWordWrap(True)
+        mcp_lay.addWidget(self._auto_log_hint)
         lay.addWidget(mcp)
-
-        console = make_card()
-        console_lay = QVBoxLayout(console)
-        console_lay.setContentsMargins(16, 12, 16, 12)
-        console_lay.setSpacing(6)
-        console_head = QHBoxLayout()
-        console_head.setSpacing(8)
-        console_head.addWidget(make_label("MCP 控制台", cls="cardTitle"))
-        console_head.addWidget(make_label("HTTP 服务日志 · AI 调用时实时刷新", cls="muted"))
-        console_head.addStretch()
-        console_head.addWidget(make_button("清空", self._clear_mcp_console))
-        console_head.addWidget(make_button("打开日志", self._open_mcp_log))
-        console_lay.addLayout(console_head)
-        self._mcp_console = LogView(self._theme_name)
-        self._mcp_console.setMinimumHeight(110)
-        self._mcp_console.setPlaceholderText("启动 MCP 后，这里显示握手与每次工具调用")
-        console_lay.addWidget(self._mcp_console, 1)
-        lay.addWidget(console, 1)
 
         emu = make_card()
         emu_lay = QVBoxLayout(emu)
@@ -2438,7 +2430,7 @@ class App(QMainWindow):
         except OSError:
             return ""
 
-    # ── MCP 控制台 ────────────────────────────────────────────────
+    # ── MCP 日志页 ────────────────────────────────────────────────
 
     def _clear_mcp_console(self) -> None:
         view = getattr(self, "_mcp_console", None)
@@ -2446,14 +2438,39 @@ class App(QMainWindow):
             return
         view.clear_all()
         self._mcp_console_pending = ""
-        view.add("info", "控制台已清空，后续调用继续追加", "MCP")
+        try:
+            self._mcp_console_offset = os.path.getsize(self._mcp_activity_path)
+        except OSError:
+            self._mcp_console_offset = 0
+        view.add("info", "日志视图已清空，后续调用继续追加（文件未删除）", "MCP")
 
     def _open_mcp_log(self) -> None:
-        path = self._mcp_log_path
+        path = self._mcp_activity_path
         if not os.path.isfile(path):
             self._log_add("info", f"MCP 日志尚未生成: {path}", "MCP")
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def _open_mcp_process_log(self) -> None:
+        path = self._mcp_log_path
+        if not os.path.isfile(path):
+            self._log_add("info", f"MCP 进程输出尚未生成: {path}", "MCP")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def _update_mcp_log_hint(self, size: int = -1) -> None:
+        label = getattr(self, "_mcp_log_hint", None)
+        if not isinstance(label, QLabel):
+            return
+        if size < 0:
+            try:
+                size = os.path.getsize(self._mcp_activity_path)
+            except OSError:
+                size = 0
+        label.setText(
+            f"{self._mcp_activity_path} · {size} B · "
+            f"server stderr: {self._mcp_log_path}"
+        )
 
     def _mcp_console_line(self, text: str) -> None:
         view = getattr(self, "_mcp_console", None)
@@ -2464,23 +2481,55 @@ class App(QMainWindow):
             return
         view.add(mcp_level_of(line), line, "MCP")
 
-    def _pump_mcp_console(self) -> None:
-        """Tail the MCP server log into the console; the GUI process owns the file."""
+    def _prime_mcp_console(self) -> None:
+        """Show the newest slice of the activity log so past calls are visible."""
         view = getattr(self, "_mcp_console", None)
         if not isinstance(view, LogView):
             return
+        path = self._mcp_activity_path
         try:
-            size = os.path.getsize(self._mcp_log_path)
+            size = os.path.getsize(path)
+        except OSError:
+            self._update_mcp_log_hint(0)
+            return
+        if not size:
+            self._update_mcp_log_hint(0)
+            return
+        start = max(0, size - 64 * 1024)
+        try:
+            with open(path, "rb") as handle:
+                handle.seek(start)
+                chunk = handle.read()
+        except OSError:
+            self._update_mcp_log_hint(size)
+            return
+        text = chunk.decode("utf-8", "replace")
+        if start and "\n" in text:
+            text = text.split("\n", 1)[1]
+        self._mcp_console_offset = size
+        self._mcp_console_pending = ""
+        for line in text.splitlines()[-200:]:
+            self._mcp_console_line(line)
+        self._update_mcp_log_hint(size)
+
+    def _pump_mcp_console(self) -> None:
+        """Tail analysis/mcp.log; every mcp_server process appends to it."""
+        view = getattr(self, "_mcp_console", None)
+        if not isinstance(view, LogView):
+            return
+        path = self._mcp_activity_path
+        try:
+            size = os.path.getsize(path)
         except OSError:
             return
         if size < self._mcp_console_offset:
-            # "w" open on restart truncates the file; rewind the read cursor.
+            # Rotation rewrote the file; restart from the beginning.
             self._mcp_console_offset = 0
             self._mcp_console_pending = ""
         if size == self._mcp_console_offset:
             return
         try:
-            with open(self._mcp_log_path, "rb") as handle:
+            with open(path, "rb") as handle:
                 handle.seek(self._mcp_console_offset)
                 chunk = handle.read(256 * 1024)
         except OSError:
@@ -2495,6 +2544,7 @@ class App(QMainWindow):
             self._mcp_console_line(line)
         if len(lines) > 300:
             self._mcp_console_pending = "\n".join(lines[300:]) + "\n" + self._mcp_console_pending
+        self._update_mcp_log_hint(size)
 
     def _toggle_mcp_http(self) -> None:
         if self._mcp_proc is not None and self._mcp_proc.poll() is None:
@@ -2516,9 +2566,7 @@ class App(QMainWindow):
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUNBUFFERED"] = "1"
-        # The log is opened with "w" below, so tail from byte 0 again.
-        self._mcp_console_offset = 0
-        self._mcp_console_pending = ""
+        env["BADGER_MCP_LOG"] = self._mcp_activity_path
         try:
             with open(self._mcp_log_path, "w", encoding="utf-8", errors="replace") as log:
                 proc = subprocess.Popen(
@@ -2763,6 +2811,37 @@ class App(QMainWindow):
 
         self._stack.addWidget(page)
         self._page_map["logs"] = self._stack.count() - 1
+
+    def _build_mcp_log(self) -> None:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(24, 16, 24, 16)
+        lay.setSpacing(10)
+
+        bar = make_card()
+        bar_lay = QHBoxLayout(bar)
+        bar_lay.setContentsMargins(14, 10, 14, 10)
+        bar_lay.setSpacing(8)
+        bar_lay.addWidget(make_label("MCP 工具调用", cls="cardTitle"))
+        bar_lay.addWidget(make_label("握手与每次调用实时追加，stdio / HTTP 均记录", cls="muted"))
+        bar_lay.addStretch()
+        bar_lay.addWidget(make_button("清空", self._clear_mcp_console))
+        bar_lay.addWidget(make_button("打开日志", self._open_mcp_log))
+        bar_lay.addWidget(make_button("打开进程输出", self._open_mcp_process_log))
+        lay.addWidget(bar)
+
+        self._mcp_console = LogView(self._theme_name)
+        self._mcp_console.setPlaceholderText(
+            "等待 MCP 调用… 客户端自行拉起的 mcp_server 也会写入这里"
+        )
+        lay.addWidget(self._mcp_console, 1)
+
+        self._mcp_log_hint = make_label("", cls="muted")
+        self._mcp_log_hint.setWordWrap(True)
+        lay.addWidget(self._mcp_log_hint)
+
+        self._stack.addWidget(page)
+        self._page_map["mcp"] = self._stack.count() - 1
 
     # ──────────────────────────────────────────────────────────────
     # Device / package actions
@@ -5074,10 +5153,10 @@ class App(QMainWindow):
     def _log_add(self, level: str, message: str, tag: str = "Badger") -> None:
         if hasattr(self, "_log_view"):
             self._log_view.add(level, message, tag)
-        if tag == "MCP" and isinstance(getattr(self, "_mcp_console", None), LogView):
+        if tag == "MCP":
             for line in str(message).splitlines():
                 if line.strip():
-                    self._mcp_console.add(level, line.strip(), "MCP")
+                    mcp_note(line.strip())
 
     def _log_level_changed(self, text: str) -> None:
         if not hasattr(self, "_log_view"):

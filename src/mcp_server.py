@@ -1133,7 +1133,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.http:
         host, port = _parse_http_address(args.http)
         http_server = McpHttpServer(session, host=host, port=port)
-        print(f"Badger MCP HTTP listening on {http_server.url}", file=sys.stderr, flush=True)
+        emit(f"HTTP listening on {http_server.url}")
         try:
             http_server.serve_forever()
         except KeyboardInterrupt:

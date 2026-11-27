@@ -16,10 +16,10 @@
 - 新增 **流量审计**：明文 HTTP、密码/令牌/手机号/身份证、Cookie 属性、JWT、sign/nonce/timestamp 完整性候选字段，敏感值默认打码。
 - 新增 **聚合报告**：`security_report` 输出 `analysis/<包名>/security_report.md` 与 `.json`，包含覆盖矩阵、按级别发现、证据、限制与未测项。
 - 新增 skill `skills/android-client-security/SKILL.md`：把 PDF 2.1–2.10 映射到 Badger GUI + MCP 调用和证据要求。
-- 新增 **MCP 控制台**：MCP 卡片下方实时显示握手与每次工具调用（`src/mcp_log.py` 统一 `-> 工具 参数` / `<- 工具 ok 耗时 大小` 格式与级别），HTTP 服务 stderr 落盘 `analysis/mcp_server.log`，支持清空与打开日志。
+- 新增 **MCP 日志页**：左侧导航「运行日志」之后的独立模块，实时显示握手与每次工具调用（`src/mcp_log.py` 统一 `-> 工具 参数` / `<- 工具 ok 耗时 大小` 格式与级别）；`mcp_server` 无论被 GUI 还是 AI 客户端拉起都写入 `analysis/mcp.log`，支持清空与打开日志/进程输出。
 - 贡献者新增 [0xAmoxicillin](https://github.com/0xAmoxicillin)（macOS 构建与 MCP 源码读取修正，PR #1）。
 - 统一版本号为 `1.3.1`：GUI、MCP `serverInfo`、`automation.status()`、`pyproject.toml`、打包信息。
-- 测试由 131 个增至 **155 个**，新增清单合并、合成 APK/Manifest、二进制 AXML、源码规则、流量脱敏与完整性候选、设备权限/logcat、报告落盘与 MCP 工具调用、MCP 控制台日志。
+- 测试由 131 个增至 **156 个**，新增清单合并、合成 APK/Manifest、二进制 AXML、源码规则、流量脱敏与完整性候选、设备权限/logcat、报告落盘与 MCP 工具调用、MCP 日志页。
 
 ### v1.3.0
 
@@ -893,18 +893,18 @@ curl -N http://127.0.0.1:8765/sse
 | **复制 HTTP 配置** | 生成当前实际端口的 `{"url": "..."}` JSON | Cursor/Cline 的 Remote/HTTP 模式 |
 | **复制命令** | 复制 `"<python>" "<mcp_server.py>"` | 终端手工启动、排查客户端拉起失败 |
 
-MCP 卡片下方是 **MCP 控制台**：后台服务的 stderr 写入 `analysis/mcp_server.log`，
-控制台按行增量读取并着色，AI 每次调用都会出现一对记录：
+MCP 的活动记录在**左侧「MCP 日志」模块**（「运行日志」之后）。`analysis/mcp.log` 由 `mcp_server`
+进程自己追加，连客户端自行拉起的 stdio 进程也写同一个文件，因此 AI 每次调用都会实时出现在页面上：
 
 ```
-10:23:41 [MCP] initialize cline 3.0 protocol=2024-11-05
-10:23:41 [MCP] tools/list -> 51 tools
-10:23:44 [MCP] -> app_list {"include_system": false}
-10:23:44 [MCP] <- app_list ok 812ms 2431B
+17:18:55 [INFO][MCP] initialize cline 3.0 protocol=2024-11-05
+17:18:55 [INFO][MCP] -> system_status {}
+17:18:55 [INFO][MCP] <- system_status ok 91ms 1132B
 ```
 
-失败/异常行标红，`清空` 只清界面、`打开日志` 用系统默认程序打开完整日志。
-stdio 模式由客户端拉起进程，日志在客户端自己的 MCP 日志里，不进这个控制台。
+失败/异常行标红；`清空` 只清视图、不删文件；`打开日志` 打开 `analysis/mcp.log`，
+`打开进程输出` 打开 HTTP 子进程的 stderr `analysis/mcp_server.log`。页面底部显示两个文件的路径与大小，
+活动文件超过 4 MiB 时自动只保留最后 512 KiB。
 
 ### 配置后的验证清单
 
@@ -1067,7 +1067,7 @@ Badger/
 │   ├── emulator.py      # AVD 与第三方模拟器
 │   ├── mumu.py          # MuMu 15 CLI、动态 ADB 端口、连接
 │   ├── mcp_server.py    # 51 个 MCP 工具、stdio 与 HTTP/SSE
-│   ├── mcp_log.py       # MCP 活动日志：行格式、级别映射、stderr 输出
+│   ├── mcp_log.py       # MCP 活动日志：行格式、级别映射、analysis/mcp.log 落盘与轮转
 │   ├── frida_manager.py # Frida 会话/脚本生命周期
 │   ├── hook_catalog.py  # Hook 脚本元数据
 │   ├── apk_analysis.py  # 拉取、jadx、规则扫描、报告
