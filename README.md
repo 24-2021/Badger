@@ -1106,7 +1106,7 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 ## 贡献者
 
 - [24-2021](https://github.com/24-2021)：项目作者，Android 实验室、Frida 集成、GUI、MCP 与安全审计。
-- [0x阿莫西林 (@0xAmoxicillin)](https://github.com/0xAmoxicillin)：macOS 构建支持（`.app` 打包、Homebrew `adb`、按平台下载 JRE）与 MCP 源码读取修正（PR #1）。
+- [0xAmoxicillin](https://github.com/0xAmoxicillin)：macOS 构建支持（`.app` 打包、Homebrew `adb`、按平台下载 JRE）与 MCP 源码读取修正（PR #1）。
 
 ## 参考项目与资料
 
@@ -1131,7 +1131,6 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - **APK 扫描降误报**：占位符（`YOUR_KEY`、`xxxxxxxx`、`changeme`、`${...}`、`<...>`）、伪 JWT（首段必须解出含 `alg` 的 JSON）、库/规范主机（`schemas.android.com`、`w3.org`、`json-schema.org`、`github.com` 等）与图片/字体资源 URL、测试手机号、内网/回环 IP 均不再误报。
 - **APK 泄露点新增**：AWS Secret Key、GitHub Token、Slack Token、Stripe Key、SendGrid Key、钉钉机器人、企业微信 Webhook、URL 内嵌凭据、签名密钥、内网地址、中国手机号；同类 URL/IP/手机号按归一化值跨文件去重。
 - 文档：README 更新记录移到文末，新增「AI 主动发包与重放」用法与内置规则说明。
-- 侧栏署名改为「by 24 & 0x阿莫西林」（悬停显示 GitHub 主页），README 贡献者与 exe 版权信息同步中文名。
 - 统一版本号为 `1.3.2`：GUI、MCP `serverInfo`、`automation.status()`、`pyproject.toml`、打包信息。
 - 测试由 156 个增至 **164 个**，新增发包/重放端到端、原始请求头解析与重定向跟随、APK 规则正反例与跨文件去重。
 
@@ -1146,7 +1145,7 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - 新增 **聚合报告**：`security_report` 输出 `analysis/<包名>/security_report.md` 与 `.json`，包含覆盖矩阵、按级别发现、证据、限制与未测项。
 - 新增 skill `skills/android-client-security/SKILL.md`：把 PDF 2.1–2.10 映射到 Badger GUI + MCP 调用和证据要求。
 - 新增 **MCP 日志页**：左侧导航「运行日志」之后的独立模块，实时显示握手与每次工具调用（`src/mcp_log.py` 统一 `-> 工具 参数` / `<- 工具 ok 耗时 大小` 格式与级别）；`mcp_server` 无论被 GUI 还是 AI 客户端拉起都写入 `analysis/mcp.log`，支持清空与打开日志/进程输出。
-- 贡献者新增 [0x阿莫西林 (@0xAmoxicillin)](https://github.com/0xAmoxicillin)（macOS 构建与 MCP 源码读取修正，PR #1）。
+- 贡献者新增 [0xAmoxicillin](https://github.com/0xAmoxicillin)（macOS 构建与 MCP 源码读取修正，PR #1）。
 - 统一版本号为 `1.3.1`：GUI、MCP `serverInfo`、`automation.status()`、`pyproject.toml`、打包信息。
 - 测试由 131 个增至 **156 个**，新增清单合并、合成 APK/Manifest、二进制 AXML、源码规则、流量脱敏与完整性候选、设备权限/logcat、报告落盘与 MCP 工具调用、MCP 日志页。
 
