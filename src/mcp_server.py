@@ -22,10 +22,11 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
 from src.automation import AutomationError, AutomationSession, MAX_TOOL_TEXT
+from src.crypto_tools import analyze_payload, transform_payload
 from src.emulator import external_emulator_addresses
 from src.source_index import SourceIndex
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 PROTOCOL_VERSION = "2024-11-05"
 
 
@@ -213,6 +214,41 @@ TOOLS = [
         "proxy_export_har",
         "Export all captured proxy requests as a HAR 1.2 file.",
         _schema({"path": _str("output .har path; defaults to analysis/captures_<time>.har")}),
+    ),
+    _tool(
+        "crypto_analyze",
+        "Inspect a captured request/response body for Base64/hex/URL/JWT layers, encrypted JSON/form fields, entropy and hash-length hints. Does not need a device.",
+        _schema(
+            {
+                "data": _str("body, parameter value or whole captured packet"),
+                "content_type": _str("optional Content-Type such as application/json or application/x-www-form-urlencoded"),
+            },
+            ["data"],
+        ),
+    ),
+    _tool(
+        "crypto_transform",
+        "Decode, encrypt or decrypt a captured body. Supports AES CBC/ECB/CTR/CFB/OFB/GCM, DES/3DES, RC4, XOR and RSA (PEM). Use crypto_analyze first. Authorized testing only.",
+        _schema(
+            {
+                "data": _str("input text, Base64 or hex"),
+                "action": {"type": "string", "enum": ["decrypt", "encrypt", "decode", "analyze"], "default": "decrypt"},
+                "algorithm": _str("AES, DES, 3DES, RC4, XOR or RSA; also accepts AES/CBC/PKCS5Padding"),
+                "mode": _str("CBC, ECB, CTR, CFB, OFB or GCM"),
+                "padding": _str("pkcs7, none, zero; RSA: oaep-sha256, oaep-sha1, pkcs1v15"),
+                "key": _str("key material; RSA uses a PEM private/public key"),
+                "key_format": _str("auto, hex, base64 or utf8"),
+                "iv": _str("IV/nonce (hex, Base64 or UTF-8)"),
+                "iv_format": _str("auto, hex, base64 or utf8"),
+                "input_format": _str("auto, text, base64, hex or url"),
+                "output_format": _str("text, base64 or hex"),
+                "tag": _str("GCM authentication tag (hex or Base64)"),
+                "tag_format": _str("auto, hex or base64"),
+                "aad": _str("GCM additional authenticated data"),
+                "max_output": _int("output byte cap", 4 * 1024 * 1024),
+            },
+            ["data"],
+        ),
     ),
     _tool(
         "analysis_packages",
@@ -432,6 +468,26 @@ class Client:
             "proxy_status": lambda: self.session.proxy_status(),
             "proxy_endpoints": lambda: self.session.proxy_endpoints(),
             "proxy_export_har": lambda: self.session.proxy_export_har(str(args.get("path", ""))),
+            "crypto_analyze": lambda: analyze_payload(
+                str(args.get("data", "")), str(args.get("content_type", ""))
+            ),
+            "crypto_transform": lambda: transform_payload(
+                str(args.get("data", "")),
+                action=str(args.get("action", "decrypt")),
+                algorithm=str(args.get("algorithm", "AES")),
+                mode=str(args.get("mode", "CBC")),
+                padding=str(args.get("padding", "pkcs7")),
+                key=str(args.get("key", "")),
+                key_format=str(args.get("key_format", "auto")),
+                iv=str(args.get("iv", "")),
+                iv_format=str(args.get("iv_format", "auto")),
+                input_format=str(args.get("input_format", "")),
+                output_format=str(args.get("output_format", "")),
+                tag=str(args.get("tag", "")),
+                tag_format=str(args.get("tag_format", "auto")),
+                aad=str(args.get("aad", "")),
+                max_output=int(args.get("max_output", 4 * 1024 * 1024) or 4 * 1024 * 1024),
+            ),
             "analysis_packages": lambda: self.sources.packages(),
             "analysis_files": lambda: self.sources.files(
                 str(args.get("package", "")),

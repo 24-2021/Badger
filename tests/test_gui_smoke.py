@@ -136,6 +136,70 @@ def test_main_window_builds_all_pages(monkeypatch, tmp_path):
         app.processEvents()
 
 
+def test_crypto_dialog_prefills_and_decrypts(monkeypatch, tmp_path):
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / "gui_config.json"))
+    monkeypatch.setattr(gui.App, "_refresh_devices", lambda self, persist=True: None)
+    app = QApplication.instance() or QApplication([])
+    window = gui.App()
+    try:
+        encrypted = gui.transform_payload(
+            "hello crypto",
+            "encrypt",
+            "AES",
+            "CBC",
+            "pkcs7",
+            key="1234567890123456",
+            iv="abcdefghijklmnop",
+            input_format="text",
+            output_format="base64",
+        )
+        assert encrypted["ok"] is True, encrypted
+        record = {
+            "method": "POST",
+            "url": "https://api.example.com/v1/login",
+            "status": 200,
+            "reason": "OK",
+            "req_headers": "Content-Type: application/json",
+            "req_body": json.dumps({"data": encrypted["output"]}),
+            "resp_headers": "Content-Type: application/json",
+            "resp_body": json.dumps({"data": encrypted["output"]}),
+        }
+        window._on_http(record)
+        summary = window._capture_crypto_summary(window._captures[0])
+        assert "疑似" in summary
+        window._handle_event(
+            {
+                "kind": "crypto",
+                "op": "Cipher.doFinal",
+                "algorithm": "AES/CBC/PKCS5Padding",
+                "key_hex": "31323334353637383930313233343536",
+                "iv_hex": "6162636465666768696a6b6c6d6e6f70",
+            }
+        )
+        assert window._crypto_events
+        assert "Cipher.doFinal" in window._log_view.toPlainText()
+
+        dialog = gui.CryptoDialog(window, record, window._crypto_events)
+        try:
+            assert dialog.target_combo.currentText() == "响应体"
+            assert "疑似" in dialog.analysis_view.toPlainText()
+            dialog._fill_event_key()
+            assert dialog.key_input.text().startswith("hex:")
+            assert dialog.algorithm_combo.currentText() == "AES"
+            assert dialog.mode_combo.currentText() == "CBC"
+            dialog.action_combo.setCurrentText("解密")
+            dialog.input_view.setPlainText(encrypted["output"])
+            dialog.input_format_combo.setCurrentText("base64")
+            dialog._run()
+            assert "hello crypto" in dialog.output_view.toPlainText()
+            assert "完成" in dialog.status_label.text()
+        finally:
+            dialog.close()
+    finally:
+        window.close()
+        app.processEvents()
+
+
 def test_save_source_button_requires_decompiled_output(monkeypatch, tmp_path):
     monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / "gui_config.json"))
     monkeypatch.setattr(gui.App, "_refresh_devices", lambda self, persist=True: None)

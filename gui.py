@@ -52,6 +52,7 @@ from src.automation import (
     frida_module_version,
     frida_server_assets,
 )
+from src.crypto_tools import analyze_payload, format_analysis, transform_payload
 from src.apk_analysis import (
     AnalysisResult,
     Finding,
@@ -163,7 +164,7 @@ def mcp_probe(command: List[str], cwd: str = BASE_DIR, timeout: int = 30) -> dic
             "params": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {},
-                "clientInfo": {"name": "badger-gui", "version": "1.2.0"},
+                "clientInfo": {"name": "badger-gui", "version": "1.3.0"},
             },
         },
         {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
@@ -301,6 +302,344 @@ def save_config(config: dict) -> None:
         pass
 
 
+class CryptoDialog(QDialog):
+    """Decode/decrypt one captured request or response body."""
+
+    TARGETS = (
+        ("响应体", "resp"),
+        ("请求体", "req"),
+        ("响应报文", "resp_raw"),
+        ("请求报文", "req_raw"),
+    )
+
+    def __init__(self, parent, record: dict, events: list | None = None):
+        super().__init__(parent)
+        self._record = record if isinstance(record, dict) else {}
+        self._events = [item for item in (events or []) if isinstance(item, dict)]
+        self.setWindowTitle("请求 / 响应 解密与解码")
+        self.resize(1120, 880)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 16, 16, 16)
+        root.setSpacing(8)
+
+        head = QHBoxLayout()
+        head.addWidget(make_label("目标", cls="muted"))
+        self.target_combo = QComboBox()
+        for title, value in self.TARGETS:
+            self.target_combo.addItem(title, value)
+        self.target_combo.currentIndexChanged.connect(self._load_target)
+        head.addWidget(self.target_combo, 1)
+        self.count_label = make_label("", cls="muted")
+        head.addWidget(self.count_label)
+        head.addWidget(make_label("Frida 事件", cls="muted"))
+        self.event_combo = QComboBox()
+        self.event_combo.setMinimumWidth(320)
+        if self._events:
+            for index, event in enumerate(self._events[-120:]):
+                text = " ".join(
+                    str(event.get(key, ""))
+                    for key in ("time", "op", "algorithm", "mode")
+                    if event.get(key)
+                )
+                self.event_combo.addItem(text or f"事件 {index + 1}", event)
+        else:
+            self.event_combo.addItem("暂无 crypto 事件", None)
+        head.addWidget(self.event_combo, 1)
+        self.event_key_btn = make_button("填入密钥", self._fill_event_key)
+        self.event_input_btn = make_button("填入输入", self._fill_event_input)
+        head.addWidget(self.event_key_btn)
+        head.addWidget(self.event_input_btn)
+        root.addLayout(head)
+
+        spec_row = QHBoxLayout()
+        spec_row.addWidget(make_label("操作", cls="muted"))
+        self.action_combo = QComboBox()
+        self.action_combo.addItem("自动分析", "analyze")
+        self.action_combo.addItem("自动解码", "decode")
+        self.action_combo.addItem("解密", "decrypt")
+        self.action_combo.addItem("加密", "encrypt")
+        spec_row.addWidget(self.action_combo)
+        spec_row.addWidget(make_label("算法", cls="muted"))
+        self.algorithm_combo = QComboBox()
+        self.algorithm_combo.setEditable(True)
+        for name in ("AES", "DES", "3DES", "RC4", "XOR", "RSA"):
+            self.algorithm_combo.addItem(name)
+        spec_row.addWidget(self.algorithm_combo)
+        spec_row.addWidget(make_label("模式", cls="muted"))
+        self.mode_combo = QComboBox()
+        self.mode_combo.setEditable(True)
+        for name in ("CBC", "ECB", "CTR", "CFB", "OFB", "GCM"):
+            self.mode_combo.addItem(name)
+        spec_row.addWidget(self.mode_combo)
+        spec_row.addWidget(make_label("填充", cls="muted"))
+        self.padding_combo = QComboBox()
+        self.padding_combo.setEditable(True)
+        for name in ("pkcs7", "none", "zero", "oaep-sha256", "oaep-sha1", "pkcs1v15"):
+            self.padding_combo.addItem(name)
+        spec_row.addWidget(self.padding_combo)
+        spec_row.addWidget(make_label("输入", cls="muted"))
+        self.input_format_combo = QComboBox()
+        for name in ("auto", "text", "base64", "hex", "url"):
+            self.input_format_combo.addItem(name)
+        spec_row.addWidget(self.input_format_combo)
+        spec_row.addWidget(make_label("输出", cls="muted"))
+        self.output_format_combo = QComboBox()
+        for name in ("auto", "text", "base64", "hex"):
+            self.output_format_combo.addItem(name)
+        spec_row.addWidget(self.output_format_combo)
+        root.addLayout(spec_row)
+
+        key_row = QHBoxLayout()
+        key_row.addWidget(make_label("密钥", cls="muted"))
+        self.key_input = make_entry("UTF-8 / hex / base64；RSA 粘贴 PEM")
+        key_row.addWidget(self.key_input, 2)
+        self.key_format_combo = QComboBox()
+        for name in ("auto", "hex", "base64", "utf8", "pem"):
+            self.key_format_combo.addItem(name)
+        key_row.addWidget(self.key_format_combo)
+        key_row.addWidget(make_label("IV", cls="muted"))
+        self.iv_input = make_entry("CBC/CTR/CFB/OFB/GCM 需要")
+        key_row.addWidget(self.iv_input, 2)
+        self.iv_format_combo = QComboBox()
+        for name in ("auto", "hex", "base64", "utf8"):
+            self.iv_format_combo.addItem(name)
+        key_row.addWidget(self.iv_format_combo)
+        key_row.addWidget(make_label("Tag", cls="muted"))
+        self.tag_input = make_entry("GCM tag")
+        key_row.addWidget(self.tag_input, 1)
+        root.addLayout(key_row)
+
+        aad_row = QHBoxLayout()
+        aad_row.addWidget(make_label("AAD", cls="muted"))
+        self.aad_input = make_entry("GCM 附加认证数据，可留空")
+        aad_row.addWidget(self.aad_input, 1)
+        self.run_btn = make_button("执行", self._run, cls="primary")
+        self.analyze_btn = make_button("重新分析", self._analyze)
+        self.copy_btn = make_button("复制结果", self._copy_result)
+        self.save_btn = make_button("保存到 analysis", self._save_result)
+        aad_row.addWidget(self.analyze_btn)
+        aad_row.addWidget(self.run_btn)
+        aad_row.addWidget(self.copy_btn)
+        aad_row.addWidget(self.save_btn)
+        root.addLayout(aad_row)
+
+        self.status_label = make_label("", cls="muted")
+        root.addWidget(self.status_label)
+        root.addWidget(make_label("输入（可直接改）", bold=True))
+        self.input_view = QPlainTextEdit()
+        self.input_view.setFont(mono_font())
+        self.input_view.setMinimumHeight(150)
+        root.addWidget(self.input_view, 2)
+        root.addWidget(make_label("自动分析", bold=True))
+        self.analysis_view = QPlainTextEdit()
+        self.analysis_view.setReadOnly(True)
+        self.analysis_view.setFont(mono_font())
+        self.analysis_view.setMinimumHeight(150)
+        root.addWidget(self.analysis_view, 2)
+        root.addWidget(make_label("输出", bold=True))
+        self.output_view = QPlainTextEdit()
+        self.output_view.setReadOnly(True)
+        self.output_view.setFont(mono_font())
+        self.output_view.setMinimumHeight(150)
+        root.addWidget(self.output_view, 3)
+
+        self._load_target()
+
+    def _content_type(self, response: bool) -> str:
+        headers = str(self._record.get("resp_headers" if response else "req_headers") or "")
+        for line in headers.splitlines():
+            if line.lower().startswith("content-type:"):
+                return line.split(":", 1)[1].strip()
+        return ""
+
+    def _packet(self, response: bool) -> str:
+        prefix = "resp" if response else "req"
+        headers = str(self._record.get(f"{prefix}_headers") or "")
+        body = str(self._record.get(f"{prefix}_body") or "")
+        if prefix == "req":
+            first = f"{self._record.get('method', 'GET')} {self._record.get('url', '')}"
+        else:
+            first = f"HTTP {self._record.get('status', '')} {self._record.get('reason', '')}".strip()
+        parts = [first] if first else []
+        if headers:
+            parts.append(headers)
+        if body:
+            parts.append("")
+            parts.append(body)
+        return "\n".join(parts).strip()
+
+    def _text_for(self, target: str) -> str:
+        if target == "req_raw":
+            return self._packet(False)
+        if target == "resp_raw":
+            return self._packet(True)
+        key = "resp_body" if target == "resp" else "req_body"
+        return str(self._record.get(key) or "")
+
+    def _load_target(self) -> None:
+        text = self._text_for(str(self.target_combo.currentData() or "resp"))
+        if not text and str(self.target_combo.currentData() or "").startswith("resp"):
+            self.target_combo.setCurrentIndex(1)
+            return
+        self.input_view.setPlainText(text)
+        self.count_label.setText(f"{len(text)} 字符")
+        self.output_view.clear()
+        self.status_label.setText("")
+        self._analyze()
+
+    def _analyze(self) -> None:
+        text = self.input_view.toPlainText()
+        response = str(self.target_combo.currentData() or "").startswith("resp")
+        result = analyze_payload(text, self._content_type(response))
+        self.analysis_view.setPlainText(format_analysis(result))
+
+    def _run(self) -> None:
+        action = str(self.action_combo.currentData() or "analyze")
+        text = self.input_view.toPlainText()
+        if action == "analyze":
+            self._analyze()
+            self.status_label.setText("分析完成")
+            return
+        if not text.strip():
+            self.status_label.setText("输入为空")
+            return
+        if action == "decode":
+            result = transform_payload(text, action="decode")
+            if not result.get("ok"):
+                self.output_view.setPlainText(f"失败: {result.get('error', '未知错误')}")
+                return
+            lines = [
+                f"{stage.get('encoding')}: {stage.get('input_length')} -> {stage.get('output_length')} 字节"
+                for stage in result.get("stages", [])
+            ]
+            lines.append("")
+            lines.append(result.get("text") or result.get("hex", ""))
+            self.output_view.setPlainText("\n".join(lines).strip())
+            self.status_label.setText(f"解码到 {result.get('length', 0)} 字节")
+            return
+        input_format = str(self.input_format_combo.currentText())
+        output_format = str(self.output_format_combo.currentText())
+        algorithm = str(self.algorithm_combo.currentText()).strip() or "AES"
+        mode = str(self.mode_combo.currentText()).strip()
+        padding = str(self.padding_combo.currentText()).strip()
+        result = transform_payload(
+            text,
+            action=action,
+            algorithm=algorithm,
+            mode=mode,
+            padding=padding,
+            key=self.key_input.text(),
+            key_format=str(self.key_format_combo.currentText()),
+            iv=self.iv_input.text(),
+            iv_format=str(self.iv_format_combo.currentText()),
+            input_format="" if input_format == "auto" else input_format,
+            output_format="" if output_format == "auto" else output_format,
+            tag=self.tag_input.text(),
+            aad=self.aad_input.text(),
+        )
+        if not result.get("ok"):
+            self.output_view.setPlainText(f"失败\n{result.get('error', '未知错误')}")
+            self.status_label.setText("失败；检查密钥、IV、模式或填充")
+            return
+        lines = [
+            f"{result.get('action')} 成功 · {result.get('algorithm')}/{result.get('mode')}/{result.get('padding_used')}",
+            f"{result.get('input_bytes')} -> {result.get('output_bytes')} 字节"
+            f" · 输入 {result.get('input_format')}"
+            f" · 密钥 {result.get('key_format') or '-'}"
+            f" · IV {result.get('iv_format') or '-'}",
+        ]
+        if result.get("warnings"):
+            lines.append("提示: " + "；".join(result["warnings"]))
+        if result.get("truncated"):
+            lines.append(f"输出已截断到 {result.get('output_bytes')} 字节")
+        if result.get("iv"):
+            lines.append(f"IV/nonce: {result['iv']}")
+        if result.get("tag"):
+            lines.append(f"Tag: {result['tag']}")
+        lines.append("")
+        lines.append(result.get("text") or "(二进制输出，见下方 hex/base64)")
+        lines.append("")
+        lines.append("HEX:")
+        lines.append(result.get("hex", ""))
+        lines.append("")
+        lines.append("BASE64:")
+        lines.append(result.get("base64", ""))
+        self.output_view.setPlainText("\n".join(lines).strip())
+        self.status_label.setText(
+            f"完成 · {result.get('algorithm')}/{result.get('mode')} · {result.get('output_bytes')} 字节"
+        )
+
+    def _fill_event_key(self) -> None:
+        event = self.event_combo.currentData()
+        if not isinstance(event, dict):
+            self.status_label.setText("没有可用的 Frida 事件")
+            return
+        algorithm = str(event.get("algorithm") or "")
+        parts = [part for part in algorithm.split("/") if part]
+        if parts:
+            self.algorithm_combo.setCurrentText(parts[0])
+        if len(parts) > 1:
+            self.mode_combo.setCurrentText(parts[1])
+        if len(parts) > 2:
+            self.padding_combo.setCurrentText(parts[2])
+        key_hex = str(event.get("key_hex") or "")
+        if key_hex:
+            self.key_input.setText("hex:" + key_hex)
+            self.key_format_combo.setCurrentText("hex")
+        iv_hex = str(event.get("iv_hex") or "")
+        if iv_hex:
+            self.iv_input.setText("hex:" + iv_hex)
+            self.iv_format_combo.setCurrentText("hex")
+        tag_hex = str(event.get("tag_hex") or "")
+        if tag_hex:
+            self.tag_input.setText(tag_hex)
+        aad_hex = str(event.get("aad_hex") or "")
+        if aad_hex:
+            try:
+                self.aad_input.setText(bytes.fromhex(aad_hex).decode("utf-8", "replace"))
+            except ValueError:
+                self.aad_input.setText(aad_hex)
+        self.status_label.setText(
+            f"已填入 {event.get('op', '')} {algorithm}".strip() + " 的密钥/IV"
+        )
+
+    def _fill_event_input(self) -> None:
+        event = self.event_combo.currentData()
+        if not isinstance(event, dict):
+            self.status_label.setText("没有可用的 Frida 事件")
+            return
+        value = str(event.get("input_hex") or event.get("output_hex") or "")
+        if not value:
+            self.status_label.setText("该事件没有记录输入/输出字节")
+            return
+        self.input_view.setPlainText(value)
+        self.input_format_combo.setCurrentText("hex")
+        self.output_format_combo.setCurrentText("auto")
+        self.action_combo.setCurrentText("解密")
+        self.status_label.setText("已填入事件字节；再点“填入密钥”后执行解密")
+
+    def _copy_result(self) -> None:
+        QApplication.clipboard().setText(self.output_view.toPlainText())
+        self.status_label.setText("结果已复制")
+
+    def _save_result(self) -> None:
+        text = self.output_view.toPlainText()
+        if not text.strip():
+            self.status_label.setText("没有可保存的结果")
+            return
+        default = os.path.join(ANALYSIS_DIR, f"crypto_{datetime.now():%Y%m%d_%H%M%S}.txt")
+        path, _ = QFileDialog.getSaveFileName(self, "保存解密结果", default, "Text (*.txt);;All files (*)")
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(text)
+        except OSError as exc:
+            self.status_label.setText(f"保存失败: {exc}")
+            return
+        self.status_label.setText(f"已保存到 {path}")
+
+
 class App(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -364,6 +703,8 @@ class App(QMainWindow):
         self._captures: list[dict] = []
         self._api_session: AutomationSession | None = None
         self._capture_selected = -1
+        self._crypto_events: list[dict] = []
+        self._crypto_cache: dict[int, str] = {}
         self._analysis_result: AnalysisResult | None = None
         self._analysis_cancel = threading.Event()
         self._analysis_target = ""
@@ -550,7 +891,7 @@ class App(QMainWindow):
         self._theme_label.mousePressEvent = lambda event: self._toggle_theme()
         foot_lay.addWidget(self._theme_label)
 
-        version = QLabel("v1.2.0 · 仅限授权测试")
+        version = QLabel("v1.3.0 · 仅限授权测试")
         version.setProperty("class", "sb_foot")
         foot_lay.addWidget(version)
         lay.addWidget(foot)
@@ -1150,6 +1491,19 @@ class App(QMainWindow):
         cert_lay.addWidget(self._proxy_bypass)
         lay.addWidget(cert_bar)
 
+        analyze_bar = QHBoxLayout()
+        analyze_bar.addWidget(make_label("请求 / 响应分析", bold=True))
+        self._capture_crypto_state = make_label(
+            "选中请求后自动识别 Base64/hex/JWT 与疑似加密字段；密钥可从 Frida 事件填入",
+            cls="muted",
+        )
+        analyze_bar.addWidget(self._capture_crypto_state)
+        analyze_bar.addStretch()
+        self._btn_crypto = make_button("解密 / 解码", self._open_crypto_dialog, cls="primary")
+        self._btn_crypto.setToolTip("打开解密弹窗：自动分析、逐层解码、AES/DES/RC4/RSA 加解密")
+        analyze_bar.addWidget(self._btn_crypto)
+        lay.addLayout(analyze_bar)
+
         split = QSplitter(Qt.Orientation.Vertical)
         self._capture_table = QTableWidget(0, 6)
         self._capture_table.setHorizontalHeaderLabels(["时间", "方法", "URL", "状态", "耗时", "来源"])
@@ -1371,7 +1725,7 @@ class App(QMainWindow):
         title.setSpacing(8)
         title.addWidget(make_label("MCP 工具服务", cls="cardTitle"))
         title.addStretch()
-        self._auto_mcp_state = make_label("stdio · 43 个工具", cls="badge")
+        self._auto_mcp_state = make_label("stdio · 45 个工具", cls="badge")
         title.addWidget(self._auto_mcp_state)
         mcp_lay.addLayout(title)
         mcp_lay.addWidget(make_label(
@@ -2140,7 +2494,7 @@ class App(QMainWindow):
             self._btn_mcp_http.setEnabled(True)
             self._btn_mcp_http.setText("一键启动 MCP")
         if hasattr(self, "_auto_mcp_state"):
-            self._auto_mcp_state.setText("stdio · 43 个工具" if state == "未启动" else state)
+            self._auto_mcp_state.setText("stdio · 45 个工具" if state == "未启动" else state)
         if hasattr(self, "_auto_mcp_hint"):
             self._auto_mcp_hint.setText("HTTP 未启动")
 
@@ -3533,7 +3887,73 @@ class App(QMainWindow):
         if not record:
             self._capture_detail.clear()
             return
-        self._capture_detail.setPlainText(self._format_capture(record))
+        text = self._format_capture(record)
+        summary = self._capture_crypto_summary(record)
+        if summary:
+            text += "\n\n── 自动分析（本地，不上传） ──\n" + summary
+        self._capture_detail.setPlainText(text)
+
+    @staticmethod
+    def _record_content_type(record: dict, response: bool) -> str:
+        headers = str(record.get("resp_headers" if response else "req_headers") or "")
+        for line in headers.splitlines():
+            if line.lower().startswith("content-type:"):
+                return line.split(":", 1)[1].strip()
+        return ""
+
+    def _capture_crypto_summary(self, record: dict) -> str:
+        cache_key = id(record)
+        cached = self._crypto_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        parts: list[str] = []
+        for label, response in (("请求体", False), ("响应体", True)):
+            body = str(record.get("resp_body" if response else "req_body") or "")
+            if not body.strip():
+                continue
+            result = analyze_payload(body, self._record_content_type(record, response))
+            suspected = [item for item in result.get("fields", []) if item.get("suspected")]
+            detections = result.get("detections") or []
+            if not suspected and not detections and not result.get("jwt"):
+                continue
+            line = f"{label}: {result.get('summary', '')}"
+            for item in suspected[:3]:
+                detail = f"{item['path']} · {item.get('encoding') or '高熵'}"
+                if item.get("decoded_length"):
+                    detail += f" → {item['decoded_length']} 字节"
+                line += f"\n  - {detail}"
+            if result.get("jwt"):
+                line += f"\n  - JWT alg={result['jwt'].get('alg') or '?'}"
+            parts.append(line)
+        summary = "\n".join(parts)
+        if len(self._crypto_cache) > 400:
+            self._crypto_cache.clear()
+        self._crypto_cache[cache_key] = summary
+        return summary
+
+    def _on_crypto_event(self, event: dict) -> None:
+        self._crypto_events.append(event)
+        if len(self._crypto_events) > 500:
+            self._crypto_events = self._crypto_events[-500:]
+        op = str(event.get("op", "crypto"))
+        algorithm = str(event.get("algorithm", ""))
+        key_hex = str(event.get("key_hex", ""))
+        iv_hex = str(event.get("iv_hex", ""))
+        key_len = len(key_hex) // 2
+        detail = f"{op} {algorithm}".strip()
+        if key_len:
+            detail += f" · key {key_len}B {key_hex[:32]}"
+        if iv_hex:
+            detail += f" · iv {len(iv_hex) // 2}B {iv_hex[:24]}"
+        self._log_add("info", detail, "Crypto")
+
+    def _open_crypto_dialog(self) -> None:
+        record = self._current_capture()
+        if not record:
+            self._log_add("warning", "请先在表格中选择一条请求。", "Crypto")
+            return
+        dialog = CryptoDialog(self, record, self._crypto_events)
+        dialog.exec()
 
     @staticmethod
     def _capture_request_target(record: dict) -> str:
@@ -3673,6 +4093,7 @@ class App(QMainWindow):
 
     def _clear_captures(self) -> None:
         self._captures = []
+        self._crypto_cache.clear()
         self._capture_table.setRowCount(0)
         self._capture_detail.clear()
         self._capture_count.setText("0 条")
@@ -4627,6 +5048,8 @@ class App(QMainWindow):
             self._on_dex_dump(event)
         elif kind == "http":
             self._on_http(event)
+        elif kind == "crypto":
+            self._on_crypto_event(event)
         elif kind == "proxy_result":
             self._on_proxy_result(event)
         elif kind == "proxy_ca_result":

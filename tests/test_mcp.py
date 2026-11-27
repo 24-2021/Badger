@@ -52,7 +52,7 @@ def test_mcp_initialize_and_tools_list():
     assert init["result"]["protocolVersion"] == "2024-11-05"
     assert init["result"]["serverInfo"]["name"] == "Badger"
     tools = responses[1]["result"]["tools"]
-    assert len(tools) == 43
+    assert len(tools) == 45
     names = {tool["name"] for tool in tools}
     assert {"system_status", "emulator_start", "capture_start", "capture_poll", "apk_analyze"} <= names
     for tool in tools:
@@ -85,6 +85,80 @@ def test_mcp_tool_call_hooks_list():
     payload = json.loads(text)
     assert payload["hooks"]
     assert any(item["filename"] == "http_trace.js" for item in payload["hooks"])
+
+
+def test_mcp_crypto_tools():
+    responses, stderr = _run_mcp(
+        [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2024-11-05", "capabilities": {}},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "crypto_analyze",
+                    "arguments": {
+                        "data": '{"data":"QUJDREVGR0hJSktMTU5PUA==","sign":"' + "a" * 64 + '"}',
+                        "content_type": "application/json",
+                    },
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "crypto_transform",
+                    "arguments": {
+                        "data": "00112233445566778899aabbccddeeff",
+                        "action": "encrypt",
+                        "algorithm": "AES",
+                        "mode": "ECB",
+                        "padding": "none",
+                        "key": "000102030405060708090a0b0c0d0e0f",
+                        "key_format": "hex",
+                        "input_format": "hex",
+                        "output_format": "hex",
+                    },
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "crypto_transform",
+                    "arguments": {
+                        "data": "69c4e0d86a7b0430d8cdb78070b4c55a",
+                        "action": "decrypt",
+                        "algorithm": "AES",
+                        "mode": "ECB",
+                        "padding": "none",
+                        "key": "000102030405060708090a0b0c0d0e0f",
+                        "key_format": "hex",
+                        "input_format": "hex",
+                        "output_format": "hex",
+                    },
+                },
+            },
+        ]
+    )
+    assert len(responses) == 4, (responses, stderr)
+    analysis = json.loads(responses[1]["result"]["content"][0]["text"])
+    assert analysis["ok"] is True
+    assert analysis["fields"]
+    assert any(item["suspected"] for item in analysis["fields"])
+    encrypted = json.loads(responses[2]["result"]["content"][0]["text"])
+    assert encrypted["ok"] is True
+    assert encrypted["output"] == "69c4e0d86a7b0430d8cdb78070b4c55a"
+    decrypted = json.loads(responses[3]["result"]["content"][0]["text"])
+    assert decrypted["ok"] is True
+    assert decrypted["output"] == "00112233445566778899aabbccddeeff"
 
 
 def test_mcp_unknown_tool_returns_error():
@@ -151,7 +225,7 @@ def test_mcp_http_roundtrip():
         with urllib.request.urlopen(server.url.replace("/mcp", "/health"), timeout=5) as response:
             health = json.load(response)
         assert health["ok"] is True
-        assert health["tools"] == 43
+        assert health["tools"] == 45
 
         evil = urllib.request.Request(
             server.url,
@@ -176,7 +250,7 @@ def test_mcp_http_roundtrip():
         assert init["result"]["protocolVersion"] == "2024-11-05"
 
         tools = post({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-        assert len(tools["result"]["tools"]) == 43
+        assert len(tools["result"]["tools"]) == 45
 
         hooks = post(
             {

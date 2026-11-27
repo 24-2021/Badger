@@ -6,6 +6,15 @@
 
 ## 更新记录
 
+### v1.3.0
+
+- 新增 **请求/响应解密与编码分析**：捕获页「解密 / 解码」弹窗自动识别 Base64、hex、URL、gzip/zlib、JWT 并递归解码；检测 JSON/表单中的高熵字段、AES 分组对齐与哈希长度提示。分析在本地完成，不上传数据。
+- 新增 **AES/DES/3DES/RC4/XOR/RSA 加解密**：AES 支持 CBC/ECB/CTR/CFB/OFB/GCM，DES/3DES 支持 CBC/ECB/CFB/OFB；支持 hex、Base64、UTF-8 密钥与 IV，PKCS7/zero/无填充，GCM tag/AAD，以及 RSA OAEP-SHA256、OAEP-SHA1、PKCS1v15。密钥/IV 可手动输入，也可从 Frida `Crypto` 事件一键填入。
+- `crypto_trace.js` 改为结构化事件：记录 `Cipher.init/update/doFinal/getTag/updateAAD`、`SecretKeySpec`、`IvParameterSpec`、`GCMParameterSpec`、`KeyGenerator.generateKey`、`MessageDigest`、`Mac`、`Signature` 与 PBE 参数；密钥/IV 与数据按上限截断，避免事件洪泛。
+- MCP 新增 `crypto_analyze` / `crypto_transform`，工具数由 43 个增至 **45 个**。
+- 新增依赖 `pycryptodome`；Windows exe 已加入 Crypto 相关 hidden imports，源码启动与冻结版均可用。
+- 测试由 118 个增至 **131 个**，新增 AES NIST 向量、GCM、JWT/编码链、密钥格式、RSA 往返、MCP 工具调用与 GUI 解密弹窗。
+
 ### v1.2.0
 
 - **项目更名为 Badger**：GUI、MCP、包名、证书、AVD、临时目录、JADX 启动器、Hook 注释与报告标题统一使用新名称；升级后需重新安装一次代理/手动 CA，旧 AVD 名称不再作为默认值。
@@ -51,7 +60,8 @@
 - **应用管理**：第三方/系统应用列表、版本、APK 路径、筛选、启动、强制停止、填入目标、复制包名。
 - **Hook 脚本**：15 个内置 Frida 脚本，按 TLS / 反检测 / 网络 / 数据 / 组件 / 逆向分类；支持全选/全不选自动注入、即时注入、卸载、编辑。
 - **脚本编辑器**：内置与自定义脚本编辑、新建、保存、另存为、Ctrl+S、运行到当前会话。
-- **API 捕获**：OkHttp 请求/响应完整捕获；HttpURLConnection 记录 URL/状态；表格 + Burp 风格请求/响应包、字段详情、cURL 复制、JSON 导出。
+- **API 捕获**：OkHttp 请求/响应完整捕获；HttpURLConnection 记录 URL/状态；表格 + Burp 风格请求/响应包、字段详情、cURL 复制、JSON 导出；选中记录后可打开「解密 / 解码」。
+- **解密 / 解码**：自动识别 Base64/hex/URL/gzip/zlib/JWT 与 JSON/表单高熵字段，递归解码；支持 AES、DES/3DES、RC4、XOR、RSA 的加解密，支持手动密钥/IV 或从 `crypto_trace.js` 事件一键填入，结果可复制/保存为文本、hex 或 Base64。
 - **捕获页证书入口**：「API 捕获」页可直接生成并安装 Badger CA、导出 PEM/CER、导入 Burp/Yakit 证书，也可勾选「注入 SSL 绕过」对控制台所选包名注入 Frida 脚本。
 - **CA 切换安全**：代理叶子证书按当前 CA 指纹缓存；CA 被替换后不会复用旧 CA 签发的叶子证书。系统信任库安装会修正 SELinux 标签，但仍需强制停止并重启目标应用（包括 Chrome），因为 Android 在进程启动时缓存信任锚。
 - **外部流量捕获**：内置无第三方依赖的 HTTP/HTTPS MITM 代理；`adb reverse` + 全局代理抓取 App 的 OkHttp、WebView、原生网络请求，记录请求/响应头、Body、状态码与耗时，支持端点聚合与 HAR 导出；可选把解密流量转发到 Burp/Yakit 二级代理。
@@ -77,10 +87,10 @@
 
 不想安装 Python/SDK 时，直接下载：
 
-[Badger-v1.2.0-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.2.0/Badger-v1.2.0-win64.exe)
+[Badger-v1.3.0-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.0/Badger-v1.3.0-win64.exe)
 
 ```text
-SHA256: 9b608670ab2e6a877d95e826e67dd91c57c8c2c28ec1ea2f7ef44d6e802bed49
+SHA256: 91129199700b1c56c26cc1044dc3e959cf8c1152e5ea9e9de755f35dfdf6c7d7
 ```
 
 - 双击运行，无需 Python。首次启动会在 exe 同目录生成 `hook_scripts/`、`platform-tools/`、`analysis/` 与 `gui_config.json`；不会覆盖已有 Hook 或配置。
@@ -334,6 +344,10 @@ Java 桥栈。会话建立后手动注入第二个脚本时，程序先卸载旧
    上传的 Burp/Yakit 证书会继续保留。异常退出后可在设备上执行
    `adb shell settings put global http_proxy :0` 兜底。
 6. 证书挂载在设备重启后失效；重新启动 App 或重新点「安装证书」即可恢复。
+7. 需要查看加密 Body 时，选中记录后点「解密 / 解码」：弹窗会自动分析响应体并递归解码
+   Base64/hex/URL/JWT；先注入 `crypto_trace.js` 再操作 App，可在「Frida 事件」里选中
+   `Cipher.doFinal` 等事件，用「填入密钥 / 填入输入」复用运行时的 key、IV、tag 与密文，
+   再执行 AES/DES/3DES/RC4/XOR/RSA 解密。分析完全在本地进行，不会上传 Body。
 
 ### 6. 分析 APK
 
@@ -364,7 +378,7 @@ Java 桥栈。会话建立后手动注入第二个脚本时，程序先卸载旧
 ![MCP HTTP 服务与自检](docs/screenshots/07-mcp.png)
 
 1. 进入「AI 自动化」页。「MCP 自检」会真实启动 `mcp_server.py` stdio 子进程，完成
-   `initialize` + `tools/list`，确认协议版本和 43 个工具。
+   `initialize` + `tools/list`，确认协议版本和 45 个工具。
 2. 需要让 Cursor、Cline 等客户端共享同一个服务时，点击「一键启动 MCP」；GUI 会优先在
    `127.0.0.1:8765` 起 HTTP 服务，端口被占用时自动顺延。截图展示的是默认 `8765`；配置和
    调用必须以状态栏/复制出的实际 URL 为准。
@@ -603,7 +617,7 @@ adb connect 127.0.0.1:62001    # Nox
 ## MCP（AI 自动化）
 
 `mcp_server.py` 是**无额外 MCP SDK 依赖**的 JSON-RPC 服务，协议版本 `2024-11-05`，
-向客户端暴露 **43 个工具**，同时支持 stdio 与 HTTP/SSE。stdio 与 HTTP 在代码层固定为
+向客户端暴露 **45 个工具**，同时支持 stdio 与 HTTP/SSE。stdio 与 HTTP 在代码层固定为
 UTF-8，不依赖 Windows 代码页或 `PYTHONIOENCODING`。
 
 ### 选择 stdio 还是 HTTP/SSE
@@ -633,7 +647,7 @@ start_mcp.bat --version
 预期输出：
 
 ```text
-Badger MCP 1.2.0
+Badger MCP 1.3.0
 ```
 
 再确认 Frida 绑定可用：
@@ -672,7 +686,7 @@ macOS 把 `command` 改为项目内的 `.../.venv/bin/python`，其余结构相�
 自身已固定 UTF-8。
 
 保存后从开始菜单/托盘彻底重启 Claude Desktop，再在对话工具列表里确认出现 `Badger`
-和 43 个工具。GUI「AI 自动化」页的「复制客户端配置」生成的 JSON 与本例结构一致，可直接
+和 45 个工具。GUI「AI 自动化」页的「复制客户端配置」生成的 JSON 与本例结构一致，可直接
 替换其中的绝对路径使用。
 
 ### Cursor 配置
@@ -802,7 +816,7 @@ curl -s http://127.0.0.1:8765/health
 预期返回（字段顺序可能不同）：
 
 ```json
-{"ok":true,"server":"Badger","version":"1.2.0","protocol":"2024-11-05","transport":"http","tools":43}
+{"ok":true,"server":"Badger","version":"1.3.0","protocol":"2024-11-05","transport":"http","tools":45}
 ```
 
 手工验证 `initialize`、`tools/list` 和 `system_status`（Git Bash / WSL / macOS / Linux）：
@@ -839,17 +853,17 @@ curl -N http://127.0.0.1:8765/sse
 
 | 按钮 | 实际行为 | 适用场景 |
 |---|---|---|
-| **MCP 自检** | 启动真实 stdio 子进程，执行 `initialize` + `tools/list`，随后退出 | 验证 Python、脚本路径和 43 个工具，不常驻 |
-| **一键启动 MCP** | 后台启动 `mcp_server.py --http`，状态变为 `HTTP 运行中 · 43 个工具` | Cursor/Cline/脚本共享服务；关闭 GUI 即结束 |
+| **MCP 自检** | 启动真实 stdio 子进程，执行 `initialize` + `tools/list`，随后退出 | 验证 Python、脚本路径和 45 个工具，不常驻 |
+| **一键启动 MCP** | 后台启动 `mcp_server.py --http`，状态变为 `HTTP 运行中 · 45 个工具` | Cursor/Cline/脚本共享服务；关闭 GUI 即结束 |
 | **复制客户端配置** | 生成 `mcpServers` + `command`/`args` 的 stdio JSON | Claude Desktop、Cline、Cursor 的 stdio 模式 |
 | **复制 HTTP 配置** | 生成当前实际端口的 `{"url": "..."}` JSON | Cursor/Cline 的 Remote/HTTP 模式 |
 | **复制命令** | 复制 `"<python>" "<mcp_server.py>"` | 终端手工启动、排查客户端拉起失败 |
 
 ### 配置后的验证清单
 
-1. 在终端运行 GUI 复制的「启动命令」并在末尾加 `--version`，应输出 `Badger MCP 1.2.0`。
-2. GUI 点「MCP 自检」，应提示 `自检通过 · 43 个工具`，协议为 `2024-11-05`。
-3. HTTP 模式访问 `/health`，`tools` 必须是 `43`，`transport` 是 `http`。
+1. 在终端运行 GUI 复制的「启动命令」并在末尾加 `--version`，应输出 `Badger MCP 1.3.0`。
+2. GUI 点「MCP 自检」，应提示 `自检通过 · 45 个工具`，协议为 `2024-11-05`。
+3. HTTP 模式访问 `/health`，`tools` 必须是 `45`，`transport` 是 `http`。
 4. 客户端里调用 `system_status`，确认 `adb_online`、`frida_version`、`devices` 与
    `adb_error` 符合预期。
 5. 再调用 `adb_devices` 或 `app_list`。若这里失败，先修设备/adb，不要怀疑 MCP 握手。
@@ -869,7 +883,7 @@ curl -N http://127.0.0.1:8765/sse
 | HTTP 404 | 路径写成 `/`、`/api` 或 SSE/Streamable 混用 | POST 用 `/mcp`；SSE 用 `/sse` 或 `GET /mcp` |
 | HTTP 403 `origin not allowed` | 客户端带了非本机 `Origin`，或从局域网访问 | 使用 `localhost`/`127.0.0.1`；不要绑定 `0.0.0.0` |
 | 中文乱码 | 旧终端代码页或客户端未按 UTF-8 解码 | 设置 `PYTHONIOENCODING=utf-8`；Windows 终端可 `chcp 65001`；服务端固定 UTF-8 |
-| `tools/list` 只有旧工具 | 客户端缓存/旧进程仍在运行 | 结束旧 MCP 进程，重启客户端；确认版本 `1.2.0` |
+| `tools/list` 只有旧工具 | 客户端缓存/旧进程仍在运行 | 结束旧 MCP 进程，重启客户端；确认版本 `1.3.0` |
 | `adb devices` 为空 | MCP 进程找不到项目 adb，或设备未授权 | 配置 `--adb` 绝对路径；先在 GUI 里确认设备在线 |
 | `frida-server` 未运行 | 设备无 root、未部署或被杀 | GUI 点「推送并启动 frida-server」；模拟器 `adb root`，真机 `su` |
 | `apk_analyze` 超时 | jadx 大 APK 耗时超过客户端默认超时 | 改用 GUI 分析，或提高客户端工具超时；先「仅拉取 APK」再分析 |
@@ -1000,7 +1014,7 @@ Badger/
 │   ├── source_index.py  # MCP 只读反编译源码索引
 │   ├── emulator.py      # AVD 与第三方模拟器
 │   ├── mumu.py          # MuMu 15 CLI、动态 ADB 端口、连接
-│   ├── mcp_server.py    # 43 个 MCP 工具、stdio 与 HTTP/SSE
+│   ├── mcp_server.py    # 45 个 MCP 工具、stdio 与 HTTP/SSE
 │   ├── frida_manager.py # Frida 会话/脚本生命周期
 │   ├── hook_catalog.py  # Hook 脚本元数据
 │   ├── apk_analysis.py  # 拉取、jadx、规则扫描、报告
