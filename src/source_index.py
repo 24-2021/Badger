@@ -142,6 +142,36 @@ class SourceIndex:
         target = self._resolve_file(package, path)
         max_bytes = max(1024, min(int(max_bytes), MAX_READ_BYTES))
         size = os.path.getsize(target)
+        start = max(1, int(start_line))
+        requested_end = int(end_line) if int(end_line) > 0 else 0
+        if requested_end:
+            end = max(start, requested_end)
+            used = 0
+            selected: List[str] = []
+            total_lines = 0
+            with open(target, "r", encoding="utf-8", errors="replace") as handle:
+                for number, line in enumerate(handle, 1):
+                    total_lines = number
+                    if number < start or number > end:
+                        continue
+                    encoded = len(line.encode("utf-8"))
+                    if used + encoded > max_bytes:
+                        break
+                    selected.append(line)
+                    used += encoded
+            truncated = used >= max_bytes or end < requested_end
+            content = "".join(selected)
+            return {
+                "package": package,
+                "path": path.replace("\\", "/"),
+                "start_line": start,
+                "end_line": min(end, total_lines),
+                "total_lines": total_lines,
+                "bytes": size,
+                "truncated": truncated,
+                "has_more": truncated or end < total_lines,
+                "content": content,
+            }
         with open(target, "rb") as handle:
             raw = handle.read(max_bytes + 1)
         truncated = len(raw) > max_bytes
@@ -150,11 +180,7 @@ class SourceIndex:
         text = raw.decode("utf-8", errors="replace")
         lines = text.splitlines(keepends=True)
         total_lines = len(text.splitlines())
-        start = max(1, int(start_line))
-        end = int(end_line) if end_line else total_lines
-        if end < start:
-            raise SourceIndexError("end_line 必须不小于 start_line")
-        end = min(end, total_lines)
+        end = min(total_lines, max(start, total_lines))
         content = "".join(lines[start - 1 : end]) if lines else ""
         return {
             "package": package,
@@ -164,7 +190,7 @@ class SourceIndex:
             "total_lines": total_lines,
             "bytes": size,
             "truncated": truncated,
-            "has_more": end < total_lines,
+            "has_more": truncated or end < total_lines,
             "content": content,
         }
 

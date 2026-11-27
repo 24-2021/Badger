@@ -112,6 +112,23 @@ SHA256: 9d2f8e05e126af63cdf698dec03a2f8ee9873eae803aa7d2dd9316a2ec979e90
 - exe 直接支持 MCP：`Badger.exe --mcp`；GUI 的「AI 自动化 / MCP」页会显示基于当前 exe 的客户端配置。
 - **源码启动仍然可用**：`start_gui.bat`、`.venv\Scripts\python.exe main.py` 和 `python mcp_server.py` 均保持原行为；exe 只是同一套源码的打包产物，配置文件、Hook 与 `analysis/` 布局一致。
 
+## macOS 版本（源码运行 / 打包 .app）
+
+- 系统要求：macOS 11+，Apple Silicon 或 Intel，Python 3.9+。
+- adb：仓库自带的 `platform-tools/` 是 Windows 二进制，macOS 不会使用。请先安装：`brew install android-platform-tools`。Badger 会自动探测 `/opt/homebrew/bin/adb`、`/usr/local/bin/adb`、`~/Library/Android/sdk/platform-tools/adb` 与 `PATH`。
+- 源码启动：`bash ./install.sh` 创建 `.venv` 并安装依赖，之后运行 `./start_gui.sh`。
+- 打包 `.app`：
+
+```bash
+.venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/python scripts/build_mac.py
+```
+
+  产物位于 `dist/Badger.app` 与 `dist/Badger-v<版本>-macos-<arch>.zip`（附 `.sha256`）。`.app` 未做代码签名与公证，首次打开请右键「打开」，或执行 `xattr -dr com.apple.quarantine dist/Badger.app`。
+- 冻结版的配置、Hook、`analysis/` 与 `tools/` 存放在 `~/Library/Application Support/Badger/`，不写入 `.app` 内部。
+- 「安装本地 AVD」在 macOS 上会通过「终端」运行 `install_android.sh`。
+- JADX 与 JRE 17：GUI 一键下载会按当前系统与 CPU（arm64 / x64）选择对应的 Adoptium JRE。
+
 ## 安装
 
 ### 一键安装（推荐）

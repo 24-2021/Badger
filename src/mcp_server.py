@@ -614,6 +614,7 @@ class Client:
             "adb_shell": lambda: self.session.shell(
                 str(args.get("command", "")), int(args.get("timeout", 60))
             ),
+            "screen_capture": lambda: self.session.screen_capture(),
             "pentest_workflow": lambda: self._workflow(),
             "security_checklist": lambda: checklist(),
             "apk_security_audit": lambda: self._apk_security(args),
