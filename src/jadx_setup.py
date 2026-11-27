@@ -128,46 +128,81 @@ def _download(url: str, destination: str, log: Callable[[str], None]) -> None:
         proxies = {"http": proxy, "https": proxy}
     opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies)) if proxies else urllib.request.build_opener()
     log(f"下载 {url}")
-    with opener.open(url, timeout=120) as response, open(destination, "wb") as handle:
-        total = int(response.headers.get("Content-Length") or 0)
-        read = 0
-        while True:
-            chunk = response.read(1024 * 1024)
-            if not chunk:
-                break
-            handle.write(chunk)
-            read += len(chunk)
-            if total:
-                log(f"  {read * 100 // total}% ({read // (1024 * 1024)} MiB)")
+    partial = destination + ".part"
+    try:
+        with opener.open(url, timeout=120) as response, open(partial, "wb") as handle:
+            total = int(response.headers.get("Content-Length") or 0)
+            read = 0
+            while True:
+                chunk = response.read(1024 * 1024)
+                if not chunk:
+                    break
+                handle.write(chunk)
+                read += len(chunk)
+                if total:
+                    log(f"  {read * 100 // total}% ({read // (1024 * 1024)} MiB)")
+        if total and read != total:
+            raise RuntimeError(f"下载不完整: 期望 {total} 字节, 实际 {read} 字节")
+        os.replace(partial, destination)
+    finally:
+        try:
+            os.remove(partial)
+        except OSError:
+            pass
     log(f"下载完成: {os.path.basename(destination)}")
+
+
+def _check_member(root: str, name: str) -> None:
+    """Refuse archive entries that would land outside ``root``."""
+    base = os.path.realpath(root)
+    destination = os.path.realpath(os.path.join(root, name))
+    try:
+        inside = not os.path.isabs(name) and os.path.commonpath([base, destination]) == base
+    except ValueError:
+        inside = False
+    if not inside:
+        raise RuntimeError(f"归档包含越界路径，已拒绝解压: {name}")
+
+
+def _safe_extract(archive: str, temp: str) -> None:
+    if archive.endswith(".zip"):
+        with zipfile.ZipFile(archive) as bundle:
+            for member in bundle.infolist():
+                _check_member(temp, member.filename)
+            bundle.extractall(temp)
+        return
+    with tarfile.open(archive) as bundle:
+        for member in bundle.getmembers():
+            _check_member(temp, member.name)
+            if member.issym():
+                _check_member(temp, os.path.join(os.path.dirname(member.name), member.linkname))
+            elif member.islnk():
+                _check_member(temp, member.linkname)
+            elif member.isdev():
+                raise RuntimeError(f"归档包含设备文件，已拒绝解压: {member.name}")
+        try:
+            bundle.extractall(temp, filter="data")
+        except TypeError:  # Python without extraction filters (members checked above)
+            bundle.extractall(temp)
 
 
 def _extract_flatten(archive: str, target: str, log: Callable[[str], None]) -> None:
     with tempfile.TemporaryDirectory(prefix="badger-jadx-") as temp:
-        if archive.endswith(".zip"):
-            with zipfile.ZipFile(archive) as bundle:
-                bundle.extractall(temp)
-        else:
-            with tarfile.open(archive) as bundle:
-                try:
-                    bundle.extractall(temp, filter="data")
-                except TypeError:  # Python without extraction filters
-                    bundle.extractall(temp)
+        _safe_extract(archive, temp)
         entries = [os.path.join(temp, name) for name in os.listdir(temp)]
+        if not entries:
+            raise RuntimeError(f"压缩包为空，无法安装: {os.path.basename(archive)}")
         source = entries[0] if len(entries) == 1 and os.path.isdir(entries[0]) else temp
         # macOS JRE tarballs nest the runtime under Contents/Home.
         mac_home = os.path.join(source, "Contents", "Home")
         if os.path.isdir(mac_home):
             source = mac_home
+        # Only replace the previous install after the archive extracted cleanly.
+        if os.path.isdir(target):
+            shutil.rmtree(target)
         os.makedirs(target, exist_ok=True)
         for name in os.listdir(source):
-            src = os.path.join(source, name)
-            dst = os.path.join(target, name)
-            if os.path.isdir(dst):
-                shutil.rmtree(dst)
-            elif os.path.exists(dst):
-                os.remove(dst)
-            shutil.move(src, dst)
+            shutil.move(os.path.join(source, name), os.path.join(target, name))
     log(f"已解压到 {target}")
 
 
@@ -185,8 +220,6 @@ def install(
         else:
             jadx_zip = os.path.join(temp, "jadx.zip")
             _download(JADX_URL, jadx_zip, log)
-            if os.path.isdir(JADX_DIR):
-                shutil.rmtree(JADX_DIR)
             _extract_flatten(jadx_zip, JADX_DIR, log)
         if with_jre and not os.path.isfile(
             os.path.join(JRE_DIR, "bin", "java.exe" if os.name == "nt" else "java")
@@ -194,8 +227,6 @@ def install(
             jre_archive = os.path.join(temp, JRE_ARCHIVE)
             try:
                 _download(JRE_URL, jre_archive, log)
-                if os.path.isdir(JRE_DIR):
-                    shutil.rmtree(JRE_DIR)
                 _extract_flatten(jre_archive, JRE_DIR, log)
             except Exception as exc:
                 log(f"JRE 17 下载失败: {exc}（将尝试系统 Java）")
