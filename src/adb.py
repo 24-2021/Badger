@@ -130,6 +130,7 @@ def find_adb(explicit: str = "") -> str:
         [
             os.path.join(home, "AppData", "Local", "Android", "Sdk", "platform-tools", "adb.exe"),
             os.path.join(home, "Library", "Android", "sdk", "platform-tools", "adb"),
+            "/opt/homebrew/bin/adb",
             "/usr/local/bin/adb",
             "/usr/bin/adb",
             os.path.join(home, "Android", "Sdk", "platform-tools", "adb"),
@@ -406,12 +407,22 @@ class Adb:
             )
         except AdbError as exc:
             output = str(exc)
-            if (
-                "No activities found" not in output
-                and "monkey aborted" not in output.lower()
+            # Some Android builds (notably MuMu Android 12) ship without
+            # ``monkey``. Treat that exactly like "no launcher via monkey" and
+            # resolve/start the launcher Activity with ``am`` instead.
+            if not (
+                "No activities found" in output
+                or "monkey aborted" in output.lower()
+                or "monkey: inaccessible or not found" in output.lower()
+                or "monkey: not found" in output.lower()
             ):
                 raise
-        if "No activities found" in output or "aborted" in output.lower():
+        if (
+            "No activities found" in output
+            or "monkey aborted" in output.lower()
+            or "monkey: inaccessible or not found" in output.lower()
+            or "monkey: not found" in output.lower()
+        ):
             activity = self._resolve_activity(package)
             if not activity:
                 raise AdbError(

@@ -129,9 +129,11 @@ DEFAULT_CONFIG = {
     "upstream_proxy_host": "127.0.0.1",
     "upstream_proxy_port": 8080,
     "font_ui": "Microsoft YaHei UI" if sys.platform != "darwin" else "PingFang SC",
-    "font_ui_size": 9,
+    # Qt maps 1pt to 1px on macOS (72 DPI) but ~1.33px on Windows (96 DPI),
+    # so the same number renders noticeably smaller on a Mac.
+    "font_ui_size": 9 if sys.platform != "darwin" else 13,
     "font_mono": "Consolas" if sys.platform != "darwin" else "Menlo",
-    "font_mono_size": 9,
+    "font_mono_size": 9 if sys.platform != "darwin" else 12,
 }
 
 def terminate_process_tree(proc: subprocess.Popen, timeout: float = 5.0) -> None:
@@ -1921,6 +1923,18 @@ class App(QMainWindow):
             if os.name == "nt":
                 subprocess.Popen(
                     ["cmd.exe", "/c", "start", "Badger AVD", "cmd.exe", "/k", script],
+                    cwd=BASE_DIR,
+                )
+            elif sys.platform == "darwin":
+                quoted = script.replace("\\", "\\\\").replace('"', '\\"')
+                subprocess.Popen(
+                    [
+                        "osascript",
+                        "-e",
+                        f'tell application "Terminal" to do script \"bash \\\"{quoted}\\\"\"',
+                        "-e",
+                        'tell application "Terminal" to activate',
+                    ],
                     cwd=BASE_DIR,
                 )
             else:

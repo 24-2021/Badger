@@ -8,8 +8,10 @@ are intentionally git-ignored; ``install()`` recreates them.
 from __future__ import annotations
 
 import os
+import platform
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import urllib.request
 import zipfile
@@ -22,10 +24,21 @@ JADX_DIR = os.path.join(PROJECT_ROOT, "tools", "jadx")
 JRE_DIR = os.path.join(PROJECT_ROOT, "tools", "jre17")
 JADX_VERSION = "1.5.7"
 JADX_URL = f"https://github.com/skylot/jadx/releases/download/v{JADX_VERSION}/jadx-{JADX_VERSION}.zip"
-JRE_URL = (
-    "https://api.adoptium.net/v3/binary/latest/17/ga/windows/x64/jre/hotspot/"
-    "normal/eclipse?project=jdk"
-)
+
+def _jre_url() -> str:
+    """Adoptium JRE 17 download URL for the current OS and CPU."""
+    system = platform.system().lower()
+    machine = platform.machine().lower()
+    os_name = {"windows": "windows", "darwin": "mac"}.get(system, "linux")
+    arch = "aarch64" if machine in ("arm64", "aarch64") else "x64"
+    return (
+        f"https://api.adoptium.net/v3/binary/latest/17/ga/{os_name}/{arch}/jre/hotspot/"
+        "normal/eclipse?project=jdk"
+    )
+
+
+JRE_URL = _jre_url()
+JRE_ARCHIVE = "jre.zip" if os.name == "nt" else "jre.tar.gz"
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -86,6 +99,20 @@ def write_launcher(jadx_dir: str = JADX_DIR, jre_dir: str = JRE_DIR) -> str:
         handle.write("\n".join(lines) + "\n")
     if os.name != "nt":
         os.chmod(path, 0o755)
+        # zipfile does not keep the executable bit, so restore it for the
+        # JADX launchers and the bundled JRE binaries.
+        for bin_dir in (
+            os.path.join(jadx_dir, "bin"),
+            os.path.join(jre_dir, "bin"),
+        ):
+            if os.path.isdir(bin_dir):
+                for name in os.listdir(bin_dir):
+                    # Only known native/launcher binaries need +x; do not
+                    # chmod every regular file (scripts, licenses, configs).
+                    if name.split(".")[0] in {"jadx", "java", "keytool", "jarsigner", "javap"}:
+                        entry = os.path.join(bin_dir, name)
+                        if os.path.isfile(entry):
+                            os.chmod(entry, 0o755)
     return path
 
 
@@ -117,10 +144,21 @@ def _download(url: str, destination: str, log: Callable[[str], None]) -> None:
 
 def _extract_flatten(archive: str, target: str, log: Callable[[str], None]) -> None:
     with tempfile.TemporaryDirectory(prefix="badger-jadx-") as temp:
-        with zipfile.ZipFile(archive) as bundle:
-            bundle.extractall(temp)
+        if archive.endswith(".zip"):
+            with zipfile.ZipFile(archive) as bundle:
+                bundle.extractall(temp)
+        else:
+            with tarfile.open(archive) as bundle:
+                try:
+                    bundle.extractall(temp, filter="data")
+                except TypeError:  # Python without extraction filters
+                    bundle.extractall(temp)
         entries = [os.path.join(temp, name) for name in os.listdir(temp)]
         source = entries[0] if len(entries) == 1 and os.path.isdir(entries[0]) else temp
+        # macOS JRE tarballs nest the runtime under Contents/Home.
+        mac_home = os.path.join(source, "Contents", "Home")
+        if os.path.isdir(mac_home):
+            source = mac_home
         os.makedirs(target, exist_ok=True)
         for name in os.listdir(source):
             src = os.path.join(source, name)
@@ -153,12 +191,12 @@ def install(
         if with_jre and not os.path.isfile(
             os.path.join(JRE_DIR, "bin", "java.exe" if os.name == "nt" else "java")
         ):
-            jre_zip = os.path.join(temp, "jre.zip")
+            jre_archive = os.path.join(temp, JRE_ARCHIVE)
             try:
-                _download(JRE_URL, jre_zip, log)
+                _download(JRE_URL, jre_archive, log)
                 if os.path.isdir(JRE_DIR):
                     shutil.rmtree(JRE_DIR)
-                _extract_flatten(jre_zip, JRE_DIR, log)
+                _extract_flatten(jre_archive, JRE_DIR, log)
             except Exception as exc:
                 log(f"JRE 17 下载失败: {exc}（将尝试系统 Java）")
     launcher = write_launcher()

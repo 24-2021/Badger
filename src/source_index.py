@@ -142,20 +142,33 @@ class SourceIndex:
         target = self._resolve_file(package, path)
         max_bytes = max(1024, min(int(max_bytes), MAX_READ_BYTES))
         size = os.path.getsize(target)
-        with open(target, "rb") as handle:
-            raw = handle.read(max_bytes + 1)
-        truncated = len(raw) > max_bytes
-        if truncated:
-            raw = raw[:max_bytes]
-        text = raw.decode("utf-8", errors="replace")
-        lines = text.splitlines(keepends=True)
-        total_lines = len(text.splitlines())
         start = max(1, int(start_line))
-        end = int(end_line) if end_line else total_lines
-        if end < start:
+        requested_end = int(end_line) if int(end_line) > 0 else 0
+        if requested_end and requested_end < start:
             raise SourceIndexError("end_line 必须不小于 start_line")
-        end = min(end, total_lines)
-        content = "".join(lines[start - 1 : end]) if lines else ""
+
+        # Count the real file length first.  Basing ``total_lines`` on a
+        # byte-capped prefix makes large source files look shorter than they
+        # are and breaks the source-audit workflow's line-range reads.
+        with open(target, "r", encoding="utf-8", errors="replace") as handle:
+            all_lines = handle.readlines()
+        total_lines = len(all_lines)
+        end = min(requested_end, total_lines) if requested_end else total_lines
+        if end < start:
+            end = start
+
+        selected: List[str] = []
+        used = 0
+        truncated = False
+        for line in all_lines[start - 1 : end]:
+            encoded = len(line.encode("utf-8"))
+            if used + encoded > max_bytes:
+                truncated = True
+                break
+            selected.append(line)
+            used += encoded
+        content = "".join(selected)
+        has_more = truncated or end < total_lines or (requested_end and end < requested_end)
         return {
             "package": package,
             "path": path.replace("\\", "/"),
@@ -164,7 +177,7 @@ class SourceIndex:
             "total_lines": total_lines,
             "bytes": size,
             "truncated": truncated,
-            "has_more": end < total_lines,
+            "has_more": has_more,
             "content": content,
         }
 
