@@ -4,7 +4,18 @@ import os
 import sys
 
 
-def main() -> None:
+def _mcp_main(argv: list[str]) -> int:
+    from src.app_paths import ensure_runtime_assets
+    from src.mcp_server import main as mcp_main
+
+    ensure_runtime_assets()
+    return mcp_main(argv)
+
+
+def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] == "--mcp":
+        return _mcp_main(sys.argv[2:])
+
     os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
     if sys.platform == "win32":
         try:
@@ -25,9 +36,9 @@ def main() -> None:
     app.setStyle("Fusion")
     window = App()
     window.show()
-    sys.exit(app.exec())
+    return app.exec()
 
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()
-    main()
+    raise SystemExit(main())

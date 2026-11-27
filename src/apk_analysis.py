@@ -13,6 +13,8 @@ import zipfile
 from dataclasses import asdict, dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from .app_paths import APP_DIR
+
 
 MAX_FILE_BYTES = 8 * 1024 * 1024
 MAX_DEX_BYTES = 48 * 1024 * 1024
@@ -399,7 +401,7 @@ def detect_jadx(explicit: str = "") -> str:
     if explicit:
         explicit = os.path.expandvars(os.path.expanduser(explicit.strip()))
         if not os.path.isabs(explicit):
-            candidate = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), explicit)
+            candidate = os.path.join(APP_DIR, explicit)
             if os.path.isfile(candidate):
                 explicit = candidate
     if explicit:

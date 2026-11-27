@@ -13,6 +13,8 @@ import sys
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from .app_paths import APP_DIR
+
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _PACKAGE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$")
 _LEVELS = {"V": 2, "D": 3, "I": 4, "W": 5, "E": 6, "F": 7, "S": 8}
@@ -78,8 +80,8 @@ def _decode(data: bytes) -> str:
 
 
 def project_dir() -> str:
-    """Return the Badger checkout directory (parent of ``src``)."""
-    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    """Return the application directory (repository or exe folder)."""
+    return APP_DIR
 
 
 def resolve_adb_path(value: str) -> str:

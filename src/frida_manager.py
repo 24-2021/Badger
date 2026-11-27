@@ -12,6 +12,8 @@ import re
 import threading
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
+from .app_paths import app_path
+
 _PAYLOAD_LIMIT = 64 * 1024
 _MAX_DEX_DUMP = 64 * 1024 * 1024
 _SAFE_DEX_NAME = re.compile(r"[^A-Za-z0-9_.-]+")
@@ -99,11 +101,7 @@ class FridaManager:
         # Runtime DEX dumps are written here by the host, never by the target
         # process: packed apps frequently make their sandbox read-only for the
         # shell, and SELinux would otherwise reject the write.
-        self.dump_dir = dump_dir or os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-            "analysis",
-            "dex_dump",
-        )
+        self.dump_dir = dump_dir or app_path("analysis", "dex_dump")
         self._scripts: Dict[str, object] = {}
         self._sources: Dict[str, str] = {}
         self._merged_script = None

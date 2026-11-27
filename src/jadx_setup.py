@@ -15,7 +15,9 @@ import urllib.request
 import zipfile
 from typing import Callable, List, Optional
 
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+from .app_paths import APP_DIR
+
+PROJECT_ROOT = APP_DIR
 JADX_DIR = os.path.join(PROJECT_ROOT, "tools", "jadx")
 JRE_DIR = os.path.join(PROJECT_ROOT, "tools", "jre17")
 JADX_VERSION = "1.5.7"

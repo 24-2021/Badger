@@ -45,12 +45,14 @@ from .emulator import (
 )
 from .frida_manager import FridaError, FridaManager
 from .hook_catalog import HookInfo, discover_hooks, read_script
+from .app_paths import APP_DIR, RESOURCE_DIR
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BASE_DIR = APP_DIR
 HOOK_DIR = os.path.join(BASE_DIR, "hook_scripts")
 ANALYSIS_DIR = os.path.join(BASE_DIR, "analysis")
 TOOLS_DIR = os.path.join(BASE_DIR, "tools")
 FRIDA_SERVER_DIR = os.path.join(TOOLS_DIR, "frida-server")
+BUNDLED_FRIDA_SERVER_DIR = os.path.join(RESOURCE_DIR, "tools", "frida-server")
 PATTERNS_FILE = os.path.join(BASE_DIR, "patterns.json")
 
 _CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
@@ -212,23 +214,27 @@ def frida_module_version() -> str:
 
 
 def frida_server_assets() -> List[Dict[str, object]]:
-    if not os.path.isdir(FRIDA_SERVER_DIR):
-        return []
     assets: List[Dict[str, object]] = []
-    for name in sorted(os.listdir(FRIDA_SERVER_DIR)):
-        if not name.endswith(".xz"):
+    seen = set()
+    for directory in (FRIDA_SERVER_DIR, BUNDLED_FRIDA_SERVER_DIR):
+        if not os.path.isdir(directory):
             continue
-        match = re.match(r"frida-server-([0-9.]+)-android-(.+)\.xz$", name)
-        if not match:
-            continue
-        assets.append(
-            {
-                "file": os.path.join(FRIDA_SERVER_DIR, name),
-                "version": match.group(1),
-                "abi": match.group(2),
-                "size": os.path.getsize(os.path.join(FRIDA_SERVER_DIR, name)),
-            }
-        )
+        for name in sorted(os.listdir(directory)):
+            if not name.endswith(".xz") or name in seen:
+                continue
+            match = re.match(r"frida-server-([0-9.]+)-android-(.+)\.xz$", name)
+            if not match:
+                continue
+            seen.add(name)
+            path = os.path.join(directory, name)
+            assets.append(
+                {
+                    "file": path,
+                    "version": match.group(1),
+                    "abi": match.group(2),
+                    "size": os.path.getsize(path),
+                }
+            )
     return assets
 
 

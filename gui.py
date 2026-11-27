@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.adb import Adb, AdbError, PackageInfo, find_adb, valid_package
+from src.app_paths import APP_DIR, RESOURCE_DIR, ensure_runtime_assets
 from src.automation import (
     AutomationError,
     AutomationSession,
@@ -98,9 +99,7 @@ from src.ui_theme import (
     ui_font,
 )
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-if getattr(sys, "frozen", False):
-    BASE_DIR = os.path.dirname(sys.executable)
+BASE_DIR = APP_DIR
 HOOK_DIR = os.path.join(BASE_DIR, "hook_scripts")
 ANALYSIS_DIR = os.path.join(BASE_DIR, "analysis")
 CUSTOM_RULES_FILE = os.path.join(BASE_DIR, "patterns.json")
@@ -108,6 +107,7 @@ CONFIG_FILE = os.path.join(BASE_DIR, "gui_config.json")
 PROJECT_PATH_KEYS = ("adb_path", "jadx_path", "emulator_path", "output_dir")
 BUNDLED_ADB = os.path.join("platform-tools", "adb.exe" if os.name == "nt" else "adb")
 
+ensure_runtime_assets()
 os.makedirs(HOOK_DIR, exist_ok=True)
 os.makedirs(ANALYSIS_DIR, exist_ok=True)
 configure_project_android_env()
@@ -133,7 +133,27 @@ DEFAULT_CONFIG = {
     "font_mono_size": 9,
 }
 
-def mcp_probe(python: str, server: str, cwd: str = BASE_DIR, timeout: int = 30) -> dict:
+def terminate_process_tree(proc: subprocess.Popen, timeout: float = 5.0) -> None:
+    """Stop a child and its PyInstaller one-file bootloader descendant."""
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=flags,
+        )
+    else:
+        proc.terminate()
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
+def mcp_probe(command: List[str], cwd: str = BASE_DIR, timeout: int = 30) -> dict:
     """Start the stdio MCP server and verify initialize/tools/list in one shot."""
     requests = [
         {
@@ -155,7 +175,7 @@ def mcp_probe(python: str, server: str, cwd: str = BASE_DIR, timeout: int = 30) 
     env["PYTHONUNBUFFERED"] = "1"
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     proc = subprocess.Popen(
-        [python, "-u", server],
+        command,
         cwd=cwd,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -297,7 +317,9 @@ class App(QMainWindow):
             self._theme_name = "dark"
 
         self.setWindowTitle("Badger · Android 安全调试")
-        icon_path = os.path.join(BASE_DIR, "icon.svg")
+        icon_path = os.path.join(RESOURCE_DIR, "icon.ico")
+        if not os.path.isfile(icon_path):
+            icon_path = os.path.join(RESOURCE_DIR, "icon.svg")
         if os.path.exists(icon_path):
             self.setWindowIcon(QIcon(icon_path))
         self.resize(1220, 780)
@@ -1314,17 +1336,21 @@ class App(QMainWindow):
                 return candidate
         return sys.executable
 
+    def _mcp_launch(self) -> List[str]:
+        if getattr(sys, "frozen", False):
+            return [sys.executable, "--mcp"]
+        return [self._mcp_python(), os.path.join(BASE_DIR, "mcp_server.py")]
+
     def _mcp_command(self) -> str:
-        python = self._mcp_python()
-        server = os.path.join(BASE_DIR, "mcp_server.py")
-        return f'"{python}" "{server}"'
+        return subprocess.list2cmdline(self._mcp_launch())
 
     def _mcp_client_config(self) -> str:
+        command = self._mcp_launch()
         config = {
             "mcpServers": {
                 "badger": {
-                    "command": self._mcp_python(),
-                    "args": [os.path.join(BASE_DIR, "mcp_server.py")],
+                    "command": command[0],
+                    "args": command[1:],
                     "env": {"PYTHONIOENCODING": "utf-8"},
                 }
             }
@@ -2021,24 +2047,27 @@ class App(QMainWindow):
     def _start_mcp_http(self) -> None:
         if self._mcp_proc is not None and self._mcp_proc.poll() is None:
             return
-        python = self._mcp_python()
-        server = os.path.join(BASE_DIR, "mcp_server.py")
         port = self._find_free_port()
+        command = self._mcp_launch() + ["--http", f"127.0.0.1:{port}"]
         url = f"http://127.0.0.1:{port}/mcp"
         os.makedirs(ANALYSIS_DIR, exist_ok=True)
         self._mcp_log_path = os.path.join(ANALYSIS_DIR, "mcp_server.log")
         self._mcp_start_generation += 1
         generation = self._mcp_start_generation
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUNBUFFERED"] = "1"
         try:
             with open(self._mcp_log_path, "w", encoding="utf-8", errors="replace") as log:
                 proc = subprocess.Popen(
-                    [python, "-u", server, "--http", f"127.0.0.1:{port}"],
+                    command,
                     cwd=BASE_DIR,
                     stdin=subprocess.DEVNULL,
                     stdout=log,
                     stderr=subprocess.STDOUT,
                     creationflags=flags,
+                    env=env,
                 )
         except OSError as exc:
             self._log_add("error", f"启动 MCP HTTP 失败: {exc}", "MCP")
@@ -2099,17 +2128,7 @@ class App(QMainWindow):
         proc = self._mcp_proc
         self._mcp_proc = None
         if proc is not None and proc.poll() is None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=4)
-            except subprocess.TimeoutExpired:
-                try:
-                    proc.kill()
-                    proc.wait(timeout=2)
-                except Exception:
-                    pass
-            except Exception:
-                pass
+            terminate_process_tree(proc)
         if not silent:
             self._log_add("info", "MCP HTTP 服务已停止", "MCP")
         self._reset_mcp_http("已停止")
@@ -2161,14 +2180,13 @@ class App(QMainWindow):
         self._log_add("error", f"MCP HTTP 进程已退出（{code}），见 {self._mcp_log_path}", "MCP")
 
     def _mcp_selftest(self) -> None:
-        python = self._mcp_python()
-        server = os.path.join(BASE_DIR, "mcp_server.py")
+        command = self._mcp_launch()
         self._auto_mcp_state.setText("自检中…")
         self._auto_mcp_hint.setText("正在启动 stdio 子进程并握手…")
-        self._log_add("info", f"MCP 自检: {python} {server}", "MCP")
+        self._log_add("info", f"MCP 自检: {subprocess.list2cmdline(command)}", "MCP")
 
         def worker():
-            result = mcp_probe(python, server, BASE_DIR)
+            result = mcp_probe(command, BASE_DIR)
             self._q.put({"kind": "mcp_selftest", "result": result})
 
         if not self._submit("mcp_test", worker):

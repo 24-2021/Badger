@@ -9,6 +9,7 @@
 ### v1.2.0
 
 - **项目更名为 Badger**：GUI、MCP、包名、证书、AVD、临时目录、JADX 启动器、Hook 注释与报告标题统一使用新名称；升级后需重新安装一次代理/手动 CA，旧 AVD 名称不再作为默认值。
+- 新增 **Windows 单文件 exe**：`Badger-v1.2.0-win64.exe` 内置 Hook、adb、frida-server 与绿色图标，无需 Python；同一份源码仍可用 `python main.py` / `start_gui.bat` 启动，功能与 exe 一致。
 - **主题升级**：深色主题改为纯黑背景与中性灰层级，主色由绿色调整为蓝色，覆盖按钮、导航、链接、输入框焦点与选中态；浅色主题同步切换蓝色，状态色仍保留绿/黄/红语义。
 - 修复 **spawn 前同时注入多个 Hook 脚本导致目标进程秒崩**：Frida 16.x 在 Android 15 上会让多个脚本的 `Java.perform` 递归压爆 Java 桥栈。Spawn 与 Attach 现在都把本次选中的脚本合并到同一个 `badger-hooks` 运行时；会话中再注入第二个脚本时会卸载旧脚本、重建合并源码，单脚本会话也会迁移到该运行时。逐脚本卸载/重载仍会更新这个合并运行时，界面状态列与运行日志保持同步。
 - 修复 Frida 会话断开后管理器仍显示“已附加”的问题；断线后可重新启动会话。
@@ -71,6 +72,22 @@
 - JDK 17+：一键脚本会在系统 Java 低于 17 时下载便携 JDK 到 `android-sdk/jdk/`
 - APK 反编译：GUI 可一键把 [jadx](https://github.com/skylot/jadx) 1.5.7 与 JRE 17 下载到 `tools/jadx`、`tools/jre17`，无需系统 Java 11+；未安装时仍可直接扫描 APK
 - 可选：Node.js（仅开发时用于 `node --check` 校验 Hook 脚本）
+
+## Windows 单文件 exe（可选）
+
+不想安装 Python/SDK 时，直接下载：
+
+[Badger-v1.2.0-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.2.0/Badger-v1.2.0-win64.exe)
+
+```text
+SHA256: 9b608670ab2e6a877d95e826e67dd91c57c8c2c28ec1ea2f7ef44d6e802bed49
+```
+
+- 双击运行，无需 Python。首次启动会在 exe 同目录生成 `hook_scripts/`、`platform-tools/`、`analysis/` 与 `gui_config.json`；不会覆盖已有 Hook 或配置。
+- 已内置 15 个 Hook、Windows adb 与 frida-server 16.5.6（x86_64 / arm64），目标设备部署时不需要本机 Python。
+- JADX/JRE 体积较大，未内置；仍可在 GUI 内一键下载到 exe 同目录的 `tools/`。
+- exe 直接支持 MCP：`Badger.exe --mcp`；GUI 的「AI 自动化 / MCP」页会显示基于当前 exe 的客户端配置。
+- **源码启动仍然可用**：`start_gui.bat`、`.venv\Scripts\python.exe main.py` 和 `python mcp_server.py` 均保持原行为；exe 只是同一套源码的打包产物，配置文件、Hook 与 `analysis/` 布局一致。
 
 ## 安装
 

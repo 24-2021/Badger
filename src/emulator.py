@@ -15,6 +15,8 @@ import sys
 import time
 from typing import Callable, Dict, List, Optional
 
+from .app_paths import APP_DIR
+
 _CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
 
@@ -23,7 +25,7 @@ class EmulatorError(RuntimeError):
 
 
 def _project_dir() -> str:
-    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return APP_DIR
 
 
 def project_sdk_root() -> str:

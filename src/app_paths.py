@@ -1,0 +1,74 @@
+"""Filesystem locations for source checkouts and frozen Windows builds.
+
+Source runs keep everything under the repository root.  A PyInstaller build
+puts read-only assets in ``sys._MEIPASS`` while configuration, hooks, analysis
+output and downloaded tools must live next to ``Badger.exe``.  All modules use
+this file so both layouts resolve the same directories.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+from typing import Iterable
+
+_SOURCE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def is_frozen() -> bool:
+    return bool(getattr(sys, "frozen", False))
+
+
+PROJECT_ROOT = _SOURCE_ROOT
+APP_DIR = (
+    os.path.dirname(os.path.abspath(sys.executable)) if is_frozen() else PROJECT_ROOT
+)
+RESOURCE_DIR = str(getattr(sys, "_MEIPASS", APP_DIR if is_frozen() else PROJECT_ROOT))
+
+
+def app_path(*parts: str) -> str:
+    return os.path.join(APP_DIR, *parts)
+
+
+def resource_path(*parts: str) -> str:
+    return os.path.join(RESOURCE_DIR, *parts)
+
+
+def _copy_missing(source: str, target: str) -> None:
+    if not os.path.isfile(source):
+        return
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    if not os.path.exists(target):
+        shutil.copy2(source, target)
+
+
+def ensure_runtime_assets(extra_files: Iterable[str] = ()) -> None:
+    """Seed editable assets next to the exe without overwriting user edits.
+
+    The frozen build keeps built-in hooks and adb inside the archive.  Users
+    must still be able to add or edit hooks and point at a local adb, so only
+    missing files are copied on startup.  Frida server archives stay in the
+    read-only resource directory and are read from there directly.
+    """
+    if not is_frozen():
+        return
+
+    hook_source = resource_path("hook_scripts")
+    hook_target = app_path("hook_scripts")
+    os.makedirs(hook_target, exist_ok=True)
+    if os.path.isdir(hook_source):
+        for name in os.listdir(hook_source):
+            if name.endswith(".js"):
+                _copy_missing(
+                    os.path.join(hook_source, name),
+                    os.path.join(hook_target, name),
+                )
+
+    for relative in (
+        "platform-tools/adb.exe",
+        "platform-tools/AdbWinApi.dll",
+        "platform-tools/AdbWinUsbApi.dll",
+        "platform-tools/NOTICE.txt",
+        *extra_files,
+    ):
+        _copy_missing(resource_path(relative), app_path(relative))
