@@ -1,2 +1,4 @@
 -r requirements.txt
 pytest>=7,<9
+pyinstaller>=6.10,<7
+pillow>=10,<12
