@@ -128,6 +128,7 @@ SHA256: 9d2f8e05e126af63cdf698dec03a2f8ee9873eae803aa7d2dd9316a2ec979e90
 - 冻结版的配置、Hook、`analysis/` 与 `tools/` 存放在 `~/Library/Application Support/Badger/`，不写入 `.app` 内部。
 - 「安装本地 AVD」在 macOS 上会通过「终端」运行 `install_android.sh`。
 - JADX 与 JRE 17：GUI 一键下载会按当前系统与 CPU（arm64 / x64）选择对应的 Adoptium JRE。
+- `Badger.app/Contents/MacOS/Badger --mcp` 可作为 MCP stdio / HTTP 服务入口；GUI 的「AI 自动化」页会据此生成客户端配置。
 
 ## 安装
 
