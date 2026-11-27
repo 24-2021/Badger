@@ -172,6 +172,31 @@ _NON_SECRET_VALUES = {
 }
 
 
+# Rules whose value is a free-form string and therefore needs a shape check.
+_SHAPE_CHECKED_RULES = {"硬编码密码/密钥", "签名密钥", "驼峰命名密钥"}
+# China-carrier WAP gateways that every old networking SDK hardcodes.
+_CARRIER_GATEWAYS = {"10.0.0.172", "10.0.0.200", "10.0.0.172:80", "10.0.0.200:80"}
+
+
+def _non_secret_shape(value: str) -> bool:
+    """True for values that are field names, log fragments or regexes, not credentials."""
+    text = value.strip()
+    if not text:
+        return True
+    if text.startswith((",", "(", "[", "\\", "+")) or text.endswith("+") or '", ' in text or "\\n" in text:
+        return True  # string-concat log label or regex literal
+    if re.search(r"\s\+\s", text):
+        return True  # `\" + variable + \"` spliced into a log message
+    if any(ch.isdigit() for ch in text):
+        return False
+    if re.fullmatch(r"[A-Z]{16,}", text):
+        return False  # long all-caps key such as vendor access keys
+    if not re.fullmatch(r"[A-Za-z _.:/,-]+", text):
+        return False
+    # Field/class/action names use `_`, `.`, spaces or camelCase; hyphen-only passphrases do not.
+    return bool(re.search(r"[_.:/, ]", text) or re.search(r"[a-z][A-Z]", text))
+
+
 def _valid_idcard(value: str) -> bool:
     """Check the ISO 7064 check digit so arbitrary 18-digit numbers are not reported."""
     text = value.strip().upper()
@@ -391,6 +416,10 @@ def _accepted_value(rule_name: str, match: "re.Match[str]") -> Optional[str]:
     if rule_name == "URL" and _is_noise_url(value):
         return None
     if rule_name == "IPv4" and (_is_boring_ip(value) or _is_private_ip(value)):
+        return None
+    if rule_name in _SHAPE_CHECKED_RULES and _non_secret_shape(secret):
+        return None
+    if rule_name == "内网地址" and value in _CARRIER_GATEWAYS:
         return None
     if rule_name == "IPv4" and _looks_like_version(match):
         return None
