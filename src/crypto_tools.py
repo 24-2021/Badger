@@ -301,8 +301,11 @@ def _hash_hint(value: str) -> Optional[Dict[str, Any]]:
     }
 
 
-def _bounded_inflate(value: bytes, wbits: int) -> Optional[bytes]:
-    """Inflate ``value`` but refuse streams that are truncated or expand past the cap."""
+def _bounded_inflate(value: bytes, wbits: int) -> Optional[Tuple[bytes, bytes]]:
+    """Inflate one layer; return its bytes and the still-compressed remainder.
+
+    ``None`` means the stream is truncated, corrupt, or expands past the cap.
+    """
     inflater = zlib.decompressobj(wbits)
     try:
         output = inflater.decompress(value, MAX_DECOMPRESSED + 1)
@@ -310,16 +313,35 @@ def _bounded_inflate(value: bytes, wbits: int) -> Optional[bytes]:
         return None
     if len(output) > MAX_DECOMPRESSED or not inflater.eof:
         return None
-    return output
+    return output, inflater.unused_data
+
+
+def _gunzip(value: bytes) -> Optional[bytes]:
+    """Gunzip every concatenated member, as ``gzip.decompress`` does."""
+    parts: List[bytes] = []
+    total = 0
+    rest = value
+    while rest:
+        if not rest.startswith(b"\x1f\x8b"):
+            return None  # trailing junk or a corrupt second member
+        result = _bounded_inflate(rest, 16 + zlib.MAX_WBITS)
+        if result is None:
+            return None
+        output, rest = result
+        total += len(output)
+        if total > MAX_DECOMPRESSED:
+            return None
+        parts.append(output)
+    return b"".join(parts)
 
 
 def _decompress(value: bytes) -> Optional[Tuple[bytes, str]]:
     if value.startswith(b"\x1f\x8b"):
-        output = _bounded_inflate(value, 16 + zlib.MAX_WBITS)
+        output = _gunzip(value)
         return (output, "gzip") if output is not None else None
     if value.startswith(b"\x78"):
-        output = _bounded_inflate(value, zlib.MAX_WBITS)
-        return (output, "zlib") if output is not None else None
+        result = _bounded_inflate(value, zlib.MAX_WBITS)
+        return (result[0], "zlib") if result is not None else None
     return None
 
 

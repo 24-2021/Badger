@@ -36,3 +36,17 @@ def test_decode_layers_survives_base64_wrapped_bomb(monkeypatch):
     encoded = base64.b64encode(gzip.compress(b"\x00" * (8 * 1024 * 1024))).decode("ascii")
     result = crypto_tools.decode_layers(encoded)
     assert isinstance(result, dict)
+
+
+def test_decompress_keeps_all_concatenated_gzip_members():
+    payload = b"first-member" + b"second-member"
+    first = gzip.compress(b"first-member")
+    second = gzip.compress(b"second-member")
+    assert crypto_tools._decompress(first + second) == (payload, "gzip")
+
+
+def test_decompress_caps_total_expansion_across_members(monkeypatch):
+    monkeypatch.setattr(crypto_tools, "MAX_DECOMPRESSED", 1024)
+    member = gzip.compress(b"A" * 800)
+    assert crypto_tools._decompress(member) == (b"A" * 800, "gzip")
+    assert crypto_tools._decompress(member + member) is None

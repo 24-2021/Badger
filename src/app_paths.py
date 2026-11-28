@@ -68,8 +68,9 @@ def resolve_output_path(path: str, extensions: Iterable[str]) -> str:
 
     Output paths are intentionally not confined to the analysis folder (users
     export to their desktop), but they must be a plain file with an expected
-    extension.  That keeps a tool call from overwriting shell start-up files,
-    ``authorized_keys`` or anything reached through a symlink.
+    extension and a destination that is not itself a symlink.  That keeps a
+    tool call from overwriting shell start-up files, ``authorized_keys``, a
+    FIFO, or the target of a symlink planted at the chosen name.
     """
     text = str(path or "").strip()
     if not text:
@@ -82,6 +83,8 @@ def resolve_output_path(path: str, extensions: Iterable[str]) -> str:
         raise ValueError(f"输出路径是目录，不是文件: {target}")
     if os.path.islink(target):
         raise ValueError(f"拒绝写入符号链接: {target}")
+    if os.path.exists(target) and not os.path.isfile(target):
+        raise ValueError(f"输出路径不是普通文件: {target}")
     return target
 
 
