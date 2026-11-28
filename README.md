@@ -1045,13 +1045,13 @@ MCP 调用示例：
 
 键名为规则名，`regex` 为 Python 正则，`severity` 可取 critical/high/medium/low/info。
 
-内置规则分三类：
+内置规则分三类（共 65 条）：
 
-- **密钥类**：`AWS Access Key`、`AWS Secret Key`、`GitHub Token`、`Slack Token`、`Stripe Key`、`SendGrid Key`、`钉钉机器人`、`企业微信 Webhook`、`硬编码密码/密钥`（含 `client_secret`）、`签名密钥`、`Bearer Token`、`JWT`。
-- **数据类**：`URL 内嵌凭据`（`https://user:pass@host`）、`数据库连接串`、`私钥`、`Firebase`、`身份证`、`中国手机号`。
-- **地址类**：`URL`、`内网地址`（RFC1918/回环/链路本地）、`公网 IP 地址`。
+- **密钥类**：`阿里云 AccessKey`/`腾讯云 SecretId`/`AWS AccessKey`/`AWS Secret Key`、`AWS 临时凭据 Key`、`阿里云 STS Token`、`火山引擎/金山云 AK`、`云厂商 AK/SK 字段`、`GitHub Token`、`GitLab Token`、`npm Token`、`Slack Token`/`Slack Webhook`、`Stripe Key`、`SendGrid Key`、`Mailgun Key`、`Twilio Key`、`Sentry DSN`、`Google API Key`、`OpenAI/Anthropic Key`、`Mapbox Token`、`Telegram Bot Token`、`Azure 存储密钥`/`Azure SAS 签名`、`GCP 服务账号文件`、`FCM 服务端密钥`、`钉钉机器人`、`企业微信 Webhook`、`飞书/Lark Webhook`、`Discord Webhook`、`微信 AppSecret`/`微信 AppID`、`支付宝 AppID`、`SDK 凭据字段`、`Manifest meta-data 密钥`、`硬编码密码/密钥`（含 `client_secret`）、`JSON 凭据字段`、`驼峰命名密钥`、`XML 凭据资源`、`属性文件凭据`、`字符串内键值凭据`、`Basic 认证头`、`签名密钥`、`Bearer Token`、`JWT`。
+- **数据类**：`URL 内嵌凭据`/`HTTP URL 内嵌凭据`、`数据库连接串`、`私钥`/`加密/PGP 私钥`/`Base64 PKCS8/PKCS1 私钥`、`Firebase 地址`、`身份证号`（ISO 7064 校验位）、`银行卡号`（Luhn 校验）、`邮箱地址`、`护照号`、`IMEI`、`MAC 地址`、`中国手机号`。
+- **地址类**：`URL`、`云存储桶地址`、`内网地址`（RFC1918/回环/链路本地）、`IPv4`。
 
-降误报行为：密钥类规则会丢弃占位符（`YOUR_KEY`、`xxxxxxxx`、`changeme`、`${...}`、`<...>`、纯中文提示串）；`JWT` 必须首段能解出含 `alg` 的 JSON；`Bearer Token` 校验结构；`URL` 忽略 schema/规范/库文档主机（`schemas.android.com`、`w3.org`、`json-schema.org`、`github.com` 等）与图片/字体/媒体资源后缀；`公网 IP 地址` 不再报内网与回环（交给「内网地址」）；测试手机号（如 `13800138000`）被忽略；同一归一化 URL/IP/手机号跨文件只保留首条。`example.com` 仍按真实发现上报，便于测试自定义规则。
+降误报行为：密钥类规则会丢弃占位符（`YOUR_KEY`、`xxxxxxxx`、`changeme`、`${...}`、`<...>`、纯中文提示串）、字段名/日志标签/正则字面量/Java 表达式拼接串；`JWT` 必须首段能解出含 `alg` 的 JSON；`Bearer Token` 校验结构；`URL` 忽略 schema/规范/库文档主机（`schemas.android.com`、`w3.org`、`json-schema.org`、`github.com` 等）与图片/字体/媒体资源后缀；`IPv4` 不再报内网、回环、版本号（如 `1.2.3.4`）与运营商 WAP 网关（`10.0.0.172`）；`身份证`/`银行卡号` 校验数学校验位；`邮箱地址`/`微信 AppID` 按归一化值去重并忽略示例域名；测试手机号（如 `13800138000`）被忽略；同一归一化 URL/IP/手机号跨文件只保留首条。`example.com` 仍按真实发现上报，便于测试自定义规则。
 
 ## 输出结构
 
@@ -1188,6 +1188,13 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - [24-2021/24adbspy](https://github.com/24-2021/24adbspy)：ADB 调试与设备交互参考项目。
 
 ## 更新记录
+
+### 未发布（加固）
+
+- 合入贡献者 `0xAmoxicillin` 的硬化分支：MCP HTTP 校验 `Host`/`Origin` 并限制请求体 8 MiB；报告/HAR 输出限定扩展名并拒绝目录、符号链接与特殊文件；gzip/zlib 分层解码设总解压上限（gzip 仍拼接全部成员）；jadx 与 JDK 下载改为 `.part` + 长度校验 + 原子替换，归档解压拒绝越界条目、设备文件并限制总大小；ADB 启动组件精确匹配 launcher Activity 并加引号；CA 私钥以 `0600` 写入。
+- 敏感规则增至 65 条（云厂商 AK/SK、STS、GCP/Azure/FCM、OpenAI/Anthropic、GitLab/npm/Twilio/Sentry、飞书/Discord/Slack Webhook、云存储桶、微信/支付宝 AppID、Base64 PKCS8/PKCS1 私钥、银行卡 Luhn、护照、IMEI、MAC、邮箱等），并补充版本号/运营商网关/字段名/拼接串误报过滤。
+- 源码审计同时识别裸 `Cipher.getInstance("AES")` 等默认 ECB 算法；证据脱敏扩展到 api_key/cookie/Authorization/Bearer/JWT/身份证。
+- 测试 261 个通过、10 个跳过。
 
 ### v1.3.3
 
