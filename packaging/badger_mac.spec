@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(SPECPATH).resolve().parent
 BUILD = ROOT / ".build"
 ICON = BUILD / "badger.icns"
-VERSION = "1.3.3"
+VERSION = "1.3.4"
 
 datas = [
     (str(ROOT / "hook_scripts"), "hook_scripts"),

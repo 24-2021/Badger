@@ -171,7 +171,7 @@ def mcp_probe(command: List[str], cwd: str = BASE_DIR, timeout: int = 30) -> dic
             "params": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {},
-                "clientInfo": {"name": "badger-gui", "version": "1.3.3"},
+                "clientInfo": {"name": "badger-gui", "version": "1.3.4"},
             },
         },
         {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
@@ -904,7 +904,7 @@ class App(QMainWindow):
         self._theme_label.mousePressEvent = lambda event: self._toggle_theme()
         foot_lay.addWidget(self._theme_label)
 
-        version = QLabel("v1.3.3 · 仅限授权测试")
+        version = QLabel("v1.3.4 · 仅限授权测试")
         version.setProperty("class", "sb_foot")
         foot_lay.addWidget(version)
         authors = QLabel("by 24 & 0xAmoxicillin")

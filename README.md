@@ -42,10 +42,10 @@
 
 不想安装 Python/SDK 时，直接下载：
 
-[Badger-v1.3.3-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.3/Badger-v1.3.3-win64.exe)
+[Badger-v1.3.4-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.4/Badger-v1.3.4-win64.exe)
 
 ```text
-SHA256: 479e89ec82c26f3a42968901dfe66dc9829c50b4b40a16eb32313f854b942a6b
+SHA256: 43f2e0c7dc9c1fb0d754608022da2b2b485ce8354c358a7b6fd6f586a8b67276
 ```
 
 - 双击运行，无需 Python。首次启动会在 exe 同目录生成 `hook_scripts/`、`platform-tools/`、`analysis/` 与 `gui_config.json`；不会覆盖已有 Hook 或配置。
@@ -623,7 +623,7 @@ start_mcp.bat --version
 预期输出：
 
 ```text
-Badger MCP 1.3.3
+Badger MCP 1.3.4
 ```
 
 再确认 Frida 绑定可用：
@@ -792,7 +792,7 @@ curl -s http://127.0.0.1:8765/health
 预期返回（字段顺序可能不同）：
 
 ```json
-{"ok":true,"server":"Badger","version":"1.3.3","protocol":"2024-11-05","transport":"http","tools":59}
+{"ok":true,"server":"Badger","version":"1.3.4","protocol":"2024-11-05","transport":"http","tools":59}
 ```
 
 手工验证 `initialize`、`tools/list` 和 `system_status`（Git Bash / WSL / macOS / Linux）：
@@ -850,7 +850,7 @@ MCP 的活动记录在**左侧「MCP 日志」模块**（「运行日志」之�
 
 ### 配置后的验证清单
 
-1. 在终端运行 GUI 复制的「启动命令」并在末尾加 `--version`，应输出 `Badger MCP 1.3.3`。
+1. 在终端运行 GUI 复制的「启动命令」并在末尾加 `--version`，应输出 `Badger MCP 1.3.4`。
 2. GUI 点「MCP 自检」，应提示 `自检通过 · 59 个工具`，协议为 `2024-11-05`。
 3. HTTP 模式访问 `/health`，`tools` 必须是 `59`，`transport` 是 `http`。
 4. 客户端里调用 `system_status`，确认 `adb_online`、`frida_version`、`devices` 与
@@ -872,7 +872,7 @@ MCP 的活动记录在**左侧「MCP 日志」模块**（「运行日志」之�
 | HTTP 404 | 路径写成 `/`、`/api` 或 SSE/Streamable 混用 | POST 用 `/mcp`；SSE 用 `/sse` 或 `GET /mcp` |
 | HTTP 403 `origin not allowed` | 客户端带了非本机 `Origin`，或从局域网访问 | 使用 `localhost`/`127.0.0.1`；不要绑定 `0.0.0.0` |
 | 中文乱码 | 旧终端代码页或客户端未按 UTF-8 解码 | 设置 `PYTHONIOENCODING=utf-8`；Windows 终端可 `chcp 65001`；服务端固定 UTF-8 |
-| `tools/list` 只有旧工具 | 客户端缓存/旧进程仍在运行 | 结束旧 MCP 进程，重启客户端；确认版本 `1.3.3` |
+| `tools/list` 只有旧工具 | 客户端缓存/旧进程仍在运行 | 结束旧 MCP 进程，重启客户端；确认版本 `1.3.4` |
 | `adb devices` 为空 | MCP 进程找不到项目 adb，或设备未授权 | 配置 `--adb` 绝对路径；先在 GUI 里确认设备在线 |
 | `frida-server` 未运行 | 设备无 root、未部署或被杀 | GUI 点「推送并启动 frida-server」；模拟器 `adb root`，真机 `su` |
 | `apk_analyze` 超时 | jadx 大 APK 耗时超过客户端默认超时 | 改用 GUI 分析，或提高客户端工具超时；先「仅拉取 APK」再分析 |
@@ -1189,12 +1189,15 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 
 ## 更新记录
 
-### 未发布（加固）
+### v1.3.4
 
-- 合入贡献者 `0xAmoxicillin` 的硬化分支：MCP HTTP 校验 `Host`/`Origin` 并限制请求体 8 MiB；报告/HAR 输出限定扩展名并拒绝目录、符号链接与特殊文件；gzip/zlib 分层解码设总解压上限（gzip 仍拼接全部成员）；jadx 与 JDK 下载改为 `.part` + 长度校验 + 原子替换，归档解压拒绝越界条目、设备文件并限制总大小；ADB 启动组件精确匹配 launcher Activity 并加引号；CA 私钥以 `0600` 写入。
+- 合入贡献者 `0xAmoxicillin` 的硬化分支（18 个提交 fast-forward，保留原作者）：MCP HTTP 校验 `Host`/`Origin` 并限制请求体 8 MiB；gzip/zlib 分层解码设总解压上限；jadx 与 JDK 下载改为 `.part` + 长度校验 + 原子替换，归档解压拒绝越界条目、设备文件并限制总大小；ADB 启动组件精确匹配 launcher Activity 并加引号；CA 私钥以 `0600` 写入。
+- 修复合并后 gzip 分层解码只保留首个 member 的回归：`_gunzip()` 拼接全部串联 gzip 成员，累计解压仍以 16 MiB 为上限；新增多成员与累计上限回归测试。
+- 报告/HAR 输出除扩展名、目录、符号链接外，拒绝 FIFO/设备等非普通文件，与「plain file」约定一致。
 - 敏感规则增至 65 条（云厂商 AK/SK、STS、GCP/Azure/FCM、OpenAI/Anthropic、GitLab/npm/Twilio/Sentry、飞书/Discord/Slack Webhook、云存储桶、微信/支付宝 AppID、Base64 PKCS8/PKCS1 私钥、银行卡 Luhn、护照、IMEI、MAC、邮箱等），并补充版本号/运营商网关/字段名/拼接串误报过滤。
 - 源码审计同时识别裸 `Cipher.getInstance("AES")` 等默认 ECB 算法；证据脱敏扩展到 api_key/cookie/Authorization/Bearer/JWT/身份证。
 - 测试 261 个通过、10 个跳过。
+- 统一版本号为 `1.3.4`：GUI、MCP `serverInfo`、`automation.status()`、`pyproject.toml`、打包信息。
 
 ### v1.3.3
 
