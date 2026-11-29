@@ -13,6 +13,7 @@ VERSION_FILE = ROOT / "packaging" / "version_info.txt"
 
 datas = [
     (str(ROOT / "hook_scripts"), "hook_scripts"),
+    (str(ROOT / "adbspy_static"), "adbspy_static"),
     (str(ROOT / "icon.svg"), "."),
     (str(ICON), "."),
     (str(ROOT / "platform-tools" / "adb.exe"), "platform-tools"),

@@ -28,12 +28,16 @@ def test_main_window_builds_all_pages(monkeypatch, tmp_path):
         assert not any(
             label.text() == "Frida + ADB" for label in window.findChildren(gui.QLabel)
         )
-        assert window._stack.count() == len(gui.MENU) == 11
+        assert window._stack.count() == len(gui.MENU) == 12
         for key, _symbol, _label in gui.MENU:
             window._show(key)
             assert window._stack.currentWidget() is not None
             assert window._page_map[key] is not None
         assert window._btn_install_cert_page is not None
+        assert window._adbspy is None
+        assert window._adbspy_badge.text() == "○ 未启动"
+        window._show("adbspy")
+        assert window._stack.currentWidget() is window._stack.widget(window._page_map["adbspy"])
         assert window._btn_proxy_ca_install is not None
         assert window._btn_proxy_ca_export is not None
         assert window._proxy_bypass is not None

@@ -11,10 +11,11 @@ from pathlib import Path
 ROOT = Path(SPECPATH).resolve().parent
 BUILD = ROOT / ".build"
 ICON = BUILD / "badger.icns"
-VERSION = "1.3.4"
+VERSION = "1.3.5"
 
 datas = [
     (str(ROOT / "hook_scripts"), "hook_scripts"),
+    (str(ROOT / "adbspy_static"), "adbspy_static"),
     (str(ROOT / "icon.svg"), "."),
     (str(ROOT / "tools" / "frida-server"), "tools/frida-server"),
 ]

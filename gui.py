@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.adb import Adb, AdbError, PackageInfo, find_adb, valid_package
+from src.adbspy import AdbSpyError, AdbSpyServer
 from src.android_setup import main as run_android_setup
 from src.android_setup import set_log_sink as set_android_setup_log
 from src.app_paths import APP_DIR, RESOURCE_DIR, app_path, ensure_runtime_assets
@@ -173,7 +174,7 @@ def mcp_probe(command: List[str], cwd: str = BASE_DIR, timeout: int = 30) -> dic
             "params": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {},
-                "clientInfo": {"name": "badger-gui", "version": "1.3.4"},
+                "clientInfo": {"name": "badger-gui", "version": "1.3.5"},
             },
         },
         {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
@@ -235,6 +236,7 @@ MENU = [
     ("hook", "◈", "Hook 脚本"),
     ("editor", "✎", "脚本编辑器"),
     ("capture", "⇄", "API 捕获"),
+    ("adbspy", "⌁", "ADBSpy"),
     ("analysis", "◆", "APK 分析"),
     ("auto", "⌘", "AI 自动化"),
     ("logcat", "≣", "Logcat"),
@@ -1039,6 +1041,7 @@ class App(QMainWindow):
         self._last_cleaned_emulators = ()
         self._emulator_log_path = os.path.join(ANALYSIS_DIR, "emulator.log")
         self._mcp_proc = None
+        self._adbspy = None
         self._mcp_http_url = ""
         self._mcp_log_path = os.path.join(ANALYSIS_DIR, "mcp_server.log")
         self._mcp_activity_path = mcp_log_path()
@@ -1161,6 +1164,7 @@ class App(QMainWindow):
         self._build_hooks()
         self._build_editor()
         self._build_capture()
+        self._build_adbspy()
         self._build_analysis()
         self._build_auto()
         self._build_logcat()
@@ -1250,7 +1254,7 @@ class App(QMainWindow):
         self._theme_label.mousePressEvent = lambda event: self._toggle_theme()
         foot_lay.addWidget(self._theme_label)
 
-        version = QLabel("v1.3.4 · 仅限授权测试")
+        version = QLabel("v1.3.5 · 仅限授权测试")
         version.setProperty("class", "sb_foot")
         foot_lay.addWidget(version)
         authors = QLabel("by 24 & 0xAmoxicillin")
@@ -1277,6 +1281,7 @@ class App(QMainWindow):
             "hook": ("Hook 脚本", "选择脚本注入，或设置启动时自动注入"),
             "editor": ("脚本编辑器", "编写并即时运行自定义 Frida JavaScript"),
             "capture": ("API 捕获", "查看 OkHttp / HttpURLConnection 请求与响应"),
+            "adbspy": ("ADBSpy", "独立设备 Web 控制台：Shell、终端、文件、截屏与信息查看"),
             "analysis": ("APK 分析", "拉取 APK、jadx 反编译、敏感信息扫描"),
             "auto": ("AI 自动化", "MCP 工具服务、AVD 模拟器与应用安装"),
             "logcat": ("Logcat", "按 PID / Tag / 级别过滤系统日志"),
@@ -1287,6 +1292,8 @@ class App(QMainWindow):
         self._page_title.setText(title)
         self._page_sub.setText(subtitle)
         self._page_id = page_id
+        if page_id == "adbspy":
+            self._adbspy_update()
 
     # ──────────────────────────────────────────────────────────────
     # Control
@@ -1930,8 +1937,147 @@ class App(QMainWindow):
         self._page_map["capture"] = self._stack.count() - 1
 
     # ──────────────────────────────────────────────────────────────
-    # APK analysis
+    # ADBSpy web console
     # ──────────────────────────────────────────────────────────────
+
+    def _build_adbspy(self) -> None:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(24, 16, 24, 16)
+        lay.setSpacing(10)
+
+        card = make_card()
+        card_lay = QVBoxLayout(card)
+        card_lay.setContentsMargins(16, 12, 16, 12)
+        card_lay.setSpacing(8)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        head.addWidget(make_label("ADBSpy 设备 Web 控制台", cls="cardTitle"))
+        self._adbspy_badge = make_label("○ 未启动", cls="muted")
+        head.addWidget(self._adbspy_badge)
+        head.addStretch()
+        card_lay.addLayout(head)
+        card_lay.addWidget(
+            make_label(
+                "独立模块：在系统浏览器中操作已授权设备。支持设备列表、无线连接、"
+                "一次性 Shell、交互式终端、文件管理、截屏、联系人/短信/定位/WiFi 信息查看和设备控制。",
+                cls="muted",
+            )
+        )
+
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        self._adbspy_start_btn = make_button("启动 ADBSpy", self._adbspy_start, cls="primary")
+        self._adbspy_open_btn = make_button("在浏览器打开", self._adbspy_open)
+        self._adbspy_stop_btn = make_button("停止", self._adbspy_stop)
+        self._adbspy_copy_btn = make_button("复制地址", self._adbspy_copy_url)
+        buttons.addWidget(self._adbspy_start_btn)
+        buttons.addWidget(self._adbspy_open_btn)
+        buttons.addWidget(self._adbspy_stop_btn)
+        buttons.addWidget(self._adbspy_copy_btn)
+        buttons.addStretch()
+        card_lay.addLayout(buttons)
+
+        url_row = QHBoxLayout()
+        url_row.setSpacing(8)
+        url_row.addWidget(make_label("访问地址", cls="muted"))
+        self._adbspy_url = make_entry("启动后显示一次性带 token 的地址")
+        self._adbspy_url.setReadOnly(True)
+        url_row.addWidget(self._adbspy_url, 1)
+        card_lay.addLayout(url_row)
+        self._adbspy_detail = make_label("", cls="muted")
+        self._adbspy_detail.setWordWrap(True)
+        card_lay.addWidget(self._adbspy_detail)
+        lay.addWidget(card)
+
+        notes = make_card()
+        notes_lay = QVBoxLayout(notes)
+        notes_lay.setContentsMargins(16, 12, 16, 12)
+        notes_lay.setSpacing(6)
+        notes_lay.addWidget(make_label("安全边界", cls="cardTitle"))
+        safety = make_label(
+            "服务只绑定 127.0.0.1，端口随机；每次启动生成随机 token，首次访问后写入 "
+            "HttpOnly / SameSite=Strict Cookie。静态资源、API 与 WebSocket 都校验 token，"
+            "并拒绝非 loopback Host 和跨站 WebSocket Origin。关闭 Badger 会停止服务。"
+            "仅用于你拥有或获得明确授权的设备。",
+            cls="muted",
+        )
+        safety.setWordWrap(True)
+        notes_lay.addWidget(safety)
+        tips = make_label(
+            "限制：联系人、短信、定位等能力受 Android 权限与系统版本影响；文件删除会直接执行 "
+            "rm -rf；交互终端依赖 adb shell -t -t。需要设备已通过 Badger 的 ADB 连接。",
+            cls="muted",
+        )
+        tips.setWordWrap(True)
+        notes_lay.addWidget(tips)
+        lay.addWidget(notes)
+        lay.addStretch()
+
+        self._stack.addWidget(page)
+        self._page_map["adbspy"] = self._stack.count() - 1
+        self._adbspy_update()
+
+    def _adbspy_update(self, message: str = "") -> None:
+        server = self._adbspy
+        running = bool(server is not None and server.running)
+        c = THEMES[self._theme_name]
+        if running:
+            self._adbspy_badge.setText("● 运行中")
+            self._adbspy_badge.setStyleSheet(f"color:{c['success']};")
+            self._adbspy_url.setText(server.url)
+            self._adbspy_detail.setText(
+                f"127.0.0.1:{server.port} · adb: {server.adb_path}"
+            )
+        else:
+            self._adbspy_badge.setText("○ 未启动")
+            self._adbspy_badge.setStyleSheet(f"color:{c['text3']};")
+            self._adbspy_url.setText("")
+            self._adbspy_detail.setText(message or "服务未启动。启动后会自动打开系统浏览器。")
+        self._adbspy_start_btn.setEnabled(not running)
+        self._adbspy_stop_btn.setEnabled(running)
+        self._adbspy_open_btn.setEnabled(running)
+        self._adbspy_copy_btn.setEnabled(running)
+
+    def _adbspy_start(self) -> None:
+        if self._adbspy is not None and self._adbspy.running:
+            self._adbspy_open()
+            return
+        adb_path = self._adb_path_ent.text().strip() or find_adb()
+        server = AdbSpyServer(adb_path=adb_path)
+        try:
+            url = server.start()
+        except AdbSpyError as exc:
+            self._adbspy_update(str(exc))
+            QMessageBox.warning(self, "ADBSpy 启动失败", str(exc))
+            return
+        self._adbspy = server
+        self._adbspy_update()
+        self._log_add("info", f"ADBSpy 已启动：http://127.0.0.1:{server.port}/", "ADBSpy")
+        QDesktopServices.openUrl(QUrl(url))
+
+    def _adbspy_open(self) -> None:
+        if self._adbspy is None or not self._adbspy.running:
+            self._adbspy_start()
+            return
+        QDesktopServices.openUrl(QUrl(self._adbspy.url))
+
+    def _adbspy_copy_url(self) -> None:
+        if self._adbspy is not None and self._adbspy.running:
+            QApplication.clipboard().setText(self._adbspy.url)
+            self._log_add("info", "ADBSpy 地址已复制到剪贴板。", "ADBSpy")
+
+    def _adbspy_stop(self) -> None:
+        server = self._adbspy
+        self._adbspy = None
+        if server is not None:
+            try:
+                server.stop()
+            except Exception as exc:
+                self._log_add("warning", f"停止 ADBSpy 失败: {exc}", "ADBSpy")
+            else:
+                self._log_add("info", "ADBSpy 已停止。", "ADBSpy")
+        self._adbspy_update()
 
     def _build_analysis(self) -> None:
         page = QWidget()
@@ -5956,6 +6102,10 @@ class App(QMainWindow):
                 proc.terminate()
             except Exception:
                 pass
+        try:
+            self._adbspy_stop()
+        except Exception:
+            pass
         try:
             self._stop_mcp_http(silent=True)
         except Exception:

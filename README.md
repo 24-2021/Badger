@@ -1,6 +1,18 @@
 # Badger
 
-面向 Android App 的安全调试桌面工具。界面参考同目录下的 `First`（微信小程序调试工具），功能针对 Android 重写：ADB 设备/应用管理、Frida 会话、Hook 脚本、API 捕获、APK 反编译与敏感信息扫描、Logcat，以及 **MCP 自动化**、**客户端 + 服务端联合安全测试** 与 **AVD 模拟器** 支持。
+简体中文 · [English](README.en.md) · [Русский](README.ru.md)
+
+## 安全声明与授权边界
+
+Badger 仅用于**已获得明确书面授权**的 Android 应用与设备安全测试、教学和研究。
+
+- **禁止未授权使用**：不得用于未授权的渗透测试、破解、数据窃取、监视、绕过付费/DRM 或任何违法用途。
+- **高权限操作**：工具会执行 Frida 注入、系统/用户证书安装、HTTPS 代理抓包、APK 拉取与反编译、UI 控制、Shell 命令、文件上传/下载/删除，以及采集联系人、短信、位置、Wi-Fi 等设备信息。仅在你有权操作的设备上使用。
+- **数据默认留在本机**：MCP 与 ADBSpy 仅绑定回环地址，Badger 不上传抓包、APK、源码或设备数据；但你配置的 AI 客户端、上游代理或第三方服务可能外发数据，请自行审查。
+- **无担保**：因使用本工具造成的设备损坏、数据丢失、服务中断或法律责任由使用者承担。
+- **漏洞报告**：发现 Badger 自身的安全问题，请按 [SECURITY.md](SECURITY.md) 私下报告，不要公开可直接利用的细节。
+
+面向 Android App 的安全调试桌面工具。界面参考同目录下的 `First`（微信小程序调试工具），功能针对 Android 重写：ADB 设备/应用管理、Frida 会话、Hook 脚本、API 捕获、ADBSpy 设备 Web 控制台、APK 反编译与敏感信息扫描、Logcat，以及 **MCP 自动化**、**客户端 + 服务端联合安全测试** 与 **AVD 模拟器** 支持。
 
 > 仅用于已获得明确授权的应用与设备。请勿用于未授权的渗透、破解或数据获取。
 
@@ -19,6 +31,7 @@
 - **CA 切换安全**：代理叶子证书按当前 CA 指纹缓存；CA 被替换后不会复用旧 CA 签发的叶子证书。系统信任库安装会修正 SELinux 标签，但仍需强制停止并重启目标应用（包括 Chrome），因为 Android 在进程启动时缓存信任锚。
 - **外部流量捕获**：内置无第三方依赖的 HTTP/HTTPS MITM 代理；`adb reverse` + 全局代理抓取 App 的 OkHttp、WebView、原生网络请求，记录请求/响应头、Body、状态码与耗时，支持端点聚合与 HAR 导出；可选把解密流量转发到 Burp/Yakit 二级代理。
 - **服务端 API 测试**：捕获页的「服务端测试」对话框把流量聚合成可筛选的端点/参数表，勾选检查项并设置请求预算后可直接扫描选中或全部端点，结果按级别列出并可查看完整请求/响应；同一能力也通过 MCP `api_surface` / `api_scan` 提供。探测包括去鉴权重放、对象编号 +1（IDOR）、任意 `Origin`（CORS）、`OPTIONS` 方法枚举与响应报错泄露；所有探测请求写入抓包缓冲（`source=mcp-probe`），结果落盘 `analysis/<包名>/server_findings.json` 并可并入安全报告。
+- **ADBSpy Web 控制台**：独立页面一键启动设备控制台，在系统浏览器中管理设备、文件和交互式 Shell；支持应用/进程信息、联系人、短信、位置、Wi-Fi、电池、CPU 与截图查看。服务只监听 `127.0.0.1` 随机端口，每次启动生成一次性 token，交换为 `HttpOnly; SameSite=Strict` Cookie；不引入 QtWebEngine，也不监听局域网。
 - **APK 分析**：按包名拉取 base/split APK，可选 jadx 反编译；若 `dex_dump/` 已有运行时脱壳 DEX，会把它们反编译并合并进同一份 `jadx/sources`；内置规则扫描 AccessKey、私钥、JWT、数据库连接串、硬编码密码、Bearer、Firebase、身份证、URL/IP 等；自动生成 `findings.json` 与 `report.html`；支持自定义规则 `patterns.json`；反编译完成后可「保存源码」到任意目录，并可通过 MCP `analysis_*` 工具只读审计源码。
 - **运行时脱壳**：用 `dex_dump.js` 记录 `DexClassLoader` / `InMemoryDexClassLoader` 入口并扫描内存中的 DEX，宿主保存到 `analysis/<包名>/dex_dump/`；APK 分析页可「反编译脱壳 DEX」，把运行时 DEX 反编译后合并到 `jadx/sources`，同名类以脱壳版本为准；取消「反编译源码」时只对 DEX 原始字节做敏感信息扫描。`obfuscation_trace.js` 记录类加载、反射和动态代理元数据，辅助定位混淆入口。
 - **自动反编译 / Hook 生成**：`apk_decompile` 独立跑 jadx（设备包或本地 APK），产出 `analysis/<包名>/jadx/sources`；`hook_generate` 在源码里定位加密、网络、反调试、存储、Native 类与方法，套用固定模板生成 `hook_scripts/generated/gen_<包名>_<主题>.js`，`frida_script_load(name="generated/...")` 直接加载，避免 AI 盲写 JS。
@@ -42,10 +55,10 @@
 
 不想安装 Python/SDK 时，直接下载：
 
-[Badger-v1.3.4-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.4/Badger-v1.3.4-win64.exe)
+[Badger-v1.3.5-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.5/Badger-v1.3.5-win64.exe)
 
 ```text
-SHA256: 43f2e0c7dc9c1fb0d754608022da2b2b485ce8354c358a7b6fd6f586a8b67276
+SHA256: 2cc6c787e19d1aaec061cd3e89a4429107f344954f73ee10dc9667e51776614d
 ```
 
 - 双击运行，无需 Python。首次启动会在 exe 同目录生成 `hook_scripts/`、`platform-tools/`、`analysis/` 与 `gui_config.json`；不会覆盖已有 Hook 或配置。
@@ -352,7 +365,7 @@ Java 桥栈。会话建立后手动注入第二个脚本时，程序先卸载旧
 ![MCP HTTP 服务与自检](docs/screenshots/07-mcp.png)
 
 1. 进入「AI 自动化」页。「MCP 自检」会真实启动 `mcp_server.py` stdio 子进程，完成
-   `initialize` + `tools/list`，确认协议版本和 59 个工具。
+   `initialize` + `tools/list`，确认协议版本和 62 个工具。
 2. 需要让 Cursor、Cline 等客户端共享同一个服务时，点击「一键启动 MCP」；GUI 会优先在
    `127.0.0.1:8765` 起 HTTP 服务，端口被占用时自动顺延。截图展示的是默认 `8765`；配置和
    调用必须以状态栏/复制出的实际 URL 为准。
@@ -404,6 +417,33 @@ Java 桥栈。会话建立后手动注入第二个脚本时，程序先卸载旧
 Logcat 支持按 PID、Tag、文本和级别过滤；勾选「仅当前目标 PID」可跟随控制台选中的应用，
 适合确认崩溃栈、SSL 握手失败和 Native 日志。日志可清空或导出，与「运行日志」中的
 Badger 自身事件分开保存。
+
+## ADBSpy 设备 Web 控制台
+
+侧边栏「ADBSpy」页面把设备操作放到本地浏览器里，适合在桌面 GUI 之外快速查看文件、
+执行命令或截图。实现为独立模块 `src/adbspy.py`，前端静态资源来自 `24adbspy` 项目，
+已按 Badger 的鉴权模型重写后端。
+
+1. 先在「控制台」选中在线设备，然后进入「ADBSpy」。
+2. 点「启动」：服务绑定 `127.0.0.1` 的随机端口，并生成一次性访问 token。
+3. 启动后会自动用系统浏览器打开；若未打开，点「在浏览器打开」或「复制地址」手工访问。
+   token 只用于首次访问，随后交换为 `HttpOnly; SameSite=Strict; Path=/` Cookie 并 302 到
+   `/`，不会留在地址栏。
+4. 页面支持设备列表、连接 ADB、文件浏览/上传/下载/删除/重命名/查看、交互式 Shell、
+   截图、应用与进程信息、联系人、短信、位置、Wi-Fi、电池、CPU、系统版本。
+5. 点「停止」结束 HTTP 服务并终止所有交互式 Shell 进程；关闭 GUI 也会自动停止。
+
+安全边界：
+
+- 只监听回环地址，拒绝非 loopback `Host` 与跨站 WebSocket `Origin`；不会暴露到局域网。
+- 所有静态文件、API 与 WebSocket 都校验 token/Cookie；每次启动 token 不同。
+- 文件删除拒绝 `/`、`/system`、`/data` 等受保护根路径；远端路径先归一化再交给 adb。
+- 不绕过 Android 权限：联系人、短信、位置等接口是否返回数据，取决于 adb shell 与目标
+  Android 版本的权限。ADBSpy 不是 root 工具，也不提供提权。
+- 该模块会执行 Shell 和文件操作，只应在已授权设备上启动。
+
+MCP 对应工具：`adbspy_start`、`adbspy_stop`、`adbspy_status`。`adbspy_start` 返回本次
+URL，`status` 不返回 token。
 
 ## APK 反编译（本地 JADX）
 
@@ -591,7 +631,7 @@ adb connect 127.0.0.1:62001    # Nox
 ## MCP（AI 自动化）
 
 `mcp_server.py` 是**无额外 MCP SDK 依赖**的 JSON-RPC 服务，协议版本 `2024-11-05`，
-向客户端暴露 **59 个工具**，同时支持 stdio 与 HTTP/SSE。stdio 与 HTTP 在代码层固定为
+向客户端暴露 **62 个工具**，同时支持 stdio 与 HTTP/SSE。stdio 与 HTTP 在代码层固定为
 UTF-8，不依赖 Windows 代码页或 `PYTHONIOENCODING`。工具覆盖客户端（设备、Frida、APK、Hook）
 与服务端（端点清点、去鉴权/IDOR/CORS/方法/报错探测），可让 AI 在一条链路里完成
 「反编译 → 生成 Hook → 运行时抓包 → 服务端探测 → 联合报告」。
@@ -623,7 +663,7 @@ start_mcp.bat --version
 预期输出：
 
 ```text
-Badger MCP 1.3.4
+Badger MCP 1.3.5
 ```
 
 再确认 Frida 绑定可用：
@@ -700,7 +740,7 @@ macOS 把 `command` 改为项目内的 `.../.venv/bin/python`，其余结构相�
 自身已固定 UTF-8。
 
 保存后从开始菜单/托盘彻底重启 Claude Desktop，再在对话工具列表里确认出现 `Badger`
-和 59 个工具。GUI「AI 自动化」页的「复制客户端配置」生成的 JSON 与本例结构一致，可直接
+和 62 个工具。GUI「AI 自动化」页的「复制客户端配置」生成的 JSON 与本例结构一致，可直接
 替换其中的绝对路径使用。
 
 ### Cursor 配置
@@ -830,7 +870,7 @@ curl -s http://127.0.0.1:8765/health
 预期返回（字段顺序可能不同）：
 
 ```json
-{"ok":true,"server":"Badger","version":"1.3.4","protocol":"2024-11-05","transport":"http","tools":59}
+{"ok":true,"server":"Badger","version":"1.3.5","protocol":"2024-11-05","transport":"http","tools":62}
 ```
 
 手工验证 `initialize`、`tools/list` 和 `system_status`（Git Bash / WSL / macOS / Linux）：
@@ -867,8 +907,8 @@ curl -N http://127.0.0.1:8765/sse
 
 | 按钮 | 实际行为 | 适用场景 |
 |---|---|---|
-| **MCP 自检** | 启动真实 stdio 子进程，执行 `initialize` + `tools/list`，随后退出 | 验证 Python、脚本路径和 59 个工具，不常驻 |
-| **一键启动 MCP** | 后台启动 `mcp_server.py --http`，状态变为 `HTTP 运行中 · 59 个工具` | Cursor/Cline/脚本共享服务；关闭 GUI 即结束 |
+| **MCP 自检** | 启动真实 stdio 子进程，执行 `initialize` + `tools/list`，随后退出 | 验证 Python、脚本路径和 62 个工具，不常驻 |
+| **一键启动 MCP** | 后台启动 `mcp_server.py --http`，状态变为 `HTTP 运行中 · 62 个工具` | Cursor/Cline/脚本共享服务；关闭 GUI 即结束 |
 | **复制客户端配置** | 生成 `mcpServers` + `command`/`args` 的 stdio JSON | Claude Desktop、Cline、Cursor 的 stdio 模式 |
 | **复制 HTTP 配置** | 生成当前实际端口的 `{"url": "..."}` JSON | Cursor/Cline 的 Remote/HTTP 模式 |
 | **复制命令** | 复制 `"<python>" "<mcp_server.py>"` | 终端手工启动、排查客户端拉起失败 |
@@ -888,13 +928,13 @@ MCP 的活动记录在**左侧「MCP 日志」模块**（「运行日志」之�
 
 ### 配置后的验证清单
 
-1. 在终端运行 GUI 复制的「启动命令」并在末尾加 `--version`，应输出 `Badger MCP 1.3.4`。
-2. GUI 点「MCP 自检」，应提示 `自检通过 · 59 个工具`，协议为 `2024-11-05`。
-3. HTTP 模式访问 `/health`，`tools` 必须是 `59`，`transport` 是 `http`。
+1. 在终端运行 GUI 复制的「启动命令」并在末尾加 `--version`，应输出 `Badger MCP 1.3.5`。
+2. GUI 点「MCP 自检」，应提示 `自检通过 · 62 个工具`，协议为 `2024-11-05`。
+3. HTTP 模式访问 `/health`，`tools` 必须是 `62`，`transport` 是 `http`。
 4. 客户端里调用 `system_status`，确认 `adb_online`、`frida_version`、`devices` 与
    `adb_error` 符合预期。
 5. 再调用 `adb_devices` 或 `app_list`。若这里失败，先修设备/adb，不要怀疑 MCP 握手。
-6. 工具列表为空或少于 59 个，通常是客户端缓存了旧配置：完全退出客户端再启动，或删除
+6. 工具列表为空或少于 62 个，通常是客户端缓存了旧配置：完全退出客户端再启动，或删除
    旧的 MCP 进程后重试。
 
 ### 常见故障排查
@@ -910,7 +950,7 @@ MCP 的活动记录在**左侧「MCP 日志」模块**（「运行日志」之�
 | HTTP 404 | 路径写成 `/`、`/api` 或 SSE/Streamable 混用 | POST 用 `/mcp`；SSE 用 `/sse` 或 `GET /mcp` |
 | HTTP 403 `origin not allowed` | 客户端带了非本机 `Origin`，或从局域网访问 | 使用 `localhost`/`127.0.0.1`；不要绑定 `0.0.0.0` |
 | 中文乱码 | 旧终端代码页或客户端未按 UTF-8 解码 | 设置 `PYTHONIOENCODING=utf-8`；Windows 终端可 `chcp 65001`；服务端固定 UTF-8 |
-| `tools/list` 只有旧工具 | 客户端缓存/旧进程仍在运行 | 结束旧 MCP 进程，重启客户端；确认版本 `1.3.4` |
+| `tools/list` 只有旧工具 | 客户端缓存/旧进程仍在运行 | 结束旧 MCP 进程，重启客户端；确认版本 `1.3.5` |
 | `adb devices` 为空 | MCP 进程找不到项目 adb，或设备未授权 | 配置 `--adb` 绝对路径；先在 GUI 里确认设备在线 |
 | `frida-server` 未运行 | 设备无 root、未部署或被杀 | GUI 点「推送并启动 frida-server」；模拟器 `adb root`，真机 `su` |
 | `apk_analyze` 超时 | jadx 大 APK 耗时超过客户端默认超时 | 改用 GUI 分析，或提高客户端工具超时；先「仅拉取 APK」再分析 |
@@ -934,7 +974,9 @@ MCP 的 `adb_shell`、`app_install`、`proxy_start` 能力较强，只在自有�
 | 日志 | `logcat_start`、`logcat_poll`、`logcat_stop` |
 | APK | `apk_pull`、`apk_analyze`、`apk_decompile` |
 | 反编译源码 | `analysis_packages`、`analysis_files`、`analysis_read`、`analysis_search`、`analysis_findings` |
+| 加密分析 | `crypto_analyze`、`crypto_transform` |
 | 客户端安全 | `security_checklist`、`apk_security_audit`、`source_security_audit`、`device_security_audit`、`traffic_security_audit`、`security_report` |
+| ADBSpy | `adbspy_start`、`adbspy_stop`、`adbspy_status` |
 | UI | `ui_dump`、`ui_tap`、`ui_text`、`ui_swipe`、`screen_capture` |
 | 提示 | `pentest_workflow` |
 
@@ -1131,11 +1173,13 @@ Badger/
 ├── install_android.*    # 只安装/修复项目内 Android 环境
 ├── adb.cmd              # 项目根目录 adb 包装器
 ├── .gitattributes       # Windows/Linux 脚本行尾固定
-├── gui.py               # 主窗口与 10 个页面
+├── gui.py               # 主窗口与 12 个页面
+├── adbspy_static/       # ADBSpy 浏览器前端（xterm.js、归属说明）
 ├── scripts/
 │   └── setup_android.py # 兼容入口，转调 src/android_setup.py
 ├── src/
 │   ├── adb.py           # ADB 封装与输出解析
+│   ├── adbspy.py        # ADBSpy loopback HTTP/WebSocket 服务与设备 API
 │   ├── android_setup.py # 下载 JDK/SDK/emulator/image 并创建 AVD
 │   ├── automation.py    # GUI/MCP 共用自动化会话
 │   ├── api_proxy.py     # HTTP/HTTPS MITM 代理、记录、端点、HAR
@@ -1143,7 +1187,7 @@ Badger/
 │   ├── source_index.py  # MCP 只读反编译源码索引
 │   ├── emulator.py      # AVD 与第三方模拟器
 │   ├── mumu.py          # MuMu 15 CLI、动态 ADB 端口、连接
-│   ├── mcp_server.py    # 59 个 MCP 工具、stdio 与 HTTP/SSE
+│   ├── mcp_server.py    # 62 个 MCP 工具、stdio 与 HTTP/SSE
 │   ├── mcp_cli.py       # 无 Qt 的终端客户端：本地/--url 远程诊断与工具调用
 │   ├── mcp_log.py       # MCP 活动日志：行格式、级别映射、analysis/mcp.log 落盘与轮转
 │   ├── frida_manager.py # Frida 会话/脚本生命周期
@@ -1186,13 +1230,14 @@ Badger/
 - MCP 子进程 `initialize` / `tools/list` / `tools/call` 的真实 JSON-RPC 往返，以及 HTTP `/health`、`/mcp` 往返。
 - `http_send` / `http_replay` / `traffic_search` / `traffic_get` 端到端（本地 HTTP 服务），以及原始头解析与 302 跟随。
 - 服务端端点归一化与参数聚合，`api_scan` 的去鉴权/IDOR/CORS/方法/报错探测、请求预算与 findings 落盘。
+- ADBSpy token/Cookie 鉴权、静态路径逃逸、文件/Shell/设备信息 API、受保护路径删除拦截与 WebSocket 终端回显。
 - Hook 生成：源码类/方法定位、主题与类名过滤、`generated/` 脚本发现与相对名解析、jadx 缺失报错与反编译摘要。
 - APK 规则正反例：占位符与伪 JWT 不报、新增泄露点命中、内网/公网 IP 与手机号分流、库 URL 忽略、跨文件去重。
 - 客户端安全清单合并、合成 APK 的 Manifest/组件/签名/证书、二进制 AXML、源码规则、流量脱敏与 sign/nonce、设备权限/logcat、报告落盘。
 - MuMu 动态端口解析与 Qt 环境隔离。
 - jadx 部分反编译（退出码非 0 但已生成 `.java`）不丢结果。
 - CA 证书 PEM/DER/多证书解析、系统双路径 bind mount、无 root 用户库回退、停止代理后保留手动证书。
-- GUI 10 页构建、主题切换、证书安装按钮状态、MCP 命令与客户端 JSON 配置生成。
+- GUI 12 页构建、主题切换、证书安装按钮状态、MCP 命令与客户端 JSON 配置生成、ADBSpy 页面初始状态。
 
 GUI 冒烟测试使用 Qt offscreen 平台，无需显示器：
 
@@ -1232,6 +1277,15 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - [24-2021/24adbspy](https://github.com/24-2021/24adbspy)：ADB 调试与设备交互参考项目。
 
 ## 更新记录
+
+### v1.3.5
+
+- 新增独立模块 **ADBSpy**：`src/adbspy.py` + `adbspy_static/`，在系统浏览器中提供设备、文件、交互式 Shell、截图与设备信息控制台；只监听 `127.0.0.1` 随机端口，每次启动生成 token，静态资源/API/WebSocket 统一鉴权。
+- 新增 GUI「ADBSpy」页面（启动/打开/复制地址/停止，关闭 GUI 自动停止），不引入 QtWebEngine。
+- MCP 新增 `adbspy_start`、`adbspy_stop`、`adbspy_status`，工具数由 **59 增至 62**；`adbspy_status` 不返回 token。
+- 新增 `tests/test_adbspy.py`：token/Cookie、静态路径逃逸、文件/Shell/设备信息、受保护路径删除拦截、WebSocket 终端。
+- 新增 `README.en.md` 与 `README.ru.md`；三份 README 顶部置顶安全声明与语言跳转，并新增 `SECURITY.md`。
+- Windows/macOS 打包加入 `adbspy_static/`，版本统一为 `1.3.5`。
 
 ### v1.3.4
 

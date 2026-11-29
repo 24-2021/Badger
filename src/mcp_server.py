@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
 from src.automation import AutomationError, AutomationSession, MAX_TOOL_TEXT
+from src.adbspy import AdbSpyError, AdbSpyServer
 from src.crypto_tools import analyze_payload, transform_payload
 from src.emulator import external_emulator_addresses
 from src.mcp_log import call_finished, call_started, emit
@@ -36,7 +37,7 @@ from src.security_audit import (
 )
 from src.source_index import SourceIndex
 
-VERSION = "1.3.4"
+VERSION = "1.3.5"
 PROTOCOL_VERSION = "2024-11-05"
 # HTTP transport hardening: cap request bodies and only trust loopback Host headers.
 MAX_REQUEST_BYTES = 8 * 1024 * 1024
@@ -583,6 +584,21 @@ TOOLS = [
             ["package"],
         ),
     ),
+    _tool(
+        "adbspy_start",
+        "Start the ADBSpy loopback web console for authorized devices. Binds 127.0.0.1 on a random port and returns a one-time token URL; no LAN exposure.",
+        _schema({"adb_path": _str("optional adb executable path; defaults to the session adb")}),
+    ),
+    _tool(
+        "adbspy_stop",
+        "Stop the ADBSpy web console and terminate any active terminal sessions.",
+        _schema(),
+    ),
+    _tool(
+        "adbspy_status",
+        "Return ADBSpy running state, loopback URL/port and adb path. The access token is never returned.",
+        _schema(),
+    ),
 ]
 
 
@@ -590,6 +606,7 @@ class Client:
     def __init__(self, session: AutomationSession):
         self.session = session
         self.sources = SourceIndex(session.analysis_dir)
+        self._adbspy: Optional[AdbSpyServer] = None
 
     @staticmethod
     def _upstream_proxy(args: Dict[str, Any]) -> Optional[Tuple[str, int]]:
@@ -836,6 +853,9 @@ class Client:
                 str(args.get("output", "")),
                 bool(args.get("include_server", True)),
             ),
+            "adbspy_start": lambda: self._adbspy_start(args),
+            "adbspy_stop": lambda: self._adbspy_stop(),
+            "adbspy_status": lambda: self._adbspy_status(),
         }
         handler = handlers.get(name)
         if handler is None:
@@ -872,6 +892,39 @@ class Client:
         proxy = getattr(self.session, "proxy", None)
         records = proxy.records() if proxy is not None else []
         return audit_traffic(records[:5000])
+
+    def _adbspy_start(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        if self._adbspy is not None and self._adbspy.running:
+            return self._adbspy.status()
+        adb_path = str(args.get("adb_path") or self.session.adb_path or "")
+        server = AdbSpyServer(adb_path=adb_path)
+        try:
+            server.start()
+        except AdbSpyError as exc:
+            raise AutomationError(str(exc)) from exc
+        self._adbspy = server
+        payload = server.status()
+        payload["note"] = "Open the URL in a local browser; the token is exchanged for an HttpOnly cookie."
+        return payload
+
+    def _adbspy_stop(self) -> Dict[str, Any]:
+        server = self._adbspy
+        self._adbspy = None
+        if server is not None:
+            server.stop()
+        return {"running": False, "message": "ADBSpy stopped"}
+
+    def _adbspy_status(self) -> Dict[str, Any]:
+        if self._adbspy is None:
+            return {
+                "running": False,
+                "url": "",
+                "port": 0,
+                "host": "127.0.0.1",
+                "adb_path": self.session.adb_path,
+                "token_set": False,
+            }
+        return self._adbspy.status()
 
     def _workflow(self) -> Dict[str, Any]:
         return {
