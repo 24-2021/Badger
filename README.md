@@ -55,7 +55,7 @@ Badger 仅用于**已获得明确书面授权**的 Android 应用与设备安全
 
 不想安装 Python/SDK 时，直接下载：
 
-[Badger-v1.3.5-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.5/Badger-v1.3.5-win64.exe)
+[Badger-v1.3.6-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.6/Badger-v1.3.6-win64.exe)
 
 ```text
 SHA256: 2cc6c787e19d1aaec061cd3e89a4429107f344954f73ee10dc9667e51776614d
@@ -663,7 +663,7 @@ start_mcp.bat --version
 预期输出：
 
 ```text
-Badger MCP 1.3.5
+Badger MCP 1.3.6
 ```
 
 再确认 Frida 绑定可用：
@@ -870,7 +870,7 @@ curl -s http://127.0.0.1:8765/health
 预期返回（字段顺序可能不同）：
 
 ```json
-{"ok":true,"server":"Badger","version":"1.3.5","protocol":"2024-11-05","transport":"http","tools":62}
+{"ok":true,"server":"Badger","version":"1.3.6","protocol":"2024-11-05","transport":"http","tools":62}
 ```
 
 手工验证 `initialize`、`tools/list` 和 `system_status`（Git Bash / WSL / macOS / Linux）：
@@ -928,7 +928,7 @@ MCP 的活动记录在**左侧「MCP 日志」模块**（「运行日志」之�
 
 ### 配置后的验证清单
 
-1. 在终端运行 GUI 复制的「启动命令」并在末尾加 `--version`，应输出 `Badger MCP 1.3.5`。
+1. 在终端运行 GUI 复制的「启动命令」并在末尾加 `--version`，应输出 `Badger MCP 1.3.6`。
 2. GUI 点「MCP 自检」，应提示 `自检通过 · 62 个工具`，协议为 `2024-11-05`。
 3. HTTP 模式访问 `/health`，`tools` 必须是 `62`，`transport` 是 `http`。
 4. 客户端里调用 `system_status`，确认 `adb_online`、`frida_version`、`devices` 与
@@ -950,7 +950,7 @@ MCP 的活动记录在**左侧「MCP 日志」模块**（「运行日志」之�
 | HTTP 404 | 路径写成 `/`、`/api` 或 SSE/Streamable 混用 | POST 用 `/mcp`；SSE 用 `/sse` 或 `GET /mcp` |
 | HTTP 403 `origin not allowed` | 客户端带了非本机 `Origin`，或从局域网访问 | 使用 `localhost`/`127.0.0.1`；不要绑定 `0.0.0.0` |
 | 中文乱码 | 旧终端代码页或客户端未按 UTF-8 解码 | 设置 `PYTHONIOENCODING=utf-8`；Windows 终端可 `chcp 65001`；服务端固定 UTF-8 |
-| `tools/list` 只有旧工具 | 客户端缓存/旧进程仍在运行 | 结束旧 MCP 进程，重启客户端；确认版本 `1.3.5` |
+| `tools/list` 只有旧工具 | 客户端缓存/旧进程仍在运行 | 结束旧 MCP 进程，重启客户端；确认版本 `1.3.6` |
 | `adb devices` 为空 | MCP 进程找不到项目 adb，或设备未授权 | 配置 `--adb` 绝对路径；先在 GUI 里确认设备在线 |
 | `frida-server` 未运行 | 设备无 root、未部署或被杀 | GUI 点「推送并启动 frida-server」；模拟器 `adb root`，真机 `su` |
 | `apk_analyze` 超时 | jadx 大 APK 耗时超过客户端默认超时 | 改用 GUI 分析，或提高客户端工具超时；先「仅拉取 APK」再分析 |
@@ -1277,6 +1277,13 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - [24-2021/24adbspy](https://github.com/24-2021/24adbspy)：ADB 调试与设备交互参考项目。
 
 ## 更新记录
+
+### v1.3.6
+
+- GUI 新增界面语言切换（中文 / English / Русский），位置在左侧栏底部，切换即时生效并写入配置；默认中文。
+- 新增 `src/i18n.py` 运行时翻译层与 `src/i18n_en.json`、`src/i18n_ru.json` 词典，覆盖导航、页面标题、按钮、表单、表头、标签页、对话框、提示与占位符；日志、命令输出与抓包内容保持原文。
+- GUI「ADBSpy」页面改为原生控制台：本机 adb 命令终端、交互式终端与文件管理；MCP 的 loopback HTTP/WebSocket 服务保持不变。
+- Windows/macOS 打包加入 `src/i18n_en.json`、`src/i18n_ru.json`，版本统一为 `1.3.6`。
 
 ### v1.3.5
 

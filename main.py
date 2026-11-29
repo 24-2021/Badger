@@ -45,11 +45,15 @@ def main() -> int:
 
     from PySide6.QtWidgets import QApplication
 
-    from gui import App
+    from gui import App, load_config
+    from src.i18n import install as install_i18n
+    from src.i18n import set_language, tr
 
     app = QApplication(sys.argv)
+    install_i18n()
+    set_language(str(load_config().get("language", "zh")))
     app.setApplicationName("Badger")
-    app.setApplicationDisplayName("Badger · Android 安全调试")
+    app.setApplicationDisplayName(tr("Badger · Android 安全调试"))
     app.setOrganizationName("Badger")
     app.setStyle("Fusion")
     window = App()

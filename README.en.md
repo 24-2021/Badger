@@ -53,7 +53,7 @@ A desktop security debugging tool for Android apps. The interface follows `First
 
 If you do not want to install Python/SDK, download directly:
 
-[Badger-v1.3.5-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.5/Badger-v1.3.5-win64.exe)
+[Badger-v1.3.6-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.6/Badger-v1.3.6-win64.exe)
 
 ```text
 SHA256: 2cc6c787e19d1aaec061cd3e89a4429107f344954f73ee10dc9667e51776614d
@@ -664,7 +664,7 @@ start_mcp.bat --version
 Expected output:
 
 ```text
-Badger MCP 1.3.5
+Badger MCP 1.3.6
 ```
 
 Then confirm the Frida binding is usable:
@@ -863,7 +863,7 @@ curl -s http://127.0.0.1:8765/health
 Expected response (field order may differ):
 
 ```json
-{"ok":true,"server":"Badger","version":"1.3.5","protocol":"2024-11-05","transport":"http","tools":62}
+{"ok":true,"server":"Badger","version":"1.3.6","protocol":"2024-11-05","transport":"http","tools":62}
 ```
 
 Manually verify `initialize`, `tools/list` and `system_status` (Git Bash / WSL / macOS / Linux):
@@ -921,7 +921,7 @@ HTTP subprocess's stderr at `analysis/mcp_server.log`. The bottom of the page sh
 
 ### Post-configuration verification checklist
 
-1. Run the GUI-copied "start command" in a terminal with `--version` appended; it should print `Badger MCP 1.3.5`.
+1. Run the GUI-copied "start command" in a terminal with `--version` appended; it should print `Badger MCP 1.3.6`.
 2. Click "MCP self-check" in the GUI; it should report `Self-check passed · 62 tools` with protocol `2024-11-05`.
 3. In HTTP mode, visit `/health`; `tools` must be `62` and `transport` must be `http`.
 4. Call `system_status` from the client and confirm that `adb_online`, `frida_version`, `devices` and `adb_error` match expectations.
@@ -942,7 +942,7 @@ HTTP subprocess's stderr at `analysis/mcp_server.log`. The bottom of the page sh
 | HTTP 404 | Path written as `/`, `/api`, or SSE/Streamable mixed up | POST to `/mcp`; use `/sse` or `GET /mcp` for SSE |
 | HTTP 403 `origin not allowed` | Client sends a non-local `Origin`, or access from the LAN | Use `localhost`/`127.0.0.1`; do not bind `0.0.0.0` |
 | Garbled CJK text | Old terminal code page or client not decoding UTF-8 | Set `PYTHONIOENCODING=utf-8`; on Windows run `chcp 65001`; the server fixes UTF-8 |
-| `tools/list` shows only old tools | Client cache or old process still running | Kill the old MCP process, restart the client; confirm version `1.3.5` |
+| `tools/list` shows only old tools | Client cache or old process still running | Kill the old MCP process, restart the client; confirm version `1.3.6` |
 | `adb devices` is empty | MCP process cannot find the project adb, or the device is unauthorized | Configure an absolute `--adb` path; confirm the device is online in the GUI first |
 | `frida-server` not running | Device has no root, was not deployed, or the process was killed | Click "Push and start frida-server" in the GUI; `adb root` on emulators, `su` on physical devices |
 | `apk_analyze` times out | jadx takes longer than the client's default timeout on a large APK | Analyze in the GUI, or raise the client tool timeout; "Pull APK only" first, then analyze |
@@ -1298,6 +1298,13 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - [24-2021/24adbspy](https://github.com/24-2021/24adbspy): ADB debugging and device interaction reference project.
 
 ## Changelog
+
+### v1.3.6
+
+- Added a GUI language switcher (中文 / English / Русский) at the bottom of the sidebar; switching applies immediately and persists to the config; Chinese remains the default.
+- Added the `src/i18n.py` runtime translation layer with `src/i18n_en.json` and `src/i18n_ru.json`, covering navigation, page titles, buttons, forms, table headers, tabs, dialogs, tooltips and placeholders; logs, command output and captured traffic stay in their original language.
+- The GUI "ADBSpy" page is now a native console: local adb command terminal, interactive terminal and file manager; the MCP loopback HTTP/WebSocket service is unchanged.
+- Windows/macOS packaging includes `src/i18n_en.json` and `src/i18n_ru.json`; the version is unified as `1.3.6`.
 
 ### v1.3.5
 

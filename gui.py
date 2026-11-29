@@ -97,6 +97,15 @@ from src.emulator import (
 )
 from src.frida_manager import FridaError, FridaManager
 from src.hook_catalog import HookInfo, discover_hooks, read_script
+from src.i18n import (
+    LANGUAGES,
+    install as install_i18n,
+    language as ui_language,
+    retranslate_all,
+    set_language,
+    source_text,
+    tr,
+)
 from src.jadx_setup import install as install_local_jadx
 from src.jadx_setup import version as jadx_local_version
 from src.mcp_log import level_of as mcp_level_of
@@ -121,6 +130,7 @@ from src.ui_theme import (
 )
 
 BASE_DIR = APP_DIR
+APP_VERSION = "1.3.6"
 HOOK_DIR = os.path.join(BASE_DIR, "hook_scripts")
 ANALYSIS_DIR = os.path.join(BASE_DIR, "analysis")
 CUSTOM_RULES_FILE = os.path.join(BASE_DIR, "patterns.json")
@@ -135,6 +145,7 @@ configure_project_android_env()
 
 DEFAULT_CONFIG = {
     "theme": "dark",
+    "language": "zh",
     "adb_path": BUNDLED_ADB,
     "jadx_path": "",
     "emulator_path": "",
@@ -186,7 +197,7 @@ def mcp_probe(command: List[str], cwd: str = BASE_DIR, timeout: int = 30) -> dic
             "params": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {},
-                "clientInfo": {"name": "badger-gui", "version": "1.3.5"},
+                "clientInfo": {"name": "badger-gui", "version": APP_VERSION},
             },
         },
         {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
@@ -301,6 +312,8 @@ def load_config() -> dict:
 
     for key in PROJECT_PATH_KEYS:
         config[key] = _absolute_config_path(str(config.get(key, "")))
+    if str(config.get("language", "")) not in {code for code, _name in LANGUAGES}:
+        config["language"] = "zh"
     if not config.get("adb_path"):
         config["adb_path"] = _absolute_config_path(DEFAULT_CONFIG["adb_path"])
     if not config.get("output_dir"):
@@ -658,7 +671,7 @@ class CryptoDialog(QDialog):
         self.input_view.setPlainText(value)
         self.input_format_combo.setCurrentText("hex")
         self.output_format_combo.setCurrentText("auto")
-        self.action_combo.setCurrentText("解密")
+        self.action_combo.setCurrentIndex(self.action_combo.findData("decrypt"))
         self.status_label.setText("已填入事件字节；再点“填入密钥”后执行解密")
 
     def _copy_result(self) -> None:
@@ -1012,7 +1025,9 @@ class ApiAuditDialog(QDialog):
 class App(QMainWindow):
     def __init__(self):
         super().__init__()
+        install_i18n()
         self._cfg = load_config()
+        set_language(self._cfg.get("language", "zh"))
         save_config(self._cfg)
         configure_fonts(
             self._cfg.get("font_ui", ""),
@@ -1116,6 +1131,7 @@ class App(QMainWindow):
         if self._cfg.get("adb_path"):
             self._adb_path_ent.setText(self._cfg["adb_path"])
         self._update_buttons()
+        retranslate_all()
         self._refresh_devices()
 
         self._device_timer = QTimer(self)
@@ -1264,6 +1280,16 @@ class App(QMainWindow):
         self._sb_status.setProperty("class", "sb_foot")
         foot_lay.addWidget(self._sb_status)
 
+        self._language_combo = QComboBox()
+        self._language_combo.setFixedHeight(26)
+        for code, name in LANGUAGES:
+            self._language_combo.addItem(name, code)
+        index = self._language_combo.findData(ui_language())
+        self._language_combo.setCurrentIndex(index if index >= 0 else 0)
+        self._language_combo.setToolTip("界面语言")
+        self._language_combo.currentIndexChanged.connect(self._language_changed)
+        foot_lay.addWidget(self._language_combo)
+
         self._theme_label = QLabel("")
         self._theme_label.setProperty("class", "sb_foot")
         self._theme_label.setAlignment(Qt.AlignmentFlag.AlignLeft)
@@ -1271,7 +1297,7 @@ class App(QMainWindow):
         self._theme_label.mousePressEvent = lambda event: self._toggle_theme()
         foot_lay.addWidget(self._theme_label)
 
-        version = QLabel("v1.3.5 · 仅限授权测试")
+        version = QLabel(f"v{APP_VERSION} · 仅限授权测试")
         version.setProperty("class", "sb_foot")
         foot_lay.addWidget(version)
         authors = QLabel("by 24 & 0xAmoxicillin")
@@ -1570,6 +1596,7 @@ class App(QMainWindow):
 
     def _save_cfg(self) -> None:
         self._cfg["theme"] = self._theme_name
+        self._cfg["language"] = ui_language()
         self._cfg["auto_hooks"] = sorted(self._auto_hooks)
         save_config(self._cfg)
 
@@ -1586,6 +1613,20 @@ class App(QMainWindow):
 
     def _update_theme_label(self) -> None:
         self._theme_label.setText("◐  切换到浅色" if self._theme_name == "dark" else "◑  切换到深色")
+
+    def _language_changed(self, index: int) -> None:
+        code = self._language_combo.itemData(index)
+        if not code or code == ui_language():
+            return
+        set_language(str(code))
+        self._cfg["language"] = str(code)
+        self._save_cfg()
+        retranslate_all()
+        app = QApplication.instance()
+        if app is not None:
+            app.setApplicationDisplayName(tr("Badger · Android 安全调试"))
+        self._show(self._page_id or "control")
+        self._update_theme_label()
 
     def _update_sidebar_colors(self) -> None:
         self._theme_label.setStyleSheet(f"color:{THEMES[self._theme_name]['text3']};")
@@ -3944,8 +3985,14 @@ class App(QMainWindow):
         bar_lay.setSpacing(8)
         bar_lay.addWidget(make_label("最低级别", cls="muted"))
         self._log_level_combo = QComboBox()
-        self._log_level_combo.addItems(["全部", "信息", "警告", "错误"])
-        self._log_level_combo.currentTextChanged.connect(self._log_level_changed)
+        for label, level in (
+            ("全部", "debug"),
+            ("信息", "info"),
+            ("警告", "warning"),
+            ("错误", "error"),
+        ):
+            self._log_level_combo.addItem(label, level)
+        self._log_level_combo.currentIndexChanged.connect(self._log_level_changed)
         bar_lay.addWidget(self._log_level_combo)
         bar_lay.addStretch()
         bar_lay.addWidget(make_button("复制全部", self._copy_logs))
@@ -4798,7 +4845,7 @@ class App(QMainWindow):
                 self._cert_page_status.setText("正在推送并安装证书…")
             elif active:
                 self._cert_page_status.setText("调试会话运行中，停止会话后才能安装证书。")
-            elif self._cert_page_status.text().startswith(("请先", "正在推送", "调试会话")):
+            elif source_text(self._cert_page_status).startswith(("请先", "正在推送", "调试会话")):
                 self._cert_page_status.setText("设备在线，可以选择证书安装。")
         apps_busy = "apps" in busy
         for name in ("_btn_load_packages", "_btn_refresh_apps"):
@@ -5658,7 +5705,7 @@ class App(QMainWindow):
         else:
             text, cls, enabled = "开始代理", "primary", True
             tip = "启动本地 MITM 代理并设置设备全局代理"
-        if button.text() != text:
+        if source_text(button) != text:
             button.setText(text)
         if button.property("class") != cls:
             button.setProperty("class", cls)
@@ -6380,7 +6427,7 @@ class App(QMainWindow):
         self._log_add("info", "Logcat 已停止", "Logcat")
 
     def _on_logcat_line(self, entry: dict) -> None:
-        if self._logcat_status.text().startswith("启动中"):
+        if source_text(self._logcat_status).startswith("启动中"):
             self._logcat_status.setText(f"运行中 · {getattr(self, '_logcat_scope', '')} · level {self._logcat_level.currentText()}")
         level = entry.get("level", "I")
         level_name = {
@@ -6431,11 +6478,11 @@ class App(QMainWindow):
                 if line.strip():
                     mcp_note(line.strip())
 
-    def _log_level_changed(self, text: str) -> None:
+    def _log_level_changed(self, _index: int = 0) -> None:
         if not hasattr(self, "_log_view"):
             return
-        mapping = {"全部": "debug", "信息": "info", "警告": "warning", "错误": "error"}
-        self._log_view.set_min_level(mapping.get(text, "debug"))
+        level = self._log_level_combo.currentData()
+        self._log_view.set_min_level(str(level or "debug"))
 
     def _copy_logs(self) -> None:
         text = self._log_view.records_text() if hasattr(self, "_log_view") else ""

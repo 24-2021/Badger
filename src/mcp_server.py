@@ -37,7 +37,7 @@ from src.security_audit import (
 )
 from src.source_index import SourceIndex
 
-VERSION = "1.3.5"
+VERSION = "1.3.6"
 PROTOCOL_VERSION = "2024-11-05"
 # HTTP transport hardening: cap request bodies and only trust loopback Host headers.
 MAX_REQUEST_BYTES = 8 * 1024 * 1024

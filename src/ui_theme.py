@@ -304,7 +304,8 @@ def make_card() -> QFrame:
 
 
 def make_label(text: str, cls: str = '', bold: bool = False, mono: bool = False) -> QLabel:
-    label = QLabel(text)
+    label = QLabel()
+    label.setText(text)
     if cls:
         label.setProperty('class', cls)
     if bold:
@@ -315,7 +316,8 @@ def make_label(text: str, cls: str = '', bold: bool = False, mono: bool = False)
 
 
 def make_button(text: str, callback=None, cls: str = '') -> QPushButton:
-    button = QPushButton(text)
+    button = QPushButton()
+    button.setText(text)
     if cls:
         button.setProperty('class', cls)
     if callback is not None:
