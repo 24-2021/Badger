@@ -39,7 +39,8 @@ def test_main_window_builds_all_pages(monkeypatch, tmp_path):
         assert window._adbspy_tabs.count() == 3
         assert window._adbspy_device_combo.count() == 1
         assert window._adbspy_cmd_output.isReadOnly()
-        assert window._adbspy_term_output.isReadOnly()
+        assert window._adbspy_term_view.isEnabled()
+        assert window._adbspy_term_view.terminal_size()[0] >= 4
         assert window._adbspy_file_table.columnCount() == 4
         window._show("adbspy")
         assert window._stack.currentWidget() is window._stack.widget(window._page_map["adbspy"])

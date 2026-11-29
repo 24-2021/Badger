@@ -56,6 +56,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.adb import Adb, AdbError, PackageInfo, find_adb, valid_package
+from src.adb_shell import AdbShellSession
 from src.adbspy import AdbSpyError, parse_ls, remote_path
 from src.android_setup import main as run_android_setup
 from src.android_setup import set_log_sink as set_android_setup_log
@@ -114,6 +115,7 @@ from src.mcp_log import note as mcp_note
 from src.mcp_log import strip_prefix as mcp_strip_prefix
 from src.mumu import find_mumu_cli, prepare_instance
 from src.server_audit import CHECK_ORDER, CHECK_TITLES
+from src.terminal import TerminalView
 from src.ui_theme import (
     AnimatedStackedWidget,
     LogView,
@@ -1074,6 +1076,7 @@ class App(QMainWindow):
         self._adbspy_path = "/sdcard"
         self._adbspy_active_serial = ""
         self._adbspy_term_serial = ""
+        self._adbspy_term_pending = b""
         self._mcp_http_url = ""
         self._mcp_log_path = os.path.join(ANALYSIS_DIR, "mcp_server.log")
         self._mcp_activity_path = mcp_log_path()
@@ -1606,6 +1609,9 @@ class App(QMainWindow):
         self.setStyleSheet(build_qss(self._theme_name))
         for view in self._log_views():
             view.set_theme(self._theme_name)
+        term = getattr(self, "_adbspy_term_view", None)
+        if term is not None:
+            term.set_theme(self._theme_name)
         self._update_theme_label()
         self._update_status_colors()
         self._update_sidebar_colors()
@@ -2087,31 +2093,32 @@ class App(QMainWindow):
         self._adbspy_term_status = make_label("未连接", cls="muted")
         term_bar.addWidget(self._adbspy_term_status)
         term_bar.addStretch()
+        self._adbspy_term_interrupt_btn = make_button(
+            "中断 ^C", self._adbspy_term_interrupt
+        )
+        self._adbspy_term_paste_btn = make_button(
+            "粘贴", lambda: self._adbspy_term_view.paste_clipboard()
+        )
+        self._adbspy_term_copy_btn = make_button(
+            "复制", lambda: self._adbspy_term_view.copy_selection()
+        )
+        term_bar.addWidget(self._adbspy_term_interrupt_btn)
+        term_bar.addWidget(self._adbspy_term_paste_btn)
+        term_bar.addWidget(self._adbspy_term_copy_btn)
+        term_bar.addWidget(make_button("清空", self._adbspy_term_clear))
         term_bar.addWidget(make_button("重新连接", self._adbspy_term_reconnect))
-        term_bar.addWidget(
-            make_button("清空", lambda: self._adbspy_term_output.clear())
-        )
         term_lay.addLayout(term_bar)
-        self._adbspy_term_output = QPlainTextEdit()
-        self._adbspy_term_output.setReadOnly(True)
-        self._adbspy_term_output.setFont(mono_font())
-        self._adbspy_term_output.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-        self._adbspy_term_output.setMaximumBlockCount(5000)
-        self._adbspy_term_output.setPlaceholderText(
-            "交互式终端使用 adb shell -t -t；在下方输入命令后按 Enter。"
+        self._adbspy_term_view = TerminalView(self._theme_name)
+        self._adbspy_term_view.data_out.connect(self._adbspy_term_write)
+        self._adbspy_term_view.size_changed.connect(self._adbspy_term_resized)
+        term_lay.addWidget(self._adbspy_term_view, 1)
+        term_hint = make_label(
+            "直接输入命令 · Ctrl+Shift+C/V 复制粘贴 · Ctrl+C 中断"
+            " · Shift+PageUp/PageDown 回滚",
+            cls="muted",
         )
-        term_lay.addWidget(self._adbspy_term_output, 1)
-        term_input_row = QHBoxLayout()
-        term_input_row.setSpacing(8)
-        term_input_row.addWidget(make_label("$", cls="muted", mono=True))
-        self._adbspy_term_input = make_entry("输入命令，按 Enter 发送")
-        self._adbspy_term_input.returnPressed.connect(self._adbspy_send_terminal)
-        term_input_row.addWidget(self._adbspy_term_input, 1)
-        self._adbspy_term_send_btn = make_button(
-            "发送", self._adbspy_send_terminal, cls="primary"
-        )
-        term_input_row.addWidget(self._adbspy_term_send_btn)
-        term_lay.addLayout(term_input_row)
+        term_hint.setWordWrap(True)
+        term_lay.addWidget(term_hint)
         self._adbspy_term_tab = self._adbspy_tabs.addTab(
             term_page, "交互式终端"
         )
@@ -2201,7 +2208,11 @@ class App(QMainWindow):
 
     @staticmethod
     def _adbspy_proc_running(proc) -> bool:
-        return proc is not None and proc.state() != QProcess.ProcessState.NotRunning
+        if proc is None:
+            return False
+        if isinstance(proc, AdbShellSession):
+            return proc.running
+        return proc.state() != QProcess.ProcessState.NotRunning
 
     @staticmethod
     def _adbspy_read_proc(proc) -> str:
@@ -2286,7 +2297,10 @@ class App(QMainWindow):
         selected = self._adbspy_selected_entry()
         self._adbspy_cmd_run_btn.setEnabled(bool(serial) and not cmd_running)
         self._adbspy_cmd_stop_btn.setEnabled(cmd_running)
-        self._adbspy_term_send_btn.setEnabled(bool(serial))
+        term_running = self._adbspy_proc_running(self._adbspy_term_proc)
+        self._adbspy_term_interrupt_btn.setEnabled(bool(serial) and term_running)
+        self._adbspy_term_paste_btn.setEnabled(bool(serial))
+        self._adbspy_term_copy_btn.setEnabled(True)
         for button in (
             self._adbspy_upload_btn,
             self._adbspy_mkdir_btn,
@@ -2312,7 +2326,7 @@ class App(QMainWindow):
         self._adbspy_term_stop(silent=True)
         self._adbspy_file_cancel()
         self._adbspy_cmd_output.clear()
-        self._adbspy_term_output.clear()
+        self._adbspy_term_view.reset_session()
         self._adbspy_file_table.setRowCount(0)
         self._adbspy_path = "/sdcard"
         self._adbspy_path_ent.setText(self._adbspy_path)
@@ -2329,6 +2343,7 @@ class App(QMainWindow):
     def _adbspy_tab_changed(self, index: int) -> None:
         if index == self._adbspy_term_tab:
             self._adbspy_term_ensure()
+            self._adbspy_term_view.setFocus()
         elif index == self._adbspy_file_tab and self._adbspy_serial():
             self._adbspy_navigate(self._adbspy_path)
 
@@ -2390,13 +2405,6 @@ class App(QMainWindow):
             self._adbspy_cmd_output.appendPlainText(
                 f"[{label}启动失败: {proc.errorString()}]"
             )
-        elif proc is self._adbspy_term_proc:
-            self._adbspy_term_proc = None
-            self._adbspy_term_serial = ""
-            self._adbspy_term_status.setText("连接失败")
-            self._adbspy_term_output.appendPlainText(
-                f"[{label}启动失败: {proc.errorString()}]"
-            )
         elif proc is self._adbspy_file_proc:
             self._adbspy_file_proc = None
             self._adbspy_file_status.setText(
@@ -2407,67 +2415,87 @@ class App(QMainWindow):
 
     # -- interactive terminal --------------------------------------------
 
+    def _adbspy_term_shell_command(self) -> str:
+        rows, cols = self._adbspy_term_view.terminal_size()
+        rows = max(10, min(int(rows), 80))
+        cols = max(30, min(int(cols), 240))
+        return (
+            "export TERM=xterm-256color; "
+            f"stty rows {rows} cols {cols} 2>/dev/null; "
+            "exec /system/bin/sh -i"
+        )
+
     def _adbspy_term_ensure(self) -> None:
         serial = self._adbspy_serial()
         if not serial:
             self._adbspy_term_status.setText("未选择设备")
             return
-        proc = self._adbspy_term_proc
-        if self._adbspy_proc_running(proc) and self._adbspy_term_serial == serial:
+        session = self._adbspy_term_proc
+        if self._adbspy_proc_running(session) and self._adbspy_term_serial == serial:
             self._adbspy_term_status.setText(f"已连接 · {serial}")
             return
         self._adbspy_term_stop(silent=True)
-        self._adbspy_append(
-            self._adbspy_term_output,
-            f"\n[连接 {serial} · adb shell -t -t]\n",
-        )
-        proc = QProcess(self)
-        proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-        proc.readyReadStandardOutput.connect(
-            lambda: self._adbspy_append(self._adbspy_term_output, self._adbspy_read_proc(proc))
-        )
-        proc.started.connect(lambda: self._adbspy_term_started(proc))
-        proc.finished.connect(
-            lambda code, status: self._adbspy_term_done(proc, code, status)
-        )
-        proc.errorOccurred.connect(
-            lambda error: self._adbspy_process_error(proc, error, "交互式终端")
-        )
-        self._adbspy_term_proc = proc
+        self._adbspy_term_pending = b""
+        self._adbspy_term_view.reset_session()
+        session = AdbShellSession(self)
+        session.output.connect(self._adbspy_term_view.feed)
+        session.started.connect(lambda: self._adbspy_term_started(session))
+        session.finished.connect(lambda: self._adbspy_term_done(session))
+        session.failed.connect(lambda message: self._adbspy_term_failed(session, message))
+        self._adbspy_term_proc = session
         self._adbspy_term_serial = serial
         self._adbspy_term_status.setText("正在连接…")
-        proc.start(self._adbspy_adb_path(), ["-s", serial, "shell", "-t", "-t"])
+        rows, cols = self._adbspy_term_view.terminal_size()
+        session.start(serial, self._adbspy_term_shell_command(), rows, cols)
         self._adbspy_update()
 
-    def _adbspy_term_started(self, proc) -> None:
-        if proc is not self._adbspy_term_proc:
+    def _adbspy_term_started(self, session) -> None:
+        if session is not self._adbspy_term_proc:
             return
         self._adbspy_term_status.setText(f"已连接 · {self._adbspy_term_serial}")
+        pending, self._adbspy_term_pending = self._adbspy_term_pending, b""
+        if pending:
+            session.write(pending)
+        if self._adbspy_tabs.currentIndex() == self._adbspy_term_tab:
+            self._adbspy_term_view.setFocus()
+        self._adbspy_update()
 
-    def _adbspy_term_done(self, proc, code: int, status) -> None:
-        if proc is not self._adbspy_term_proc:
+    def _adbspy_term_done(self, session) -> None:
+        if session is not self._adbspy_term_proc:
             return
         self._adbspy_term_proc = None
         self._adbspy_term_serial = ""
+        self._adbspy_term_pending = b""
         self._adbspy_term_status.setText("已断开")
-        suffix = "崩溃" if status == QProcess.ExitStatus.CrashExit else "退出码"
-        self._adbspy_append(
-            self._adbspy_term_output, f"\n[连接结束，{suffix} {code}]\n"
+        self._adbspy_term_view.feed_text(tr("\r\n[连接结束]\r\n"))
+        session.deleteLater()
+        self._adbspy_update()
+
+    def _adbspy_term_failed(self, session, message: str) -> None:
+        if session is not self._adbspy_term_proc:
+            return
+        self._adbspy_term_proc = None
+        self._adbspy_term_serial = ""
+        self._adbspy_term_pending = b""
+        self._adbspy_term_status.setText("连接失败")
+        self._adbspy_term_view.feed_text(
+            tr("\r\n[交互式终端启动失败: ") + message + "]\r\n"
         )
+        session.deleteLater()
         self._adbspy_update()
 
     def _adbspy_term_stop(self, silent: bool = False) -> None:
-        proc = self._adbspy_term_proc
-        if proc is None:
+        session = self._adbspy_term_proc
+        self._adbspy_term_pending = b""
+        if session is None:
             self._adbspy_term_serial = ""
             return
         self._adbspy_term_proc = None
         self._adbspy_term_serial = ""
-        if self._adbspy_proc_running(proc):
-            proc.kill()
-            proc.waitForFinished(1000)
+        session.stop()
+        session.deleteLater()
         if not silent:
-            self._adbspy_append(self._adbspy_term_output, "\n[连接已断开]\n")
+            self._adbspy_term_view.feed_text(tr("\r\n[连接已断开]\r\n"))
             self._adbspy_term_status.setText("已断开")
         self._adbspy_update()
 
@@ -2475,21 +2503,37 @@ class App(QMainWindow):
         self._adbspy_term_stop(silent=True)
         self._adbspy_term_ensure()
 
-    def _adbspy_send_terminal(self) -> None:
-        command = self._adbspy_term_input.text()
-        if not command.strip():
+    def _adbspy_term_clear(self) -> None:
+        self._adbspy_term_view.clear_view()
+        self._adbspy_term_view.setFocus()
+
+    def _adbspy_term_write(self, data: bytes) -> None:
+        if not data:
             return
-        serial = self._adbspy_serial()
-        if not serial:
-            self._adbspy_term_output.appendPlainText("[未选择设备]")
-            return
-        if not self._adbspy_proc_running(self._adbspy_term_proc):
+        session = self._adbspy_term_proc
+        if session is None or not session.active:
+            if not self._adbspy_serial():
+                self._adbspy_term_status.setText("未选择设备")
+                return
             self._adbspy_term_ensure()
-        proc = self._adbspy_term_proc
-        if not self._adbspy_proc_running(proc):
+            session = self._adbspy_term_proc
+        if session is None:
             return
-        proc.write((command + "\n").encode("utf-8"))
-        self._adbspy_term_input.clear()
+        if not session.running:
+            self._adbspy_term_pending += bytes(data)
+            return
+        session.write(bytes(data))
+
+    def _adbspy_term_interrupt(self) -> None:
+        session = self._adbspy_term_proc
+        if self._adbspy_proc_running(session):
+            session.write(b"\x03")
+            self._adbspy_term_view.setFocus()
+
+    def _adbspy_term_resized(self, rows: int, cols: int) -> None:
+        session = self._adbspy_term_proc
+        if session is not None and session.running:
+            session.resize(rows, cols)
 
     # -- file manager ----------------------------------------------------
 

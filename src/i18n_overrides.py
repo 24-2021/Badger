@@ -98,6 +98,17 @@ OVERRIDES: dict[str, dict[str, str]] = {
         "失败: ": "Failed: ",
         "已保存到 ": "Saved to ",
         "已连接 · ": "Connected · ",
+        "直接输入命令 · Ctrl+Shift+C/V 复制粘贴 · Ctrl+C 中断 · Shift+PageUp/PageDown 回滚": (
+            "Type directly · Ctrl+Shift+C/V copy/paste · Ctrl+C interrupt"
+            " · Shift+PageUp/PageDown scrollback"
+        ),
+        "中断 ^C": "Interrupt ^C",
+        "粘贴": "Paste",
+        "复制": "Copy",
+        "\r\n[连接结束，": "\r\n[Connection closed, ",
+        "\r\n[连接结束]\r\n": "\r\n[Connection closed]\r\n",
+        "\r\n[连接已断开]\r\n": "\r\n[Disconnected]\r\n",
+        "\r\n[交互式终端启动失败: ": "\r\n[Interactive terminal failed to start: ",
         "已安装到": "Installed to ",
         "正在启动 ": "Starting ",
         "正在停止": "Stopping",
@@ -378,6 +389,17 @@ OVERRIDES: dict[str, dict[str, str]] = {
         "失败: ": "Ошибка: ",
         "已保存到 ": "Сохранено в ",
         "已连接 · ": "Подключено · ",
+        "直接输入命令 · Ctrl+Shift+C/V 复制粘贴 · Ctrl+C 中断 · Shift+PageUp/PageDown 回滚": (
+            "Ввод напрямую · Ctrl+Shift+C/V копировать/вставить · Ctrl+C прервать"
+            " · Shift+PageUp/PageDown прокрутка"
+        ),
+        "中断 ^C": "Прервать ^C",
+        "粘贴": "Вставить",
+        "复制": "Копировать",
+        "\r\n[连接结束，": "\r\n[Соединение закрыто, ",
+        "\r\n[连接结束]\r\n": "\r\n[Соединение закрыто]\r\n",
+        "\r\n[连接已断开]\r\n": "\r\n[Отключено]\r\n",
+        "\r\n[交互式终端启动失败: ": "\r\n[Не удалось запустить интерактивный терминал: ",
         "已安装到": "Установлено в ",
         "正在启动 ": "Запуск ",
         "正在停止": "Остановка",

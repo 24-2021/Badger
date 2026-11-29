@@ -421,7 +421,9 @@ sync with "Console", and switching devices rebuilds the terminal and directory v
 
 1. Select an online device in "Console"; opening "ADBSpy" synchronizes the device list automatically, or click "Refresh devices".
 2. "Command terminal" runs a one-shot `adb shell` command, streams its output and appends the exit code; a running command can be stopped.
-3. "Interactive terminal" uses `adb shell -t -t` to keep a PTY, preserving prompts and continuous output; it can reconnect after disconnecting.
+3. "Interactive terminal" opens a native PTY through adb server's `shell,v2,pty:` service and sends every keystroke immediately: arrows and history,
+   Tab completion, Ctrl+C/D/Z, paste and ANSI colors all work. It supports scrollback, mouse selection, `Ctrl+Shift+C/V` copy/paste and live PTY
+   resizing when the window changes; reconnect after a disconnect or `Ctrl+D`.
 4. "File manager" opens `/sdcard` by default and supports double-click navigation, path entry, parent, refresh, upload, download, mkdir, rename and delete;
    the table shows name, size, permissions and modification time.
 5. Delete runs `rm -rf` after confirmation and rejects protected root paths such as `/`, `/system` and `/data`. Closing the GUI terminates every command,
