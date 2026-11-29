@@ -16,7 +16,7 @@ from http.client import responses as HTTP_REASONS
 from typing import List
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import QStandardPaths, QTimer, Qt, QUrl
+from PySide6.QtCore import QEvent, QStandardPaths, QTimer, Qt, QUrl
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -713,6 +713,8 @@ class App(QMainWindow):
 
         self._captures: list[dict] = []
         self._api_session: AutomationSession | None = None
+        self._proxy_running = False
+        self._shutdown_done = False
         self._capture_selected = -1
         self._crypto_events: list[dict] = []
         self._crypto_cache: dict[int, str] = {}
@@ -795,9 +797,6 @@ class App(QMainWindow):
         title_box.addWidget(self._page_sub)
         header_lay.addLayout(title_box)
         header_lay.addStretch()
-        self._header_badge = QLabel("Frida + ADB")
-        self._header_badge.setProperty("class", "badge")
-        header_lay.addWidget(self._header_badge)
         right_lay.addWidget(header)
 
         line = QFrame()
@@ -1340,13 +1339,17 @@ class App(QMainWindow):
         self._hook_table.verticalHeader().setDefaultSectionSize(30)
         header = self._hook_table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        self._hook_table.setColumnWidth(0, 46)
+        self._hook_table.setColumnWidth(0, 64)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         self._hook_table.itemChanged.connect(self._hook_item_changed)
         self._hook_table.itemDoubleClicked.connect(self._edit_hook_row)
+        # The native check indicator only reacts inside its tiny rect, so a
+        # click elsewhere in the "自动" cell felt dead.  Handle the whole cell
+        # ourselves and swallow the mouse events to avoid a double toggle.
+        self._hook_table.viewport().installEventFilter(self)
         card_lay.addWidget(self._hook_table, 1)
 
         bottom = QHBoxLayout()
@@ -1442,8 +1445,9 @@ class App(QMainWindow):
         self._proxy_port.setText(str(self._cfg.get("proxy_port", 8899)))
         self._proxy_port.setMaximumWidth(64)
         bar_lay.addWidget(self._proxy_port)
-        bar_lay.addWidget(make_button("开始代理", self._proxy_start, cls="primary"))
-        bar_lay.addWidget(make_button("停止代理", self._proxy_stop))
+        self._btn_proxy_toggle = make_button("开始代理", self._toggle_proxy, cls="primary")
+        self._btn_proxy_toggle.setToolTip("启动本地 MITM 代理并设置设备全局代理")
+        bar_lay.addWidget(self._btn_proxy_toggle)
         bar_lay.addWidget(make_button("接口", self._show_proxy_endpoints))
         bar_lay.addWidget(make_button("导出 HAR", self._export_proxy_har))
         self._proxy_state = make_label("代理: 未运行", cls="muted")
@@ -3596,6 +3600,7 @@ class App(QMainWindow):
             )
         if hasattr(self, "_proxy_bypass"):
             self._proxy_bypass.setEnabled(not active and "proxy_start" not in busy)
+        self._sync_proxy_button()
         if hasattr(self, "_upstream_proxy_enabled"):
             upstream_editable = not active and not proxy_busy
             self._upstream_proxy_enabled.setEnabled(upstream_editable)
@@ -3661,11 +3666,16 @@ class App(QMainWindow):
             row = self._hook_table.rowCount()
             self._hook_table.insertRow(row)
             auto_item = QTableWidgetItem()
-            auto_item.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+            auto_item.setFlags(
+                Qt.ItemFlag.ItemIsUserCheckable
+                | Qt.ItemFlag.ItemIsEnabled
+                | Qt.ItemFlag.ItemIsSelectable
+            )
             auto_item.setCheckState(
                 Qt.CheckState.Checked if hook.filename in self._auto_hooks else Qt.CheckState.Unchecked
             )
             auto_item.setData(Qt.ItemDataRole.UserRole, hook.filename)
+            auto_item.setToolTip("点击“自动”列任意位置切换；空格键也可切换")
             self._hook_table.setItem(row, 0, auto_item)
             name_item = QTableWidgetItem(hook.filename)
             name_item.setData(Qt.ItemDataRole.UserRole, hook.filename)
@@ -3682,6 +3692,28 @@ class App(QMainWindow):
             self._hook_rows[hook.filename] = (auto_item, status_item)
         self._hook_summary.setText(f"{len(self._hooks)} 个脚本 · 自动 {len(self._auto_hooks)} 个")
         self._rebuilding_hooks = False
+
+    def eventFilter(self, watched, event) -> bool:
+        table = getattr(self, "_hook_table", None)
+        if table is not None and watched is table.viewport():
+            etype = event.type()
+            if etype == QEvent.Type.MouseButtonPress:
+                if event.button() == Qt.MouseButton.LeftButton:
+                    index = table.indexAt(event.position().toPoint())
+                    if index.isValid() and index.column() == 0:
+                        item = table.item(index.row(), 0)
+                        if item is not None:
+                            self._toggle_hook_auto(item)
+                        return True
+            elif etype in (QEvent.Type.MouseButtonRelease, QEvent.Type.MouseButtonDblClick):
+                index = table.indexAt(event.position().toPoint())
+                if index.isValid() and index.column() == 0:
+                    return True
+        return super().eventFilter(watched, event)
+
+    def _toggle_hook_auto(self, item: QTableWidgetItem) -> None:
+        checked = item.checkState() == Qt.CheckState.Checked
+        item.setCheckState(Qt.CheckState.Unchecked if checked else Qt.CheckState.Checked)
 
     def _hook_item_changed(self, item: QTableWidgetItem) -> None:
         if self._rebuilding_hooks or item.column() != 0:
@@ -4391,6 +4423,39 @@ class App(QMainWindow):
         self._save_cfg()
         self._sync_upstream_proxy_state()
 
+    def _toggle_proxy(self) -> None:
+        if self._proxy_running:
+            self._proxy_stop()
+        else:
+            self._proxy_start()
+
+    def _sync_proxy_button(self) -> None:
+        button = getattr(self, "_btn_proxy_toggle", None)
+        if button is None:
+            return
+        if "proxy_start" in self._busy:
+            text, cls, enabled = "启动中…", "primary", False
+            tip = "正在启动代理…"
+        elif "proxy_stop" in self._busy:
+            text, cls, enabled = "停止中…", "danger", False
+            tip = "正在停止代理并清理设备代理…"
+        elif self._proxy_running:
+            text, cls, enabled = "停止代理", "danger", True
+            tip = "停止代理，清除设备全局代理与 adb reverse"
+        else:
+            text, cls, enabled = "开始代理", "primary", True
+            tip = "启动本地 MITM 代理并设置设备全局代理"
+        if button.text() != text:
+            button.setText(text)
+        if button.property("class") != cls:
+            button.setProperty("class", cls)
+            # Dynamic properties are not re-evaluated until the style is
+            # repolished; without this the button keeps its old color.
+            button.style().unpolish(button)
+            button.style().polish(button)
+        button.setEnabled(enabled)
+        button.setToolTip(tip)
+
     def _proxy_start(self) -> None:
         try:
             port = int(self._proxy_port.text().strip() or "8899")
@@ -4441,6 +4506,11 @@ class App(QMainWindow):
         def job() -> None:
             session = self._proxy_worker_session()
             if session is None:
+                self._q.put({
+                    "kind": "error",
+                    "scope": "proxy_start",
+                    "message": "请先连接在线设备再启动代理。",
+                })
                 return
             result = session.proxy_start(
                 port=port,
@@ -4453,11 +4523,14 @@ class App(QMainWindow):
             )
             self._q.put({"kind": "proxy_result", "scope": "proxy_start", "result": result})
 
+        self._proxy_state.setText("代理: 启动中…")
         self._submit("proxy_start", job)
 
     def _proxy_stop(self) -> None:
         session = self._api_session
         if session is None:
+            self._proxy_running = False
+            self._sync_proxy_button()
             self._log_add("warning", "代理未运行。", "API")
             return
 
@@ -4465,6 +4538,7 @@ class App(QMainWindow):
             result = session.proxy_stop()
             self._q.put({"kind": "proxy_result", "scope": "proxy_stop", "result": result})
 
+        self._proxy_state.setText("代理: 停止中…")
         self._submit("proxy_stop", job)
 
     def _show_proxy_endpoints(self) -> None:
@@ -4511,6 +4585,8 @@ class App(QMainWindow):
     def _on_proxy_result(self, event: dict) -> None:
         scope = event.get("scope", "")
         result = event.get("result", {})
+        self._proxy_running = bool(result.get("active")) if scope == "proxy_start" else False
+        self._sync_proxy_button()
         if scope == "proxy_start":
             ca = result.get("ca", {})
             state = "已运行" if result.get("active") else "未运行"
@@ -5434,7 +5510,10 @@ class App(QMainWindow):
         elif scope == "auto_connect":
             self._log_add("error", f"adb connect 失败: {message}", "模拟器")
         elif scope in ("proxy_start", "proxy_stop"):
+            if scope == "proxy_start":
+                self._proxy_running = False
             self._proxy_state.setText("代理: 失败")
+            self._sync_proxy_button()
             self._log_add("error", message, "API")
         else:
             self._log_add("error", message, scope or "Badger")
@@ -5442,8 +5521,16 @@ class App(QMainWindow):
         if tb:
             self._log_add("debug", tb, "Traceback")
 
-    def closeEvent(self, event) -> None:
-        self._save_cfg()
+    def _shutdown_cleanup(self) -> None:
+        """Stop proxy/debugging once, synchronously, before the window dies.
+
+        Closing the GUI must leave the device without the global HTTP proxy
+        and without an adb reverse tunnel; otherwise the next launch silently
+        inherits a dead proxy and every app request fails.
+        """
+        if self._shutdown_done:
+            return
+        self._shutdown_done = True
         for name in ("_timer", "_device_timer"):
             timer = getattr(self, name, None)
             if timer is not None:
@@ -5459,13 +5546,23 @@ class App(QMainWindow):
             self._stop_mcp_http(silent=True)
         except Exception:
             pass
-        try:
-            if self._api_session is not None:
-                self._api_session.proxy_stop()
-        except Exception:
-            pass
+        session = self._api_session
+        if session is not None:
+            try:
+                session.proxy_stop()
+            except Exception:
+                pass
+            try:
+                session.close()
+            except Exception:
+                pass
         try:
             self._frida.stop()
         except Exception:
             pass
+        self._proxy_running = False
+
+    def closeEvent(self, event) -> None:
+        self._save_cfg()
+        self._shutdown_cleanup()
         event.accept()

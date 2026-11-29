@@ -95,11 +95,6 @@ def build_qss(theme: str) -> str:
     QLabel[class='accent'] {{ color: {c['accent_text']}; }}
     QLabel[class='warning'] {{ color: {c['warning']}; }}
     QLabel[class='error'] {{ color: {c['error']}; }}
-    QLabel[class='badge'] {{
-        background: {c['input']}; border: 1px solid {c['border']}; border-radius: 4px;
-        color: {c['text2']}; padding: 1px 6px; font-size: {small}pt;
-    }}
-
     QPushButton {{
         background: {c['input']}; border: 1px solid {c['border2']}; border-radius: 5px;
         color: {c['text1']}; padding: 5px 12px; min-height: 18px;

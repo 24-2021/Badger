@@ -10,6 +10,8 @@ import pytest
 
 pytest.importorskip("PySide6")
 
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import gui  # noqa: E402
@@ -23,6 +25,9 @@ def test_main_window_builds_all_pages(monkeypatch, tmp_path):
     window = gui.App()
     try:
         assert window.windowTitle().startswith("Badger")
+        assert not any(
+            label.text() == "Frida + ADB" for label in window.findChildren(gui.QLabel)
+        )
         assert window._stack.count() == len(gui.MENU) == 11
         for key, _symbol, _label in gui.MENU:
             window._show(key)
@@ -575,6 +580,113 @@ def test_mcp_log_page_has_its_own_nav_entry_after_run_logs(monkeypatch, tmp_path
         assert window._mcp_console.isVisibleTo(page)
         # The MCP card on the AI page no longer hosts the log view.
         assert page is not window._auto_tools.parentWidget()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_capture_proxy_button_switches_to_red_stop(monkeypatch, tmp_path):
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / "gui_config.json"))
+    monkeypatch.setattr(gui.App, "_refresh_devices", lambda self, persist=True: None)
+    app = QApplication.instance() or QApplication([])
+    window = gui.App()
+    try:
+        window._device_timer.stop()
+        window._show("capture")
+        button = window._btn_proxy_toggle
+        assert button.text() == "开始代理"
+        assert button.property("class") == "primary"
+
+        window._on_proxy_result(
+            {
+                "scope": "proxy_start",
+                "result": {
+                    "active": True,
+                    "ca": {},
+                    "proxy": {"address": "127.0.0.1:8899", "upstream_proxy": {}},
+                },
+            }
+        )
+        assert window._proxy_running is True
+        assert button.text() == "停止代理"
+        assert button.property("class") == "danger"
+
+        calls = []
+        monkeypatch.setattr(window, "_proxy_stop", lambda: calls.append("stop"))
+        button.click()
+        assert calls == ["stop"]
+
+        window._on_proxy_result({"scope": "proxy_stop", "result": {"active": False, "ca": {}}})
+        assert window._proxy_running is False
+        assert button.text() == "开始代理"
+        assert button.property("class") == "primary"
+
+        monkeypatch.setattr(window, "_proxy_start", lambda: calls.append("start"))
+        button.click()
+        assert calls == ["stop", "start"]
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_close_stops_proxy_and_debugging(monkeypatch, tmp_path):
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / "gui_config.json"))
+    monkeypatch.setattr(gui.App, "_refresh_devices", lambda self, persist=True: None)
+    app = QApplication.instance() or QApplication([])
+    window = gui.App()
+    window._device_timer.stop()
+    calls = []
+
+    class FakeSession:
+        def proxy_stop(self):
+            calls.append("proxy_stop")
+            raise RuntimeError("device already gone")
+
+        def close(self):
+            calls.append("session_close")
+
+    monkeypatch.setattr(window._frida, "stop", lambda: calls.append("frida_stop"))
+    window._api_session = FakeSession()
+    window._proxy_running = True
+    window.close()
+    app.processEvents()
+    assert calls == ["proxy_stop", "session_close", "frida_stop"]
+    assert window._proxy_running is False
+    assert window._shutdown_done is True
+
+
+def test_hook_auto_cell_toggles_from_any_point(monkeypatch, tmp_path):
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / "gui_config.json"))
+    monkeypatch.setattr(gui.App, "_refresh_devices", lambda self, persist=True: None)
+    app = QApplication.instance() or QApplication([])
+    window = gui.App()
+    try:
+        window._device_timer.stop()
+        window._show("hook")
+        window._set_all_auto(False)
+        item = window._hook_table.item(0, 0)
+        name = item.data(gui.Qt.ItemDataRole.UserRole)
+        rect = window._hook_table.visualItemRect(item)
+
+        QTest.mouseClick(
+            window._hook_table.viewport(),
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+            rect.center(),
+        )
+        app.processEvents()
+        assert item.checkState() == Qt.CheckState.Checked
+        assert name in window._auto_hooks
+
+        QTest.mouseClick(
+            window._hook_table.viewport(),
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+            rect.center(),
+        )
+        app.processEvents()
+        assert item.checkState() == Qt.CheckState.Unchecked
+        assert name not in window._auto_hooks
     finally:
         window.close()
         app.processEvents()
