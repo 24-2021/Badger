@@ -22,6 +22,11 @@ _BUILTINS: Dict[str, Dict[str, str]] = {
         "category": "反检测",
         "description": "伪装 Build/SystemProperties/电话标识，隐藏模拟器文件与包（Java + native）",
     },
+    "emulator_abi.js": {
+        "title": "模拟器 ABI 兼容（SecNeo）",
+        "category": "反检测",
+        "description": "伪装 /proc/self/exe 为 AArch64，让只带 arm64 库的加固壳在 x86_64 模拟器加载 DexHelper",
+    },
     "root_bypass.js": {
         "title": "Root 检测绕过",
         "category": "反检测",

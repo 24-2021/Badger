@@ -1373,6 +1373,11 @@ class App(QMainWindow):
         row4.addSpacing(12)
         self._auto_hint = make_label("自动注入: 0 个脚本", cls="muted")
         row4.addWidget(self._auto_hint)
+        self._btn_pick_hooks = make_button("选择注入脚本", self._open_hook_picker)
+        self._btn_pick_hooks.setToolTip(
+            "跳转到 Hook 脚本页；模拟器启动闪退时优先查看「模拟器 ABI 兼容（SecNeo）」"
+        )
+        row4.addWidget(self._btn_pick_hooks)
         row4.addStretch()
         self._btn_start = make_button("▶  启动调试", self._start_session, cls="primary")
         self._btn_start.setFont(ui_font(1, QFont.Weight.DemiBold))
@@ -4160,6 +4165,33 @@ class App(QMainWindow):
             return ""
         item = self._hook_table.item(row, 1)
         return item.data(Qt.ItemDataRole.UserRole) if item else ""
+
+    def _open_hook_picker(self) -> None:
+        self._show("hook")
+        preferred = (
+            "emulator_abi.js",
+            "anti_emulator.js",
+            "universal_ssl_bypass.js",
+        )
+        for name in preferred:
+            if self._select_hook_row(name):
+                return
+        self._log_add("warning", "Hook 脚本列表为空，请先刷新或添加脚本。", "Hook")
+
+    def _select_hook_row(self, name: str) -> bool:
+        if not hasattr(self, "_hook_table") or not name:
+            return False
+        for row in range(self._hook_table.rowCount()):
+            item = self._hook_table.item(row, 1)
+            if item is not None and item.data(Qt.ItemDataRole.UserRole) == name:
+                self._hook_table.selectRow(row)
+                self._hook_table.scrollToItem(
+                    item, QAbstractItemView.ScrollHint.PositionAtCenter
+                )
+                self._hook_table.setFocus()
+                self._log_add("info", f"已定位 Hook 脚本: {name}", "Hook")
+                return True
+        return False
 
     def _find_hook(self, name: str):
         for hook in self._hooks:

@@ -1335,6 +1335,25 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="HOST:PORT",
         help="serve Streamable HTTP + SSE instead of stdio (default 127.0.0.1:8765)",
     )
+    parser.add_argument(
+        "--cli",
+        action="store_true",
+        help="interactive terminal client for MCP tools (no Qt, Linux friendly)",
+    )
+    parser.add_argument(
+        "--url",
+        default="",
+        help="with --cli/--tool, call a running MCP HTTP server instead of a local session",
+    )
+    parser.add_argument("--tool", default="", help="call one MCP tool and exit")
+    parser.add_argument(
+        "--args",
+        default="{}",
+        help="JSON object for --tool, or @file containing one (default {})",
+    )
+    parser.add_argument("--doctor", action="store_true", help="print CLI diagnostics and exit")
+    parser.add_argument("--list-tools", action="store_true", help="list MCP tools and exit")
+    parser.add_argument("--json", action="store_true", help="compact single-line JSON output")
     parser.add_argument("--version", action="version", version=f"Badger MCP {VERSION}")
     return parser
 
@@ -1353,6 +1372,28 @@ def _configure_stdio() -> None:
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.cli or args.url or args.tool or args.doctor or args.list_tools:
+        from src.mcp_cli import main as cli_main
+
+        cli_argv: List[str] = []
+        for flag, value in (
+            ("--adb", args.adb),
+            ("--serial", args.serial),
+            ("--emulator", args.emulator),
+            ("--url", args.url),
+            ("--tool", args.tool),
+            ("--args", args.args),
+        ):
+            if value:
+                cli_argv.extend([flag, value])
+        for flag, enabled in (
+            ("--doctor", args.doctor),
+            ("--list-tools", args.list_tools),
+            ("--json", args.json),
+        ):
+            if enabled:
+                cli_argv.append(flag)
+        return cli_main(cli_argv)
     _configure_stdio()
     session = AutomationSession(adb_path=args.adb, serial=args.serial, on_event=lambda event: None)
     if args.emulator:

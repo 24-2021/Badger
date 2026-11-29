@@ -18,7 +18,17 @@ def _setup_android_main(argv: list[str]) -> int:
     return setup_main(argv)
 
 
+def _cli_main(argv: list[str]) -> int:
+    from src.app_paths import ensure_runtime_assets
+    from src.mcp_cli import main as cli_main
+
+    ensure_runtime_assets()
+    return cli_main(argv)
+
+
 def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] == "--cli":
+        return _cli_main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "--mcp":
         return _mcp_main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "--setup-android":

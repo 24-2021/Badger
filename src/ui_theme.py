@@ -83,7 +83,7 @@ def build_qss(theme: str) -> str:
     QFrame[class='sb_item'][active='true'] QLabel[class='sb_name'],
     QFrame[class='sb_item'][active='true'] QLabel[class='sb_icon'] {{ color: {c['accent_text']}; }}
 
-    QWidget#header {{ background: {c['bg']}; }}
+    QWidget#header {{ background: {c['card']}; }}
     QLabel#page_title {{ font-size: {_UI_SIZE + 7}pt; font-weight: 600; color: {c['text1']}; }}
     QLabel#page_sub {{ color: {c['text3']}; font-size: {small}pt; }}
     QFrame#hline {{ background: {c['border']}; border: none; }}

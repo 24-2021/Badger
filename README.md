@@ -11,7 +11,7 @@
 - **控制台**：ADB 路径自动检测/手填、主动连接 ADB（主机:端口）、设备列表、Frida 连接、Spawn/Attach 会话、PID 与前台 Activity、frida-server 状态与一键部署。
 - **证书安装**：导入 Burp/Yakit 的 PEM/CRT/CER/DER，安装到 Android 系统信任库；无 root 回退用户库。侧边栏独立页面，控制台也保留快捷按钮。
 - **应用管理**：第三方/系统应用列表、版本、首次安装/最近更新时间、APK 路径、筛选、启动、强制停止、填入目标、复制包名；点击表头可按包名、版本号、类型、安装/更新时间或路径排序。
-- **Hook 脚本**：15 个内置 Frida 脚本，按 TLS / 反检测 / 网络 / 数据 / 组件 / 逆向分类；支持全选/全不选自动注入、即时注入、卸载、编辑。
+- **Hook 脚本**：16 个内置 Frida 脚本，按 TLS / 反检测 / 网络 / 数据 / 组件 / 逆向分类；支持全选/全不选自动注入、即时注入、卸载、编辑。
 - **脚本编辑器**：内置与自定义脚本编辑、新建、保存、另存为、Ctrl+S、运行到当前会话。
 - **API 捕获**：OkHttp 请求/响应完整捕获；HttpURLConnection 记录 URL/状态；表格 + Burp 风格请求/响应包、字段详情、cURL 复制、JSON 导出；选中记录后可打开「解密 / 解码」。
 - **解密 / 解码**：自动识别 Base64/hex/URL/gzip/zlib/JWT 与 JSON/表单高熵字段，递归解码；支持 AES、DES/3DES、RC4、XOR、RSA 的加解密，支持手动密钥/IV 或从 `crypto_trace.js` 事件一键填入，结果可复制/保存为文本、hex 或 Base64。
@@ -49,7 +49,7 @@ SHA256: 43f2e0c7dc9c1fb0d754608022da2b2b485ce8354c358a7b6fd6f586a8b67276
 ```
 
 - 双击运行，无需 Python。首次启动会在 exe 同目录生成 `hook_scripts/`、`platform-tools/`、`analysis/` 与 `gui_config.json`；不会覆盖已有 Hook 或配置。
-- 已内置 15 个 Hook、Windows adb 与 frida-server 16.5.6（x86_64 / arm64），目标设备部署时不需要本机 Python。
+- 已内置 16 个 Hook、Windows adb 与 frida-server 16.5.6（x86_64 / arm64），目标设备部署时不需要本机 Python。
 - JADX/JRE 体积较大，未内置；仍可在 GUI 内一键下载到 exe 同目录的 `tools/`。
 - exe 直接支持 MCP：`Badger.exe --mcp`；GUI 的「AI 自动化 / MCP」页会显示基于当前 exe 的客户端配置。
 - exe 也支持无界面安装 Android 环境：`Badger.exe --setup-android`（可加 `--check`、`--api 34`、`--proxy`、`--region CN`）；安装到 exe 同目录的 `android-sdk/`、`android-avd/`，与 GUI 的「安装本地 AVD」是同一实现。
@@ -209,7 +209,7 @@ python main.py
 启动后按下面的顺序操作即可完成一次完整的调试/取证。
 
 > 截图来自实际运行的 GUI：设备 `emulator-5554`（SM-A5360 / Android 15 / x86_64），演示应用
-> `com.termux`。设备、应用列表、15 个 Hook 脚本、注入状态和界面控件为实际状态；为便于展示，
+> `com.termux`。设备、应用列表、16 个 Hook 脚本、注入状态和界面控件为实际状态；为便于展示，
 > 「API 捕获」的 3 条记录与「APK 分析」的 14 条命中是整理后的演示数据。包名、PID、URL 和扫描
 > 结果会随环境变化。
 
@@ -247,7 +247,7 @@ python main.py
 
 ![Hook 脚本与自动注入](docs/screenshots/03-hooks.png)
 
-1. 进入「Hook 脚本」，共 15 个内置脚本，按 TLS、反检测、网络、数据、组件、逆向分类。
+1. 进入「Hook 脚本」，共 16 个内置脚本，按 TLS、反检测、网络、数据、组件、逆向分类。
 2. 抓 API 的最小组合是 `http_trace.js` + `universal_ssl_bypass.js`；需要看本地存储时再加
    `sharedprefs_trace.js`、`sqlite_trace.js` 或 `java_file_io.js`。
 3. 勾选「自动」列，脚本会在下一次启动会话时加载；也可以点「全选」/「全不选」批量切换
@@ -280,7 +280,7 @@ python main.py
 Java 桥栈。会话建立后手动注入第二个脚本时，程序先卸载旧脚本再按新集合重建；单脚本会话也会
 迁移到合并运行时。取消某个脚本或单独重载时，同样重建该运行时，而不是再附加一个 Frida 脚本。
 
-> `03-hooks.png` 展示的是注入前状态（`15 个脚本 · 自动 2 个`，状态「未注入」）。图中的
+> `03-hooks.png` 展示的是注入前状态（状态「未注入」；脚本数随内置脚本更新变化）。图中的
 > 自动项是本次演示脱壳临时勾选的 `dex_dump.js` 与 `obfuscation_trace.js`；日常分析不要
 > 默认开启这两个脚本。
 
@@ -352,7 +352,7 @@ Java 桥栈。会话建立后手动注入第二个脚本时，程序先卸载旧
 ![MCP HTTP 服务与自检](docs/screenshots/07-mcp.png)
 
 1. 进入「AI 自动化」页。「MCP 自检」会真实启动 `mcp_server.py` stdio 子进程，完成
-   `initialize` + `tools/list`，确认协议版本和 55 个工具。
+   `initialize` + `tools/list`，确认协议版本和 59 个工具。
 2. 需要让 Cursor、Cline 等客户端共享同一个服务时，点击「一键启动 MCP」；GUI 会优先在
    `127.0.0.1:8765` 起 HTTP 服务，端口被占用时自动顺延。截图展示的是默认 `8765`；配置和
    调用必须以状态栏/复制出的实际 URL 为准。
@@ -636,6 +636,44 @@ Badger MCP 1.3.4
 `.venv` 的**绝对路径**，不要依赖系统 `python`、`py` 或 `PATH`。Windows 路径建议用正斜杠
 `C:/path/to/Badger/...`；JSON 字符串内不要再给路径加引号。
 
+### Linux 服务端 CLI 排查
+
+`main.py --cli` 不导入 Qt/PySide6，适合在无桌面的 Linux 服务器上排查 MCP 部署。
+它直接调用与 JSON-RPC 相同的工具处理器，不需要 AI 客户端。
+
+```bash
+# 环境诊断：Python、adb、AVD、Frida、Hook/分析目录读写权限
+python3 main.py --cli --doctor
+
+# 查看全部工具，或按名称/说明过滤
+python3 main.py --cli --list-tools
+python3 main.py --cli --list-tools adb
+
+# 调用单个工具，参数为 JSON；--json 输出单行，便于 jq
+python3 main.py --cli --tool system_status --json
+python3 main.py --cli --tool adb_shell \
+  --args '{"command":"getprop ro.product.cpu.abilist"}'
+
+# 交互模式：help、tools、call、doctor、json on|off、quit
+python3 main.py --cli
+```
+
+如果 MCP 服务已经常驻，CLI 可连接该服务，避免两个进程同时占用 adb/Frida 会话：
+
+```bash
+bash ./start_mcp.sh --http 127.0.0.1:8765     # 终端 1
+python3 main.py --cli --url http://127.0.0.1:8765/mcp --doctor
+python3 main.py --cli --url http://127.0.0.1:8765/mcp --tool system_status --json
+```
+
+`--url` 只发 JSON-RPC 到 `/mcp`，`--doctor` 额外读取 `/health`，返回远端服务的
+`system_status`。`start_mcp.sh` 本身也接受同一组选项，例如
+`bash ./start_mcp.sh --cli --doctor`。管道输入同样可用：
+
+```bash
+printf 'call system_status\nquit\n' | python3 main.py --cli --url http://127.0.0.1:8765/mcp
+```
+
 ### Claude Desktop 配置
 
 先完全退出 Claude Desktop（包括托盘进程），再编辑：
@@ -662,7 +700,7 @@ macOS 把 `command` 改为项目内的 `.../.venv/bin/python`，其余结构相�
 自身已固定 UTF-8。
 
 保存后从开始菜单/托盘彻底重启 Claude Desktop，再在对话工具列表里确认出现 `Badger`
-和 55 个工具。GUI「AI 自动化」页的「复制客户端配置」生成的 JSON 与本例结构一致，可直接
+和 59 个工具。GUI「AI 自动化」页的「复制客户端配置」生成的 JSON 与本例结构一致，可直接
 替换其中的绝对路径使用。
 
 ### Cursor 配置
@@ -1013,6 +1051,7 @@ MCP 调用示例：
 |---|---|
 | `universal_ssl_bypass.js` | TrustManager / OkHttp CertificatePinner / HostnameVerifier / WebView SSL 错误 / OpenSSL 校验绕过 |
 | `anti_emulator.js` | Build/SystemProperties/电话标识伪装，模拟器文件与包隐藏（含 native 属性） |
+| `emulator_abi.js` | 把 `/proc/self/exe` 首读的 `e_machine` 伪装为 AArch64，并把 `DexHelper-x86*` 路径改写为 `DexHelper`；用于只带 arm64 库的 SecNeo 壳在 x86_64 模拟器上选对 ABI |
 | `root_bypass.js` | su/Magisk/KernelSU 路径与包隐藏、Build 属性伪装、root 命令拦截 |
 | `anti_debug.js` | `isDebuggerConnected` / `waitForDebugger` / 调试属性 |
 | `http_trace.js` | OkHttp 完整请求响应；HttpURLConnection 记录 URL、状态码与请求/响应头 |
@@ -1029,7 +1068,7 @@ MCP 调用示例：
 
 脚本的 `send({type: ...})` 消息会进入运行日志或 API 捕获。自定义脚本放入 `hook_scripts/` 即会自动出现在列表；`hook_generate` 生成的脚本放在 `hook_scripts/generated/`，在列表中显示为 `generated/<文件名>`，不会被内置脚本覆盖，也默认不提交到仓库。
 
-反模拟器/Root 脚本只处理设备本地检测，无法绕过服务端 Play Integrity / SafetyNet 判定；模拟器上伪装 `Build` 不等于可运行 ARM 原生库，ABI 字段刻意未改。
+反模拟器/Root 脚本只处理设备本地检测，无法绕过服务端 Play Integrity / SafetyNet 判定；模拟器上伪装 `Build` 不等于可运行 ARM 原生库，ABI 字段刻意未改。`emulator_abi.js` 只修正壳的 ABI 选择：它能消除 `library "libDexHelper-x86.so" not found`，但不会把 ARM 指令变成可执行代码。若加固壳自身在 `libndk_translation` 下崩溃（例如 arm64 `libDexHelper.so` 内的 JNI/异常处理），仍应换 arm64 真机或 arm64 系统镜像，脚本日志会给出 `/proc/self/exe e_machine` 改写结果作为判断依据。
 
 运行时脱壳只导出内存里结构完整的 DEX：外壳把多个 DEX 拆散、加密后延迟解密、或使用 VMP/Native 自解密时，可能只能拿到部分代码，甚至什么都拿不到。`obfuscation_trace.js` 只提供定位线索，不做控制流还原。两者都不要默认自动注入。
 
@@ -1072,7 +1111,7 @@ analysis/<package>/
 └── report.html          # 可浏览报告
 
 hook_scripts/
-├── *.js                 # 15 个内置脚本
+├── *.js                 # 16 个内置脚本
 └── generated/           # hook_generate 输出（默认 gitignore）
     └── gen_<package>_<topic>.js
 ```
@@ -1105,6 +1144,7 @@ Badger/
 │   ├── emulator.py      # AVD 与第三方模拟器
 │   ├── mumu.py          # MuMu 15 CLI、动态 ADB 端口、连接
 │   ├── mcp_server.py    # 59 个 MCP 工具、stdio 与 HTTP/SSE
+│   ├── mcp_cli.py       # 无 Qt 的终端客户端：本地/--url 远程诊断与工具调用
 │   ├── mcp_log.py       # MCP 活动日志：行格式、级别映射、analysis/mcp.log 落盘与轮转
 │   ├── frida_manager.py # Frida 会话/脚本生命周期
 │   ├── hook_catalog.py  # Hook 脚本元数据
