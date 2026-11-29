@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import queue
+import shlex
 import socket
 import subprocess
 import sys
@@ -16,8 +18,17 @@ from http.client import responses as HTTP_REASONS
 from typing import List
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import QEvent, QStandardPaths, QTimer, Qt, QUrl
-from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, QProcess, QStandardPaths, QTimer, Qt, QUrl
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QDesktopServices,
+    QFont,
+    QIcon,
+    QKeySequence,
+    QShortcut,
+    QTextCursor,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -37,6 +48,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -44,7 +56,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.adb import Adb, AdbError, PackageInfo, find_adb, valid_package
-from src.adbspy import AdbSpyError, AdbSpyServer
+from src.adbspy import AdbSpyError, parse_ls, remote_path
 from src.android_setup import main as run_android_setup
 from src.android_setup import set_log_sink as set_android_setup_log
 from src.app_paths import APP_DIR, RESOURCE_DIR, app_path, ensure_runtime_assets
@@ -1041,7 +1053,12 @@ class App(QMainWindow):
         self._last_cleaned_emulators = ()
         self._emulator_log_path = os.path.join(ANALYSIS_DIR, "emulator.log")
         self._mcp_proc = None
-        self._adbspy = None
+        self._adbspy_cmd_proc = None
+        self._adbspy_term_proc = None
+        self._adbspy_file_proc = None
+        self._adbspy_path = "/sdcard"
+        self._adbspy_active_serial = ""
+        self._adbspy_term_serial = ""
         self._mcp_http_url = ""
         self._mcp_log_path = os.path.join(ANALYSIS_DIR, "mcp_server.log")
         self._mcp_activity_path = mcp_log_path()
@@ -1281,7 +1298,7 @@ class App(QMainWindow):
             "hook": ("Hook 脚本", "选择脚本注入，或设置启动时自动注入"),
             "editor": ("脚本编辑器", "编写并即时运行自定义 Frida JavaScript"),
             "capture": ("API 捕获", "查看 OkHttp / HttpURLConnection 请求与响应"),
-            "adbspy": ("ADBSpy", "独立设备 Web 控制台：Shell、终端、文件、截屏与信息查看"),
+            "adbspy": ("ADBSpy", "本机 adb 直连：命令终端、交互式终端与文件管理"),
             "analysis": ("APK 分析", "拉取 APK、jadx 反编译、敏感信息扫描"),
             "auto": ("AI 自动化", "MCP 工具服务、AVD 模拟器与应用安装"),
             "logcat": ("Logcat", "按 PID / Tag / 级别过滤系统日志"),
@@ -1293,6 +1310,8 @@ class App(QMainWindow):
         self._page_sub.setText(subtitle)
         self._page_id = page_id
         if page_id == "adbspy":
+            self._adbspy_sync_devices()
+            self._adbspy_tab_changed(self._adbspy_tabs.currentIndex())
             self._adbspy_update()
 
     # ──────────────────────────────────────────────────────────────
@@ -1937,7 +1956,7 @@ class App(QMainWindow):
         self._page_map["capture"] = self._stack.count() - 1
 
     # ──────────────────────────────────────────────────────────────
-    # ADBSpy web console
+    # ADBSpy native console
     # ──────────────────────────────────────────────────────────────
 
     def _build_adbspy(self) -> None:
@@ -1952,132 +1971,749 @@ class App(QMainWindow):
         card_lay.setSpacing(8)
         head = QHBoxLayout()
         head.setSpacing(8)
-        head.addWidget(make_label("ADBSpy 设备 Web 控制台", cls="cardTitle"))
-        self._adbspy_badge = make_label("○ 未启动", cls="muted")
+        head.addWidget(make_label("ADBSpy 设备控制台", cls="cardTitle"))
+        self._adbspy_badge = make_label("○ 未选择设备", cls="muted")
         head.addWidget(self._adbspy_badge)
         head.addStretch()
+        head.addWidget(make_button("刷新设备", self._adbspy_refresh))
         card_lay.addLayout(head)
         card_lay.addWidget(
             make_label(
-                "独立模块：在系统浏览器中操作已授权设备。支持设备列表、无线连接、"
-                "一次性 Shell、交互式终端、文件管理、截屏、联系人/短信/定位/WiFi 信息查看和设备控制。",
+                "命令终端、交互式终端和文件管理直接运行在 Badger 内，通过本机 adb 执行，"
+                "不启动 Web 服务，也不跳转浏览器。",
                 cls="muted",
             )
         )
 
-        buttons = QHBoxLayout()
-        buttons.setSpacing(8)
-        self._adbspy_start_btn = make_button("启动 ADBSpy", self._adbspy_start, cls="primary")
-        self._adbspy_open_btn = make_button("在浏览器打开", self._adbspy_open)
-        self._adbspy_stop_btn = make_button("停止", self._adbspy_stop)
-        self._adbspy_copy_btn = make_button("复制地址", self._adbspy_copy_url)
-        buttons.addWidget(self._adbspy_start_btn)
-        buttons.addWidget(self._adbspy_open_btn)
-        buttons.addWidget(self._adbspy_stop_btn)
-        buttons.addWidget(self._adbspy_copy_btn)
-        buttons.addStretch()
-        card_lay.addLayout(buttons)
-
-        url_row = QHBoxLayout()
-        url_row.setSpacing(8)
-        url_row.addWidget(make_label("访问地址", cls="muted"))
-        self._adbspy_url = make_entry("启动后显示一次性带 token 的地址")
-        self._adbspy_url.setReadOnly(True)
-        url_row.addWidget(self._adbspy_url, 1)
-        card_lay.addLayout(url_row)
+        device_row = QHBoxLayout()
+        device_row.setSpacing(8)
+        device_row.addWidget(make_label("设备", cls="muted"))
+        self._adbspy_device_combo = QComboBox()
+        self._adbspy_device_combo.setMinimumWidth(420)
+        self._adbspy_device_combo.currentIndexChanged.connect(self._adbspy_device_changed)
+        device_row.addWidget(self._adbspy_device_combo, 2)
         self._adbspy_detail = make_label("", cls="muted")
         self._adbspy_detail.setWordWrap(True)
-        card_lay.addWidget(self._adbspy_detail)
+        device_row.addWidget(self._adbspy_detail, 1)
+        card_lay.addLayout(device_row)
         lay.addWidget(card)
 
-        notes = make_card()
-        notes_lay = QVBoxLayout(notes)
-        notes_lay.setContentsMargins(16, 12, 16, 12)
-        notes_lay.setSpacing(6)
-        notes_lay.addWidget(make_label("安全边界", cls="cardTitle"))
+        self._adbspy_tabs = QTabWidget()
+        lay.addWidget(self._adbspy_tabs, 1)
+
+        # -- one-shot command terminal ---------------------------------
+        cmd_page = QWidget()
+        cmd_lay = QVBoxLayout(cmd_page)
+        cmd_lay.setContentsMargins(10, 10, 10, 10)
+        cmd_lay.setSpacing(8)
+        cmd_bar = QHBoxLayout()
+        cmd_bar.setSpacing(8)
+        self._adbspy_cmd_run_btn = make_button(
+            "▶ 运行", self._adbspy_run_command, cls="primary"
+        )
+        self._adbspy_cmd_stop_btn = make_button(
+            "■ 停止", self._adbspy_stop_command, cls="danger"
+        )
+        self._adbspy_cmd_stop_btn.setEnabled(False)
+        cmd_bar.addWidget(self._adbspy_cmd_run_btn)
+        cmd_bar.addWidget(self._adbspy_cmd_stop_btn)
+        cmd_bar.addStretch()
+        cmd_bar.addWidget(make_button("清空", lambda: self._adbspy_cmd_output.clear()))
+        cmd_lay.addLayout(cmd_bar)
+        cmd_input_row = QHBoxLayout()
+        cmd_input_row.setSpacing(8)
+        cmd_input_row.addWidget(make_label("$", cls="muted", mono=True))
+        self._adbspy_cmd_input = make_entry("输入 shell 命令，例如 ls -la /sdcard")
+        self._adbspy_cmd_input.returnPressed.connect(self._adbspy_run_command)
+        cmd_input_row.addWidget(self._adbspy_cmd_input, 1)
+        cmd_lay.addLayout(cmd_input_row)
+        self._adbspy_cmd_output = QPlainTextEdit()
+        self._adbspy_cmd_output.setReadOnly(True)
+        self._adbspy_cmd_output.setFont(mono_font())
+        self._adbspy_cmd_output.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self._adbspy_cmd_output.setMaximumBlockCount(5000)
+        self._adbspy_cmd_output.setPlaceholderText("命令输出会显示在这里")
+        cmd_lay.addWidget(self._adbspy_cmd_output, 1)
+        self._adbspy_cmd_tab = self._adbspy_tabs.addTab(cmd_page, "命令终端")
+
+        # -- interactive terminal --------------------------------------
+        term_page = QWidget()
+        term_lay = QVBoxLayout(term_page)
+        term_lay.setContentsMargins(10, 10, 10, 10)
+        term_lay.setSpacing(8)
+        term_bar = QHBoxLayout()
+        term_bar.setSpacing(8)
+        self._adbspy_term_status = make_label("未连接", cls="muted")
+        term_bar.addWidget(self._adbspy_term_status)
+        term_bar.addStretch()
+        term_bar.addWidget(make_button("重新连接", self._adbspy_term_reconnect))
+        term_bar.addWidget(
+            make_button("清空", lambda: self._adbspy_term_output.clear())
+        )
+        term_lay.addLayout(term_bar)
+        self._adbspy_term_output = QPlainTextEdit()
+        self._adbspy_term_output.setReadOnly(True)
+        self._adbspy_term_output.setFont(mono_font())
+        self._adbspy_term_output.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self._adbspy_term_output.setMaximumBlockCount(5000)
+        self._adbspy_term_output.setPlaceholderText(
+            "交互式终端使用 adb shell -t -t；在下方输入命令后按 Enter。"
+        )
+        term_lay.addWidget(self._adbspy_term_output, 1)
+        term_input_row = QHBoxLayout()
+        term_input_row.setSpacing(8)
+        term_input_row.addWidget(make_label("$", cls="muted", mono=True))
+        self._adbspy_term_input = make_entry("输入命令，按 Enter 发送")
+        self._adbspy_term_input.returnPressed.connect(self._adbspy_send_terminal)
+        term_input_row.addWidget(self._adbspy_term_input, 1)
+        self._adbspy_term_send_btn = make_button(
+            "发送", self._adbspy_send_terminal, cls="primary"
+        )
+        term_input_row.addWidget(self._adbspy_term_send_btn)
+        term_lay.addLayout(term_input_row)
+        self._adbspy_term_tab = self._adbspy_tabs.addTab(
+            term_page, "交互式终端"
+        )
+
+        # -- file manager ----------------------------------------------
+        file_page = QWidget()
+        file_lay = QVBoxLayout(file_page)
+        file_lay.setContentsMargins(10, 10, 10, 10)
+        file_lay.setSpacing(8)
+        path_row = QHBoxLayout()
+        path_row.setSpacing(8)
+        path_row.addWidget(make_label("路径", cls="muted"))
+        self._adbspy_path_ent = make_entry("/sdcard")
+        self._adbspy_path_ent.setText(self._adbspy_path)
+        self._adbspy_path_ent.returnPressed.connect(self._adbspy_navigate)
+        path_row.addWidget(self._adbspy_path_ent, 1)
+        path_row.addWidget(make_button("上级", self._adbspy_go_up))
+        path_row.addWidget(make_button("刷新", self._adbspy_refresh_files))
+        file_lay.addLayout(path_row)
+
+        action_row = QHBoxLayout()
+        action_row.setSpacing(8)
+        self._adbspy_upload_btn = make_button("上传", self._adbspy_upload)
+        self._adbspy_download_btn = make_button("下载", self._adbspy_download)
+        self._adbspy_mkdir_btn = make_button("新建文件夹", self._adbspy_mkdir)
+        self._adbspy_rename_btn = make_button("重命名", self._adbspy_rename)
+        self._adbspy_delete_btn = make_button("删除", self._adbspy_delete, cls="danger")
+        for button in (
+            self._adbspy_upload_btn,
+            self._adbspy_download_btn,
+            self._adbspy_mkdir_btn,
+            self._adbspy_rename_btn,
+            self._adbspy_delete_btn,
+        ):
+            action_row.addWidget(button)
+        action_row.addStretch()
+        self._adbspy_file_status = make_label("", cls="muted")
+        action_row.addWidget(self._adbspy_file_status)
+        file_lay.addLayout(action_row)
+
+        self._adbspy_file_table = QTableWidget(0, 4)
+        self._adbspy_file_table.setHorizontalHeaderLabels(
+            ["名称", "大小", "权限", "修改时间"]
+        )
+        self._adbspy_file_table.verticalHeader().setVisible(False)
+        self._adbspy_file_table.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows
+        )
+        self._adbspy_file_table.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection
+        )
+        self._adbspy_file_table.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers
+        )
+        self._adbspy_file_table.setAlternatingRowColors(True)
+        self._adbspy_file_table.setShowGrid(False)
+        header = self._adbspy_file_table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column in (1, 2, 3):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        self._adbspy_file_table.itemSelectionChanged.connect(self._adbspy_update)
+        self._adbspy_file_table.cellDoubleClicked.connect(self._adbspy_file_open)
+        file_lay.addWidget(self._adbspy_file_table, 1)
+        self._adbspy_file_tab = self._adbspy_tabs.addTab(file_page, "文件管理")
+
+        self._adbspy_tabs.currentChanged.connect(self._adbspy_tab_changed)
+
         safety = make_label(
-            "服务只绑定 127.0.0.1，端口随机；每次启动生成随机 token，首次访问后写入 "
-            "HttpOnly / SameSite=Strict Cookie。静态资源、API 与 WebSocket 都校验 token，"
-            "并拒绝非 loopback Host 和跨站 WebSocket Origin。关闭 Badger 会停止服务。"
-            "仅用于你拥有或获得明确授权的设备。",
+            "所有操作只使用本机 adb 与已授权设备；文件删除直接执行 rm -rf，"
+            "受保护路径 /、/system、/data 会被拒绝。",
             cls="muted",
         )
         safety.setWordWrap(True)
-        notes_lay.addWidget(safety)
-        tips = make_label(
-            "限制：联系人、短信、定位等能力受 Android 权限与系统版本影响；文件删除会直接执行 "
-            "rm -rf；交互终端依赖 adb shell -t -t。需要设备已通过 Badger 的 ADB 连接。",
-            cls="muted",
-        )
-        tips.setWordWrap(True)
-        notes_lay.addWidget(tips)
-        lay.addWidget(notes)
-        lay.addStretch()
+        lay.addWidget(safety)
 
         self._stack.addWidget(page)
         self._page_map["adbspy"] = self._stack.count() - 1
+        self._adbspy_sync_devices()
         self._adbspy_update()
+
+    def _adbspy_adb_path(self) -> str:
+        return self._adb_path_ent.text().strip() or find_adb()
+
+    def _adbspy_serial(self) -> str:
+        value = self._adbspy_device_combo.currentData()
+        return str(value or "")
+
+    @staticmethod
+    def _adbspy_proc_running(proc) -> bool:
+        return proc is not None and proc.state() != QProcess.ProcessState.NotRunning
+
+    @staticmethod
+    def _adbspy_read_proc(proc) -> str:
+        return bytes(proc.readAllStandardOutput()).decode("utf-8", errors="replace")
+
+    @staticmethod
+    def _adbspy_append(view: QPlainTextEdit, text: str) -> None:
+        if not text:
+            return
+        view.moveCursor(QTextCursor.MoveOperation.End)
+        view.insertPlainText(text)
+        view.ensureCursorVisible()
+
+    @staticmethod
+    def _adbspy_size_text(value: str) -> str:
+        try:
+            size = int(str(value))
+        except (TypeError, ValueError):
+            return str(value or "")
+        for unit in ("B", "KB", "MB", "GB", "TB"):
+            if size < 1024 or unit == "TB":
+                return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+            size /= 1024
+        return ""
+
+    def _adbspy_sync_devices(self) -> None:
+        if not hasattr(self, "_adbspy_device_combo"):
+            return
+        previous = self._adbspy_serial()
+        options = []
+        for index in range(self._device_combo.count()):
+            data = self._device_combo.itemData(index)
+            if not isinstance(data, dict):
+                continue
+            if data.get("state") != "device" or not data.get("serial"):
+                continue
+            options.append((data.get("label") or data["serial"], data["serial"]))
+        if not options:
+            for device in self._devices:
+                if getattr(device, "online", False):
+                    options.append((device.label, device.serial))
+        combo = self._adbspy_device_combo
+        combo.blockSignals(True)
+        combo.clear()
+        if options:
+            for label, serial in options:
+                combo.addItem(label, serial)
+            target = previous or self._serial
+            selected = 0
+            for index in range(combo.count()):
+                if combo.itemData(index) == target:
+                    selected = index
+                    break
+            combo.setCurrentIndex(selected)
+            combo.setEnabled(True)
+        else:
+            combo.addItem("未检测到已授权设备", "")
+            combo.setEnabled(False)
+        combo.blockSignals(False)
+        if previous != self._adbspy_serial():
+            self._adbspy_device_changed()
+        else:
+            self._adbspy_update()
+
+    def _adbspy_refresh(self) -> None:
+        self._adbspy_file_status.setText("正在刷新设备…")
+        self._refresh_devices(persist=False)
 
     def _adbspy_update(self, message: str = "") -> None:
-        server = self._adbspy
-        running = bool(server is not None and server.running)
+        serial = self._adbspy_serial()
         c = THEMES[self._theme_name]
-        if running:
-            self._adbspy_badge.setText("● 运行中")
+        if serial:
+            self._adbspy_badge.setText("● 已连接")
             self._adbspy_badge.setStyleSheet(f"color:{c['success']};")
-            self._adbspy_url.setText(server.url)
-            self._adbspy_detail.setText(
-                f"127.0.0.1:{server.port} · adb: {server.adb_path}"
-            )
+            self._adbspy_detail.setText(f"{serial} · adb: {self._adbspy_adb_path()}")
         else:
-            self._adbspy_badge.setText("○ 未启动")
+            self._adbspy_badge.setText("○ 未选择设备")
             self._adbspy_badge.setStyleSheet(f"color:{c['text3']};")
-            self._adbspy_url.setText("")
-            self._adbspy_detail.setText(message or "服务未启动。启动后会自动打开系统浏览器。")
-        self._adbspy_start_btn.setEnabled(not running)
-        self._adbspy_stop_btn.setEnabled(running)
-        self._adbspy_open_btn.setEnabled(running)
-        self._adbspy_copy_btn.setEnabled(running)
+            self._adbspy_detail.setText("请先在「控制台」连接设备，或点击刷新设备。")
+        cmd_running = self._adbspy_proc_running(self._adbspy_cmd_proc)
+        file_busy = self._adbspy_proc_running(self._adbspy_file_proc)
+        selected = self._adbspy_selected_entry()
+        self._adbspy_cmd_run_btn.setEnabled(bool(serial) and not cmd_running)
+        self._adbspy_cmd_stop_btn.setEnabled(cmd_running)
+        self._adbspy_term_send_btn.setEnabled(bool(serial))
+        for button in (
+            self._adbspy_upload_btn,
+            self._adbspy_mkdir_btn,
+        ):
+            button.setEnabled(bool(serial) and not file_busy)
+        for button in (
+            self._adbspy_download_btn,
+            self._adbspy_rename_btn,
+            self._adbspy_delete_btn,
+        ):
+            button.setEnabled(bool(serial) and not file_busy and selected is not None)
+        self._adbspy_path_ent.setEnabled(bool(serial) and not file_busy)
+        if message:
+            self._adbspy_file_status.setText(message)
 
-    def _adbspy_start(self) -> None:
-        if self._adbspy is not None and self._adbspy.running:
-            self._adbspy_open()
+    def _adbspy_device_changed(self, index: int = -1) -> None:
+        serial = self._adbspy_serial()
+        if serial == self._adbspy_active_serial:
+            self._adbspy_update()
             return
-        adb_path = self._adb_path_ent.text().strip() or find_adb()
-        server = AdbSpyServer(adb_path=adb_path)
-        try:
-            url = server.start()
-        except AdbSpyError as exc:
-            self._adbspy_update(str(exc))
-            QMessageBox.warning(self, "ADBSpy 启动失败", str(exc))
-            return
-        self._adbspy = server
+        self._adbspy_active_serial = serial
+        self._adbspy_stop_command(silent=True)
+        self._adbspy_term_stop(silent=True)
+        self._adbspy_file_cancel()
+        self._adbspy_cmd_output.clear()
+        self._adbspy_term_output.clear()
+        self._adbspy_file_table.setRowCount(0)
+        self._adbspy_path = "/sdcard"
+        self._adbspy_path_ent.setText(self._adbspy_path)
+        self._adbspy_term_status.setText("未连接")
+        self._adbspy_file_status.setText("")
         self._adbspy_update()
-        self._log_add("info", f"ADBSpy 已启动：http://127.0.0.1:{server.port}/", "ADBSpy")
-        QDesktopServices.openUrl(QUrl(url))
-
-    def _adbspy_open(self) -> None:
-        if self._adbspy is None or not self._adbspy.running:
-            self._adbspy_start()
+        if not serial:
             return
-        QDesktopServices.openUrl(QUrl(self._adbspy.url))
+        if self._adbspy_tabs.currentIndex() == self._adbspy_term_tab:
+            self._adbspy_term_ensure()
+        elif self._adbspy_tabs.currentIndex() == self._adbspy_file_tab:
+            self._adbspy_navigate("/sdcard")
 
-    def _adbspy_copy_url(self) -> None:
-        if self._adbspy is not None and self._adbspy.running:
-            QApplication.clipboard().setText(self._adbspy.url)
-            self._log_add("info", "ADBSpy 地址已复制到剪贴板。", "ADBSpy")
+    def _adbspy_tab_changed(self, index: int) -> None:
+        if index == self._adbspy_term_tab:
+            self._adbspy_term_ensure()
+        elif index == self._adbspy_file_tab and self._adbspy_serial():
+            self._adbspy_navigate(self._adbspy_path)
+
+    # -- command terminal ------------------------------------------------
+
+    def _adbspy_run_command(self) -> None:
+        serial = self._adbspy_serial()
+        command = self._adbspy_cmd_input.text().strip()
+        if not serial:
+            self._adbspy_cmd_output.appendPlainText("[未选择设备]")
+            return
+        if not command:
+            return
+        if self._adbspy_proc_running(self._adbspy_cmd_proc):
+            self._adbspy_cmd_output.appendPlainText("[上一条命令仍在运行]")
+            return
+        self._adbspy_append(self._adbspy_cmd_output, f"$ {command}\n")
+        proc = QProcess(self)
+        proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        proc.readyReadStandardOutput.connect(
+            lambda: self._adbspy_append(self._adbspy_cmd_output, self._adbspy_read_proc(proc))
+        )
+        proc.finished.connect(
+            lambda code, status: self._adbspy_command_done(proc, code, status)
+        )
+        proc.errorOccurred.connect(
+            lambda error: self._adbspy_process_error(proc, error, "命令终端")
+        )
+        self._adbspy_cmd_proc = proc
+        proc.start(self._adbspy_adb_path(), ["-s", serial, "shell", command])
+        self._adbspy_cmd_input.clear()
+        self._adbspy_update()
+
+    def _adbspy_command_done(self, proc, code: int, status) -> None:
+        if proc is not self._adbspy_cmd_proc:
+            return
+        self._adbspy_cmd_proc = None
+        suffix = "崩溃" if status == QProcess.ExitStatus.CrashExit else "退出码"
+        self._adbspy_append(self._adbspy_cmd_output, f"[{suffix} {code}]\n")
+        self._adbspy_update()
+
+    def _adbspy_stop_command(self, silent: bool = False) -> None:
+        proc = self._adbspy_cmd_proc
+        if proc is None:
+            return
+        self._adbspy_cmd_proc = None
+        if self._adbspy_proc_running(proc):
+            proc.kill()
+            proc.waitForFinished(1000)
+        if not silent:
+            self._adbspy_append(self._adbspy_cmd_output, "[已停止]\n")
+        self._adbspy_update()
+
+    def _adbspy_process_error(self, proc, error, label: str) -> None:
+        if error != QProcess.ProcessError.FailedToStart:
+            return
+        if proc is self._adbspy_cmd_proc:
+            self._adbspy_cmd_proc = None
+            self._adbspy_cmd_output.appendPlainText(
+                f"[{label}启动失败: {proc.errorString()}]"
+            )
+        elif proc is self._adbspy_term_proc:
+            self._adbspy_term_proc = None
+            self._adbspy_term_serial = ""
+            self._adbspy_term_status.setText("连接失败")
+            self._adbspy_term_output.appendPlainText(
+                f"[{label}启动失败: {proc.errorString()}]"
+            )
+        elif proc is self._adbspy_file_proc:
+            self._adbspy_file_proc = None
+            self._adbspy_file_status.setText(
+                f"{label}启动失败: {proc.errorString()}"
+            )
+        proc.deleteLater()
+        self._adbspy_update()
+
+    # -- interactive terminal --------------------------------------------
+
+    def _adbspy_term_ensure(self) -> None:
+        serial = self._adbspy_serial()
+        if not serial:
+            self._adbspy_term_status.setText("未选择设备")
+            return
+        proc = self._adbspy_term_proc
+        if self._adbspy_proc_running(proc) and self._adbspy_term_serial == serial:
+            self._adbspy_term_status.setText(f"已连接 · {serial}")
+            return
+        self._adbspy_term_stop(silent=True)
+        self._adbspy_append(
+            self._adbspy_term_output,
+            f"\n[连接 {serial} · adb shell -t -t]\n",
+        )
+        proc = QProcess(self)
+        proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        proc.readyReadStandardOutput.connect(
+            lambda: self._adbspy_append(self._adbspy_term_output, self._adbspy_read_proc(proc))
+        )
+        proc.started.connect(lambda: self._adbspy_term_started(proc))
+        proc.finished.connect(
+            lambda code, status: self._adbspy_term_done(proc, code, status)
+        )
+        proc.errorOccurred.connect(
+            lambda error: self._adbspy_process_error(proc, error, "交互式终端")
+        )
+        self._adbspy_term_proc = proc
+        self._adbspy_term_serial = serial
+        self._adbspy_term_status.setText("正在连接…")
+        proc.start(self._adbspy_adb_path(), ["-s", serial, "shell", "-t", "-t"])
+        self._adbspy_update()
+
+    def _adbspy_term_started(self, proc) -> None:
+        if proc is not self._adbspy_term_proc:
+            return
+        self._adbspy_term_status.setText(f"已连接 · {self._adbspy_term_serial}")
+
+    def _adbspy_term_done(self, proc, code: int, status) -> None:
+        if proc is not self._adbspy_term_proc:
+            return
+        self._adbspy_term_proc = None
+        self._adbspy_term_serial = ""
+        self._adbspy_term_status.setText("已断开")
+        suffix = "崩溃" if status == QProcess.ExitStatus.CrashExit else "退出码"
+        self._adbspy_append(
+            self._adbspy_term_output, f"\n[连接结束，{suffix} {code}]\n"
+        )
+        self._adbspy_update()
+
+    def _adbspy_term_stop(self, silent: bool = False) -> None:
+        proc = self._adbspy_term_proc
+        if proc is None:
+            self._adbspy_term_serial = ""
+            return
+        self._adbspy_term_proc = None
+        self._adbspy_term_serial = ""
+        if self._adbspy_proc_running(proc):
+            proc.kill()
+            proc.waitForFinished(1000)
+        if not silent:
+            self._adbspy_append(self._adbspy_term_output, "\n[连接已断开]\n")
+            self._adbspy_term_status.setText("已断开")
+        self._adbspy_update()
+
+    def _adbspy_term_reconnect(self) -> None:
+        self._adbspy_term_stop(silent=True)
+        self._adbspy_term_ensure()
+
+    def _adbspy_send_terminal(self) -> None:
+        command = self._adbspy_term_input.text()
+        if not command.strip():
+            return
+        serial = self._adbspy_serial()
+        if not serial:
+            self._adbspy_term_output.appendPlainText("[未选择设备]")
+            return
+        if not self._adbspy_proc_running(self._adbspy_term_proc):
+            self._adbspy_term_ensure()
+        proc = self._adbspy_term_proc
+        if not self._adbspy_proc_running(proc):
+            return
+        proc.write((command + "\n").encode("utf-8"))
+        self._adbspy_term_input.clear()
+
+    # -- file manager ----------------------------------------------------
+
+    def _adbspy_safe_path(self, value: str, protect: bool = False) -> str:
+        try:
+            return remote_path(value, protect=protect)
+        except AdbSpyError as exc:
+            self._adbspy_file_status.setText(str(exc))
+            return ""
+
+    def _adbspy_selected_entry(self):
+        table = getattr(self, "_adbspy_file_table", None)
+        if table is None:
+            return None
+        row = table.currentRow()
+        if row < 0:
+            return None
+        item = table.item(row, 0)
+        if item is None:
+            return None
+        entry = item.data(Qt.ItemDataRole.UserRole)
+        return entry if isinstance(entry, dict) else None
+
+    def _adbspy_join(self, name: str) -> str:
+        return posixpath.normpath(posixpath.join(self._adbspy_path, name))
+
+    def _adbspy_navigate(self, path: str = "") -> None:
+        if self._adbspy_proc_running(self._adbspy_file_proc):
+            self._adbspy_file_status.setText("文件操作进行中，请稍候")
+            return
+        target = self._adbspy_safe_path(path or self._adbspy_path_ent.text())
+        if not target:
+            return
+        serial = self._adbspy_serial()
+        if not serial:
+            self._adbspy_file_status.setText("未选择设备")
+            return
+        self._adbspy_path = target
+        self._adbspy_path_ent.setText(target)
+        command = f"ls -la {shlex.quote(target.rstrip('/') + '/')}"
+        self._adbspy_run_file(
+            ["-s", serial, "shell", command],
+            "读取目录",
+            lambda text: self._adbspy_files_loaded(text),
+        )
+
+    def _adbspy_refresh_files(self) -> None:
+        self._adbspy_navigate(self._adbspy_path)
+
+    def _adbspy_go_up(self) -> None:
+        parent = posixpath.dirname(self._adbspy_path) or "/"
+        if parent == self._adbspy_path:
+            return
+        self._adbspy_navigate(parent)
+
+    def _adbspy_files_loaded(self, text: str) -> None:
+        entries = [
+            entry
+            for entry in parse_ls(text)
+            if entry.get("name") not in (".", "..")
+        ]
+        entries.sort(
+            key=lambda entry: (
+                not bool(entry.get("is_dir")),
+                str(entry.get("name", "")).lower(),
+            )
+        )
+        table = self._adbspy_file_table
+        table.setUpdatesEnabled(False)
+        table.setRowCount(0)
+        for entry in entries:
+            row = table.rowCount()
+            table.insertRow(row)
+            name = str(entry.get("name", ""))
+            display = name + "/" if entry.get("is_dir") and not name.endswith("/") else name
+            name_item = QTableWidgetItem(display)
+            name_item.setData(Qt.ItemDataRole.UserRole, entry)
+            name_item.setToolTip(name)
+            table.setItem(row, 0, name_item)
+            table.setItem(
+                row, 1, QTableWidgetItem(self._adbspy_size_text(entry.get("size", "")))
+            )
+            table.setItem(row, 2, QTableWidgetItem(str(entry.get("permissions", ""))))
+            table.setItem(
+                row,
+                3,
+                QTableWidgetItem(
+                    f"{entry.get('date', '')} {entry.get('time', '')}".strip()
+                ),
+            )
+        table.setUpdatesEnabled(True)
+        table.clearSelection()
+        self._adbspy_file_status.setText(
+            f"{len(entries)} 项 · {self._adbspy_path}"
+            if entries
+            else f"空目录 · {self._adbspy_path}"
+        )
+        self._adbspy_update()
+
+    def _adbspy_file_open(self, row: int, column: int) -> None:
+        item = self._adbspy_file_table.item(row, 0)
+        if item is None:
+            return
+        entry = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(entry, dict) and entry.get("is_dir"):
+            self._adbspy_navigate(self._adbspy_join(str(entry.get("name", ""))))
+
+    def _adbspy_run_file(self, args: list, action: str, on_done) -> None:
+        if self._adbspy_proc_running(self._adbspy_file_proc):
+            self._adbspy_file_status.setText("文件操作进行中，请稍候")
+            return
+        proc = QProcess(self)
+        proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        chunks: list[str] = []
+        proc.readyReadStandardOutput.connect(
+            lambda: chunks.append(self._adbspy_read_proc(proc))
+        )
+        proc.finished.connect(
+            lambda code, status: self._adbspy_file_done(
+                proc, code, status, action, "".join(chunks), on_done
+            )
+        )
+        proc.errorOccurred.connect(
+            lambda error: self._adbspy_process_error(proc, error, action)
+        )
+        self._adbspy_file_proc = proc
+
+        self._adbspy_file_status.setText(f"{action}…")
+        proc.start(self._adbspy_adb_path(), args)
+        self._adbspy_update()
+
+    def _adbspy_file_done(
+        self, proc, code: int, status, action: str, text: str, on_done
+    ) -> None:
+        if proc is not self._adbspy_file_proc:
+            return
+        self._adbspy_file_proc = None
+        if code != 0 or status == QProcess.ExitStatus.CrashExit:
+            detail = text.strip().splitlines()
+            message = detail[-1] if detail else proc.errorString()
+            self._adbspy_file_status.setText(f"{action}失败: {message}")
+            self._log_add("error", f"{action}失败: {message}", "ADBSpy")
+        else:
+            on_done(text)
+        self._adbspy_update()
+
+    def _adbspy_file_success(self, action: str, refresh: bool = True) -> None:
+        self._adbspy_file_status.setText(f"{action}完成")
+        self._log_add("info", f"{action}完成: {self._adbspy_path}", "ADBSpy")
+        if refresh:
+            self._adbspy_navigate(self._adbspy_path)
+
+    def _adbspy_file_cancel(self) -> None:
+        proc = self._adbspy_file_proc
+        self._adbspy_file_proc = None
+        if self._adbspy_proc_running(proc):
+            proc.kill()
+            proc.waitForFinished(1000)
+
+    def _adbspy_upload(self) -> None:
+        serial = self._adbspy_serial()
+        if not serial or self._adbspy_proc_running(self._adbspy_file_proc):
+            return
+        local, _ = QFileDialog.getOpenFileName(self, "上传到设备", "", "所有文件 (*)")
+        if not local:
+            return
+        target = posixpath.join(self._adbspy_path, os.path.basename(local))
+        self._adbspy_run_file(
+            ["-s", serial, "push", local, target],
+            "上传",
+            lambda text: self._adbspy_file_success("上传"),
+        )
+
+    def _adbspy_download(self) -> None:
+        serial = self._adbspy_serial()
+        entry = self._adbspy_selected_entry()
+        if not serial or entry is None or entry.get("is_dir"):
+            return
+        name = str(entry.get("name", ""))
+        local, _ = QFileDialog.getSaveFileName(self, "保存文件", name)
+        if not local:
+            return
+        remote = self._adbspy_join(name)
+        self._adbspy_run_file(
+            ["-s", serial, "pull", remote, local],
+            "下载",
+            lambda text: self._adbspy_file_success("下载", refresh=False),
+        )
+
+    def _adbspy_mkdir(self) -> None:
+        serial = self._adbspy_serial()
+        if not serial or self._adbspy_proc_running(self._adbspy_file_proc):
+            return
+        name, ok = QInputDialog.getText(self, "新建文件夹", "名称")
+        name = name.strip()
+        if not ok or not name:
+            return
+        if "/" in name or name in (".", ".."):
+            self._adbspy_file_status.setText("名称不能包含 / 或为 . / ..")
+            return
+        target = self._adbspy_safe_path(self._adbspy_join(name))
+        if not target:
+            return
+        self._adbspy_run_file(
+            ["-s", serial, "shell", f"mkdir -p {shlex.quote(target)}"],
+            "新建文件夹",
+            lambda text: self._adbspy_file_success("新建文件夹"),
+        )
+
+    def _adbspy_rename(self) -> None:
+        serial = self._adbspy_serial()
+        entry = self._adbspy_selected_entry()
+        if not serial or entry is None or self._adbspy_proc_running(self._adbspy_file_proc):
+            return
+        name = str(entry.get("name", ""))
+        new_name, ok = QInputDialog.getText(self, "重命名", "新名称", text=name)
+        new_name = new_name.strip()
+        if not ok or not new_name or new_name == name:
+            return
+        if "/" in new_name or new_name in (".", ".."):
+            self._adbspy_file_status.setText("名称不能包含 / 或为 . / ..")
+            return
+        old_path = self._adbspy_join(name)
+        new_path = self._adbspy_safe_path(self._adbspy_join(new_name))
+        if not new_path:
+            return
+        self._adbspy_run_file(
+            [
+                "-s",
+                serial,
+                "shell",
+                f"mv {shlex.quote(old_path)} {shlex.quote(new_path)}",
+            ],
+            "重命名",
+            lambda text: self._adbspy_file_success("重命名"),
+        )
+
+    def _adbspy_delete(self) -> None:
+        serial = self._adbspy_serial()
+        entry = self._adbspy_selected_entry()
+        if not serial or entry is None or self._adbspy_proc_running(self._adbspy_file_proc):
+            return
+        name = str(entry.get("name", ""))
+        target = self._adbspy_safe_path(self._adbspy_join(name), protect=True)
+        if not target:
+            return
+        answer = QMessageBox.question(
+            self,
+            "删除",
+            f"确定删除 {target}？\n此操作直接执行 rm -rf，无法撤销。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._adbspy_run_file(
+            ["-s", serial, "shell", f"rm -rf {shlex.quote(target)}"],
+            "删除",
+            lambda text: self._adbspy_file_success("删除"),
+        )
 
     def _adbspy_stop(self) -> None:
-        server = self._adbspy
-        self._adbspy = None
-        if server is not None:
-            try:
-                server.stop()
-            except Exception as exc:
-                self._log_add("warning", f"停止 ADBSpy 失败: {exc}", "ADBSpy")
-            else:
-                self._log_add("info", "ADBSpy 已停止。", "ADBSpy")
-        self._adbspy_update()
+        self._adbspy_stop_command(silent=True)
+        self._adbspy_term_stop(silent=True)
+        self._adbspy_file_cancel()
 
     def _build_analysis(self) -> None:
         page = QWidget()
@@ -3583,6 +4219,7 @@ class App(QMainWindow):
         self._device_combo.setCurrentIndex(selected if selected >= 0 else 0)
         self._device_combo.blockSignals(False)
         self._device_changed()
+        self._adbspy_sync_devices()
         if auto_serial and auto_serial != old_serial:
             self._log_add("success", f"检测到模拟器 {auto_serial}，已自动切换设备", "ADB")
 

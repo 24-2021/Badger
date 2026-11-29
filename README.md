@@ -12,7 +12,7 @@ Badger 仅用于**已获得明确书面授权**的 Android 应用与设备安全
 - **无担保**：因使用本工具造成的设备损坏、数据丢失、服务中断或法律责任由使用者承担。
 - **漏洞报告**：发现 Badger 自身的安全问题，请按 [SECURITY.md](SECURITY.md) 私下报告，不要公开可直接利用的细节。
 
-面向 Android App 的安全调试桌面工具。界面参考同目录下的 `First`（微信小程序调试工具），功能针对 Android 重写：ADB 设备/应用管理、Frida 会话、Hook 脚本、API 捕获、ADBSpy 设备 Web 控制台、APK 反编译与敏感信息扫描、Logcat，以及 **MCP 自动化**、**客户端 + 服务端联合安全测试** 与 **AVD 模拟器** 支持。
+面向 Android App 的安全调试桌面工具。界面参考同目录下的 `First`（微信小程序调试工具），功能针对 Android 重写：ADB 设备/应用管理、Frida 会话、Hook 脚本、API 捕获、ADBSpy 设备控制台、APK 反编译与敏感信息扫描、Logcat，以及 **MCP 自动化**、**客户端 + 服务端联合安全测试** 与 **AVD 模拟器** 支持。
 
 > 仅用于已获得明确授权的应用与设备。请勿用于未授权的渗透、破解或数据获取。
 
@@ -31,7 +31,7 @@ Badger 仅用于**已获得明确书面授权**的 Android 应用与设备安全
 - **CA 切换安全**：代理叶子证书按当前 CA 指纹缓存；CA 被替换后不会复用旧 CA 签发的叶子证书。系统信任库安装会修正 SELinux 标签，但仍需强制停止并重启目标应用（包括 Chrome），因为 Android 在进程启动时缓存信任锚。
 - **外部流量捕获**：内置无第三方依赖的 HTTP/HTTPS MITM 代理；`adb reverse` + 全局代理抓取 App 的 OkHttp、WebView、原生网络请求，记录请求/响应头、Body、状态码与耗时，支持端点聚合与 HAR 导出；可选把解密流量转发到 Burp/Yakit 二级代理。
 - **服务端 API 测试**：捕获页的「服务端测试」对话框把流量聚合成可筛选的端点/参数表，勾选检查项并设置请求预算后可直接扫描选中或全部端点，结果按级别列出并可查看完整请求/响应；同一能力也通过 MCP `api_surface` / `api_scan` 提供。探测包括去鉴权重放、对象编号 +1（IDOR）、任意 `Origin`（CORS）、`OPTIONS` 方法枚举与响应报错泄露；所有探测请求写入抓包缓冲（`source=mcp-probe`），结果落盘 `analysis/<包名>/server_findings.json` 并可并入安全报告。
-- **ADBSpy Web 控制台**：独立页面一键启动设备控制台，在系统浏览器中管理设备、文件和交互式 Shell；支持应用/进程信息、联系人、短信、位置、Wi-Fi、电池、CPU 与截图查看。服务只监听 `127.0.0.1` 随机端口，每次启动生成一次性 token，交换为 `HttpOnly; SameSite=Strict` Cookie；不引入 QtWebEngine，也不监听局域网。
+- **ADBSpy 设备控制台**：原生页面直接调用本机 adb，提供命令终端、交互式终端和文件管理（浏览、上传、下载、新建、重命名、删除），不启动 Web 服务，也不跳转浏览器。MCP 仍通过 `adbspy_start` 提供独立的 loopback HTTP/WebSocket 控制台。
 - **APK 分析**：按包名拉取 base/split APK，可选 jadx 反编译；若 `dex_dump/` 已有运行时脱壳 DEX，会把它们反编译并合并进同一份 `jadx/sources`；内置规则扫描 AccessKey、私钥、JWT、数据库连接串、硬编码密码、Bearer、Firebase、身份证、URL/IP 等；自动生成 `findings.json` 与 `report.html`；支持自定义规则 `patterns.json`；反编译完成后可「保存源码」到任意目录，并可通过 MCP `analysis_*` 工具只读审计源码。
 - **运行时脱壳**：用 `dex_dump.js` 记录 `DexClassLoader` / `InMemoryDexClassLoader` 入口并扫描内存中的 DEX，宿主保存到 `analysis/<包名>/dex_dump/`；APK 分析页可「反编译脱壳 DEX」，把运行时 DEX 反编译后合并到 `jadx/sources`，同名类以脱壳版本为准；取消「反编译源码」时只对 DEX 原始字节做敏感信息扫描。`obfuscation_trace.js` 记录类加载、反射和动态代理元数据，辅助定位混淆入口。
 - **自动反编译 / Hook 生成**：`apk_decompile` 独立跑 jadx（设备包或本地 APK），产出 `analysis/<包名>/jadx/sources`；`hook_generate` 在源码里定位加密、网络、反调试、存储、Native 类与方法，套用固定模板生成 `hook_scripts/generated/gen_<包名>_<主题>.js`，`frida_script_load(name="generated/...")` 直接加载，避免 AI 盲写 JS。
@@ -418,32 +418,32 @@ Logcat 支持按 PID、Tag、文本和级别过滤；勾选「仅当前目标 PI
 适合确认崩溃栈、SSL 握手失败和 Native 日志。日志可清空或导出，与「运行日志」中的
 Badger 自身事件分开保存。
 
-## ADBSpy 设备 Web 控制台
+## ADBSpy 设备控制台（原生）
 
-侧边栏「ADBSpy」页面把设备操作放到本地浏览器里，适合在桌面 GUI 之外快速查看文件、
-执行命令或截图。实现为独立模块 `src/adbspy.py`，前端静态资源来自 `24adbspy` 项目，
-已按 Badger 的鉴权模型重写后端。
+侧边栏「ADBSpy」页面直接通过本机 adb 操作设备，不启动 HTTP 服务，也不跳转系统浏览器。
+页面顶部的设备下拉框与「控制台」同步，切换设备会重建对应的终端和目录视图。
 
-1. 先在「控制台」选中在线设备，然后进入「ADBSpy」。
-2. 点「启动」：服务绑定 `127.0.0.1` 的随机端口，并生成一次性访问 token。
-3. 启动后会自动用系统浏览器打开；若未打开，点「在浏览器打开」或「复制地址」手工访问。
-   token 只用于首次访问，随后交换为 `HttpOnly; SameSite=Strict; Path=/` Cookie 并 302 到
-   `/`，不会留在地址栏。
-4. 页面支持设备列表、连接 ADB、文件浏览/上传/下载/删除/重命名/查看、交互式 Shell、
-   截图、应用与进程信息、联系人、短信、位置、Wi-Fi、电池、CPU、系统版本。
-5. 点「停止」结束 HTTP 服务并终止所有交互式 Shell 进程；关闭 GUI 也会自动停止。
+1. 先在「控制台」选中在线设备；进入「ADBSpy」后设备列表自动同步，也可点「刷新设备」。
+2. 「命令终端」执行一次性 `adb shell` 命令，输出流式显示，结束时附带退出码；运行中可停止。
+3. 「交互式终端」使用 `adb shell -t -t` 保持 PTY，提示符与命令输出连续保留；断开后可重新连接。
+4. 「文件管理」默认打开 `/sdcard`，支持双击目录进入、路径跳转、上级、刷新、上传、下载、
+   新建文件夹、重命名与删除；列表显示名称、大小、权限和修改时间。
+5. 删除直接执行 `rm -rf`，删除前二次确认，并拒绝 `/`、`/system`、`/data` 等受保护根路径。
+   关闭 GUI 会终止所有命令、终端和文件进程。
+
+MCP 对应工具 `adbspy_start`、`adbspy_stop`、`adbspy_status` 仍提供独立的 loopback
+HTTP/WebSocket 控制台，供 AI 客户端使用，与 GUI 页面互不依赖。该服务只监听
+`127.0.0.1` 随机端口，每次启动生成一次性 token，并交换为
+`HttpOnly; SameSite=Strict` Cookie；`adbspy_start` 返回本次 URL，`status` 不返回 token。
 
 安全边界：
 
-- 只监听回环地址，拒绝非 loopback `Host` 与跨站 WebSocket `Origin`；不会暴露到局域网。
-- 所有静态文件、API 与 WebSocket 都校验 token/Cookie；每次启动 token 不同。
+- GUI 页面不监听端口、不经过浏览器，只使用本机 adb 与已授权设备。
+- MCP 服务只监听回环地址，拒绝非 loopback `Host` 与跨站 WebSocket `Origin`。
 - 文件删除拒绝 `/`、`/system`、`/data` 等受保护根路径；远端路径先归一化再交给 adb。
-- 不绕过 Android 权限：联系人、短信、位置等接口是否返回数据，取决于 adb shell 与目标
+- 不绕过 Android 权限：能否访问联系人、短信、位置等数据，取决于 adb shell 与目标
   Android 版本的权限。ADBSpy 不是 root 工具，也不提供提权。
-- 该模块会执行 Shell 和文件操作，只应在已授权设备上启动。
-
-MCP 对应工具：`adbspy_start`、`adbspy_stop`、`adbspy_status`。`adbspy_start` 返回本次
-URL，`status` 不返回 token。
+- 页面会执行 Shell 和文件操作，只应在已授权设备上使用。
 
 ## APK 反编译（本地 JADX）
 
@@ -1174,12 +1174,12 @@ Badger/
 ├── adb.cmd              # 项目根目录 adb 包装器
 ├── .gitattributes       # Windows/Linux 脚本行尾固定
 ├── gui.py               # 主窗口与 12 个页面
-├── adbspy_static/       # ADBSpy 浏览器前端（xterm.js、归属说明）
+├── adbspy_static/       # ADBSpy MCP/HTTP 前端（xterm.js、归属说明）
 ├── scripts/
 │   └── setup_android.py # 兼容入口，转调 src/android_setup.py
 ├── src/
 │   ├── adb.py           # ADB 封装与输出解析
-│   ├── adbspy.py        # ADBSpy loopback HTTP/WebSocket 服务与设备 API
+│   ├── adbspy.py        # ADBSpy 解析器、loopback HTTP/WebSocket 服务与设备 API
 │   ├── android_setup.py # 下载 JDK/SDK/emulator/image 并创建 AVD
 │   ├── automation.py    # GUI/MCP 共用自动化会话
 │   ├── api_proxy.py     # HTTP/HTTPS MITM 代理、记录、端点、HAR
@@ -1286,6 +1286,7 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - 新增 `tests/test_adbspy.py`：token/Cookie、静态路径逃逸、文件/Shell/设备信息、受保护路径删除拦截、WebSocket 终端。
 - 新增 `README.en.md` 与 `README.ru.md`；三份 README 顶部置顶安全声明与语言跳转，并新增 `SECURITY.md`。
 - Windows/macOS 打包加入 `adbspy_static/`，版本统一为 `1.3.5`。
+- 后续源码将 GUI「ADBSpy」页面改为原生控制台：本机 adb 命令终端、交互式终端与文件管理；MCP 的 loopback HTTP/WebSocket 服务保持不变。
 
 ### v1.3.4
 

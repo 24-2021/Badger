@@ -67,17 +67,17 @@ def _valid_serial(serial: str) -> bool:
     return bool(serial and len(serial) <= 128 and _SERIAL_RE.match(serial))
 
 
-def _remote_path(value: str) -> str:
+def remote_path(value: str, protect: bool = True) -> str:
     path = str(value or "").strip()
     if not path.startswith("/") or "\x00" in path:
         raise AdbSpyError("路径必须是 Android 绝对路径")
     path = posixpath.normpath(path)
-    if path in _PROTECTED_PATHS:
+    if protect and path in _PROTECTED_PATHS:
         raise AdbSpyError(f"拒绝操作受保护路径 {path}")
     return path
 
 
-def _parse_devices(output: str) -> List[Dict[str, str]]:
+def parse_devices(output: str) -> List[Dict[str, str]]:
     devices: List[Dict[str, str]] = []
     for line in output.splitlines():
         line = line.strip()
@@ -98,7 +98,7 @@ def _parse_devices(output: str) -> List[Dict[str, str]]:
     return devices
 
 
-def _parse_ls(output: str) -> List[Dict[str, Any]]:
+def parse_ls(output: str) -> List[Dict[str, Any]]:
     files: List[Dict[str, Any]] = []
     for raw in output.splitlines():
         line = raw.strip()
@@ -565,17 +565,17 @@ class _AdbSpyHandler(BaseHTTPRequestHandler):
             code, out, err = app.run(["devices", "-l"], timeout=30)
             if code != 0:
                 raise AdbSpyError(err.strip() or out.strip() or "adb devices 失败")
-            self._send_json(_parse_devices(out))
+            self._send_json(parse_devices(out))
             return
         serial = self._serial(query)
         if path == "/api/files":
             remote = self._query(query, "path") or "/"
-            remote = _remote_path(remote)
+            remote = remote_path(remote)
             listing = app.ok_shell(serial, f"ls -l {shlex.quote(remote.rstrip('/') + '/')}", timeout=30)
-            self._send_json(_parse_ls(listing))
+            self._send_json(parse_ls(listing))
             return
         if path == "/api/download":
-            remote = _remote_path(self._query(query, "path"))
+            remote = remote_path(self._query(query, "path"))
             data = app.binary(["-s", serial, "exec-out", "cat", remote])
             name = os.path.basename(remote).replace('"', "") or "download.bin"
             self._send_bytes(
@@ -585,7 +585,7 @@ class _AdbSpyHandler(BaseHTTPRequestHandler):
             )
             return
         if path == "/api/view":
-            remote = _remote_path(self._query(query, "path"))
+            remote = remote_path(self._query(query, "path"))
             data = app.binary(["-s", serial, "exec-out", "cat", remote])
             self._send_bytes(data, _view_type(remote))
             return
@@ -626,8 +626,8 @@ class _AdbSpyHandler(BaseHTTPRequestHandler):
         if path == "/api/rename":
             payload = self._read_json()
             serial = self._payload_serial(payload)
-            old = _remote_path(str(payload.get("oldPath") or ""))
-            new = _remote_path(str(payload.get("newPath") or ""))
+            old = remote_path(str(payload.get("oldPath") or ""))
+            new = remote_path(str(payload.get("newPath") or ""))
             code, out, err = app.shell(serial, f"mv {shlex.quote(old)} {shlex.quote(new)}")
             if code != 0:
                 raise AdbSpyError(err.strip() or out.strip() or "重命名失败")
@@ -635,7 +635,7 @@ class _AdbSpyHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/delete":
             serial = self._serial(query)
-            remote = _remote_path(self._query(query, "path"))
+            remote = remote_path(self._query(query, "path"))
             code, out, err = app.shell(serial, f"rm -rf {shlex.quote(remote)}")
             if code != 0:
                 raise AdbSpyError(err.strip() or out.strip() or "删除失败")
@@ -677,7 +677,7 @@ class _AdbSpyHandler(BaseHTTPRequestHandler):
         serial = fields.get("serial", "")
         if not _valid_serial(serial):
             raise AdbSpyError("无效的 device serial")
-        remote = _remote_path(fields.get("path", ""))
+        remote = remote_path(fields.get("path", ""))
         if not filename or filename in (".", "..") or file_data is None:
             raise AdbSpyError("上传缺少文件")
         temp = tempfile.NamedTemporaryFile(delete=False, suffix=os.path.splitext(filename)[1])

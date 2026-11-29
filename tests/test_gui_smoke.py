@@ -34,10 +34,26 @@ def test_main_window_builds_all_pages(monkeypatch, tmp_path):
             assert window._stack.currentWidget() is not None
             assert window._page_map[key] is not None
         assert window._btn_install_cert_page is not None
-        assert window._adbspy is None
-        assert window._adbspy_badge.text() == "○ 未启动"
+        assert not hasattr(window, "_adbspy")
+        assert window._adbspy_badge.text() == "○ 未选择设备"
+        assert window._adbspy_tabs.count() == 3
+        assert window._adbspy_device_combo.count() == 1
+        assert window._adbspy_cmd_output.isReadOnly()
+        assert window._adbspy_term_output.isReadOnly()
+        assert window._adbspy_file_table.columnCount() == 4
         window._show("adbspy")
         assert window._stack.currentWidget() is window._stack.widget(window._page_map["adbspy"])
+        window._adbspy_files_loaded(
+            "total 8\n"
+            "drwxr-xr-x 2 root root 4096 2026-01-02 03:04 Download\n"
+            "-rw-r--r-- 1 root root 123 2026-01-02 03:04 hello.txt\n"
+        )
+        assert window._adbspy_file_table.rowCount() == 2
+        assert window._adbspy_file_table.item(0, 0).text() == "Download/"
+        assert window._adbspy_file_table.item(0, 0).data(
+            Qt.ItemDataRole.UserRole
+        )["is_dir"]
+        assert window._adbspy_file_table.item(1, 1).text() == "123 B"
         assert window._btn_proxy_ca_install is not None
         assert window._btn_proxy_ca_export is not None
         assert window._proxy_bypass is not None

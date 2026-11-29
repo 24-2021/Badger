@@ -145,6 +145,21 @@ def build_qss(theme: str) -> str:
     }}
     QTableCornerButton::section {{ background: {c['input']}; border: none; }}
 
+    QTabWidget::pane {{
+        background: {c['card']}; border: 1px solid {c['border']}; border-radius: 6px;
+        top: -1px;
+    }}
+    QTabBar::tab {{
+        background: {c['input']}; color: {c['text2']}; border: 1px solid {c['border']};
+        border-bottom: none; border-top-left-radius: 6px; border-top-right-radius: 6px;
+        padding: 6px 16px; margin-right: 2px;
+    }}
+    QTabBar::tab:hover {{ color: {c['text1']}; }}
+    QTabBar::tab:selected {{
+        background: {c['card']}; color: {c['text1']}; border-color: {c['border']};
+        border-bottom: 1px solid {c['card']};
+    }}
+
     QCheckBox {{ spacing: 6px; color: {c['text2']}; background: transparent; }}
     QCheckBox::indicator {{
         width: 14px; height: 14px; border: 1px solid {c['border2']};

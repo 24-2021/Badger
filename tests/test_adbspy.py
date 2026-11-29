@@ -14,7 +14,7 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from src.adbspy import AdbSpyServer
+from src.adbspy import AdbSpyError, AdbSpyServer, parse_ls, remote_path
 
 
 def fake_runner(args, timeout):
@@ -53,6 +53,34 @@ def fake_runner(args, timeout):
     if args[:1] == ["connect"]:
         return 0, "connected to 192.0.2.10:5555\n", ""
     return 1, "", "unexpected command"
+
+
+def test_parse_ls_handles_dirs_files_and_spaces():
+    entries = parse_ls(
+        "total 12\n"
+        "drwxr-xr-x 2 root root 4096 2026-01-02 03:04 Download\n"
+        "-rw-r--r-- 1 root root 123 2026-01-02 03:04 hello world.txt\n"
+        "lrwxrwxrwx 1 root root 21 2026-01-02 03:04 sdcard -> /storage/self/primary\n"
+    )
+    assert [entry["name"] for entry in entries] == [
+        "Download",
+        "hello world.txt",
+        "sdcard",
+    ]
+    assert entries[0]["is_dir"] is True
+    assert entries[0]["size"] == "4096"
+    assert entries[1]["is_dir"] is False
+    assert entries[1]["size"] == "123"
+    assert entries[2]["is_dir"] is True
+
+
+def test_remote_path_normalizes_and_protects_root():
+    assert remote_path("/sdcard/../sdcard/./Download") == "/sdcard/Download"
+    assert remote_path("/", protect=False) == "/"
+    with pytest.raises(AdbSpyError):
+        remote_path("/")
+    with pytest.raises(AdbSpyError):
+        remote_path("sdcard")
 
 
 @pytest.fixture()

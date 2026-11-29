@@ -12,7 +12,7 @@ Badger is intended only for Android app and device security testing, teaching an
 - **No warranty**: device damage, data loss, service interruption or legal liability caused by using this tool is borne by the user.
 - **Vulnerability reporting**: if you discover a security issue in Badger itself, report it privately according to [SECURITY.md](SECURITY.md) rather than publishing directly exploitable details.
 
-A desktop security debugging tool for Android apps. The interface follows `First` in the same directory (a WeChat Mini Program debugging tool), with the functionality rewritten for Android: ADB device/app management, Frida sessions, hook scripts, API capture, the ADBSpy device web console, APK decompilation and sensitive-information scanning, Logcat, plus **MCP automation**, **combined client and server security testing** and **AVD emulator** support.
+A desktop security debugging tool for Android apps. The interface follows `First` in the same directory (a WeChat Mini Program debugging tool), with the functionality rewritten for Android: ADB device/app management, Frida sessions, hook scripts, API capture, the ADBSpy device console, APK decompilation and sensitive-information scanning, Logcat, plus **MCP automation**, **combined client and server security testing** and **AVD emulator** support.
 
 > Use only on apps and devices for which you hold explicit authorization. Do not use it for unauthorized penetration testing, cracking or data acquisition.
 
@@ -29,7 +29,7 @@ A desktop security debugging tool for Android apps. The interface follows `First
 - **Safe CA rotation**: proxy leaf certificates are cached by the current CA fingerprint, so leaves issued by an old CA are never reused after the CA is replaced. Installing into the system trust store also fixes SELinux labels, but the target app (including Chrome) must still be force-stopped and restarted because Android caches trust anchors at process start.
 - **External traffic capture**: a built-in, dependency-free HTTP/HTTPS MITM proxy; `adb reverse` plus a global proxy captures the app's OkHttp, WebView and native network requests, recording request/response headers, bodies, status codes and timings, with endpoint aggregation and HAR export; decrypted traffic can optionally be forwarded to a Burp/Yakit upstream proxy.
 - **Server-side API testing**: the "Server test" dialog on the capture page aggregates traffic into a filterable endpoint/parameter table; select checks, set a request budget, then scan the selected or all endpoints, with results listed by severity and full requests/responses available. The same capability is exposed through the MCP `api_surface` / `api_scan` tools. Probes include unauthenticated replay, object id +1 (IDOR), arbitrary `Origin` (CORS), `OPTIONS` method enumeration and error leakage; every probe request is written into the capture buffer (`source=mcp-probe`), and results land in `analysis/<package>/server_findings.json` and can be merged into the security report.
-- **ADBSpy web console**: a standalone page starts a device console with one click, managing devices, files and an interactive shell in the system browser; it shows app/process information, contacts, SMS, location, Wi-Fi, battery, CPU and screenshots. The service listens only on a random `127.0.0.1` port and generates a one-time token on every start, exchanged for an `HttpOnly; SameSite=Strict` cookie; no QtWebEngine is pulled in and nothing listens on the LAN.
+- **ADBSpy device console**: a native page drives the local adb directly, with a command terminal, an interactive terminal and a file manager (browse, upload, download, mkdir, rename, delete); it starts no web service and never opens a browser. MCP still exposes a separate loopback HTTP/WebSocket console through `adbspy_start`.
 - **APK analysis**: pull base/split APKs by package, with optional jadx decompilation; if `dex_dump/` already contains runtime-dumped DEX files, they are decompiled and merged into the same `jadx/sources`; built-in rules scan for AccessKeys, private keys, JWTs, database connection strings, hardcoded passwords, Bearer tokens, Firebase, ID card numbers, URLs/IPs and more; generates `findings.json` and `report.html`; supports custom rules via `patterns.json`; after decompilation, "Save sources" copies them to any directory, and the MCP `analysis_*` tools provide read-only source auditing.
 - **Runtime unpacking**: `dex_dump.js` records `DexClassLoader` / `InMemoryDexClassLoader` entry points and scans memory for DEX, saving them under `analysis/<package>/dex_dump/`; the APK analysis page can "Decompile dumped DEX" and merge the result into `jadx/sources`, with same-name classes taken from the dumped version; when "Decompile sources" is unchecked, only the raw DEX bytes are scanned for sensitive information. `obfuscation_trace.js` records class loading, reflection and dynamic-proxy metadata to help locate obfuscated entry points.
 - **Automatic decompilation / hook generation**: `apk_decompile` runs jadx on its own (device package or local APK) and produces `analysis/<package>/jadx/sources`; `hook_generate` locates crypto, network, anti-debug, storage and native classes and methods in the sources and generates `hook_scripts/generated/gen_<package>_<topic>.js` from fixed templates, which `frida_script_load(name="generated/...")` loads directly, preventing the AI from hand-writing blind JS.
@@ -414,31 +414,31 @@ Logcat supports filtering by PID, tag, text and level; checking "Current target 
 confirming crash stacks, SSL handshake failures and native logs. Logs can be cleared or exported, and are stored separately from Badger's own events in the
 "Runtime log".
 
-## ADBSpy device web console
+## ADBSpy device console (native)
 
-The sidebar's "ADBSpy" page puts device operations into a local browser, which is handy for quickly inspecting files, running commands or taking screenshots
-outside the desktop GUI. It is implemented as a standalone module, `src/adbspy.py`; the front-end static assets come from the `24adbspy` project, and the backend
-has been rewritten to follow Badger's authentication model.
+The sidebar's "ADBSpy" page drives the local adb directly; it starts no HTTP service and never opens the system browser. The device combo box at the top stays in
+sync with "Console", and switching devices rebuilds the terminal and directory views.
 
-1. First select an online device in "Console", then open "ADBSpy".
-2. Click "Start": the service binds to a random `127.0.0.1` port and generates a one-time access token.
-3. After starting, the system browser opens automatically; if it does not, click "Open in browser" or "Copy address" to visit manually. The token is only used
-   for the first request, after which it is exchanged for an `HttpOnly; SameSite=Strict; Path=/` cookie and a 302 redirect to `/`, so it never stays in the
-   address bar.
-4. The page supports the device list, ADB connection, file browse/upload/download/delete/rename/view, an interactive shell, screenshots, app and process
-   information, contacts, SMS, location, Wi-Fi, battery, CPU and system version.
-5. Click "Stop" to end the HTTP service and terminate all interactive shell processes; closing the GUI also stops it automatically.
+1. Select an online device in "Console"; opening "ADBSpy" synchronizes the device list automatically, or click "Refresh devices".
+2. "Command terminal" runs a one-shot `adb shell` command, streams its output and appends the exit code; a running command can be stopped.
+3. "Interactive terminal" uses `adb shell -t -t` to keep a PTY, preserving prompts and continuous output; it can reconnect after disconnecting.
+4. "File manager" opens `/sdcard` by default and supports double-click navigation, path entry, parent, refresh, upload, download, mkdir, rename and delete;
+   the table shows name, size, permissions and modification time.
+5. Delete runs `rm -rf` after confirmation and rejects protected root paths such as `/`, `/system` and `/data`. Closing the GUI terminates every command,
+   terminal and file process.
+
+The MCP tools `adbspy_start`, `adbspy_stop` and `adbspy_status` still provide a separate loopback HTTP/WebSocket console for AI clients, independent of the GUI
+page. That service listens only on a random `127.0.0.1` port, generates a one-time token on every start, and exchanges it for an
+`HttpOnly; SameSite=Strict` cookie; `adbspy_start` returns the URL for this run, while `status` never returns the token.
 
 Security model:
 
-- It listens on loopback only and rejects non-loopback `Host` headers and cross-site WebSocket `Origin` headers; it is never exposed to the LAN.
-- All static files, APIs and WebSockets validate the token/cookie; the token differs on every start.
+- The GUI page listens on no port and never goes through a browser; it only uses the local adb and authorized devices.
+- The MCP service listens on loopback only and rejects non-loopback `Host` headers and cross-site WebSocket `Origin` headers.
 - File deletion rejects protected root paths such as `/`, `/system` and `/data`; remote paths are normalized before being handed to adb.
-- Android permissions are not bypassed: whether contacts, SMS, location and similar endpoints return data depends on adb shell and the target Android version's
+- Android permissions are not bypassed: whether contacts, SMS, location and similar data are reachable depends on adb shell and the target Android version's
   permissions. ADBSpy is not a root tool and provides no privilege escalation.
-- The module executes shell commands and file operations, so start it only on authorized devices.
-
-Corresponding MCP tools: `adbspy_start`, `adbspy_stop`, `adbspy_status`. `adbspy_start` returns the URL for this run; `status` never returns the token.
+- The page executes shell commands and file operations, so use it only on authorized devices.
 
 ## APK decompilation (local JADX)
 
@@ -1195,12 +1195,12 @@ Badger/
 ├── adb.cmd              # project-root adb wrapper
 ├── .gitattributes       # fixed line endings for Windows/Linux scripts
 ├── gui.py               # main window and 12 pages
-├── adbspy_static/       # ADBSpy browser front end (xterm.js, attribution)
+├── adbspy_static/       # ADBSpy MCP/HTTP front end (xterm.js, attribution)
 ├── scripts/
 │   └── setup_android.py # compatibility entry point forwarding to src/android_setup.py
 ├── src/
 │   ├── adb.py           # ADB wrapper and output parsing
-│   ├── adbspy.py        # ADBSpy loopback HTTP/WebSocket service and device APIs
+│   ├── adbspy.py        # ADBSpy parsers, loopback HTTP/WebSocket service and device APIs
 │   ├── android_setup.py # download JDK/SDK/emulator/image and create an AVD
 │   ├── automation.py    # automation sessions shared by the GUI and MCP
 │   ├── api_proxy.py     # HTTP/HTTPS MITM proxy, records, endpoints, HAR
@@ -1307,6 +1307,7 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - Added `tests/test_adbspy.py`: token/cookie, static path traversal, file/shell/device information, protected-path deletion blocking and the WebSocket terminal.
 - Added `README.en.md` and `README.ru.md`; all three READMEs now pin the security statement and language switcher at the top, and `SECURITY.md` is new.
 - Windows/macOS packaging now includes `adbspy_static/`, with the version unified as `1.3.5`.
+- Subsequent source replaces the GUI "ADBSpy" page with a native console: local adb command terminal, interactive terminal and file manager; the MCP loopback HTTP/WebSocket service is unchanged.
 
 ### v1.3.4
 
