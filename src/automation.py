@@ -152,6 +152,8 @@ def _package_payload(item: PackageInfo) -> Dict[str, object]:
         "version_code": item.version_code,
         "system": item.system,
         "pid": item.pid,
+        "install_time": item.install_time,
+        "last_update": item.last_update,
     }
 
 

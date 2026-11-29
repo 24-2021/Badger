@@ -15,6 +15,7 @@ from src.adb import (
     parse_foreground_package,
     parse_logcat_line,
     parse_package_dump,
+    parse_package_times,
     parse_pm_packages,
     parse_ps_frida,
     resolve_adb_path,
@@ -75,6 +76,58 @@ def test_parse_package_dump_and_foreground():
     topResumedActivity=ActivityRecord{456 u10 com.other.app/.Launcher}
     """
     assert parse_foreground_package(activity) == "com.example.app"
+
+
+def test_list_packages_merges_install_times_and_system_flag(monkeypatch):
+    adb = Adb("adb", "serial")
+
+    def fake_run(_self, *args, timeout=None):
+        command = " ".join(str(arg) for arg in args)
+        if command == "shell pm list packages -f --show-versioncode":
+            return (
+                "package:/system/app/SystemUI/SystemUI.apk=com.android.systemui versionCode:35\n"
+                "package:/data/app/com.demo-1/base.apk=com.demo versionCode:12\n"
+            )
+        if command == "shell pm list packages -f -3 --show-versioncode":
+            return "package:/data/app/com.demo-1/base.apk=com.demo versionCode:12\n"
+        if command == "shell dumpsys package":
+            return (
+                "Package [com.android.systemui] (a):\n"
+                "  firstInstallTime=2022-01-01 09:00:00\n"
+                "  lastUpdateTime=2024-01-01 09:00:00\n"
+                "Package [com.demo] (b):\n"
+                "  firstInstallTime=2023-05-01 10:00:00\n"
+                "  lastUpdateTime=2024-05-01 11:00:00\n"
+            )
+        raise AdbError(command)
+
+    monkeypatch.setattr(Adb, "run", fake_run)
+    packages = {item.package: item for item in adb.list_packages(include_system=True)}
+    assert packages["com.demo"].system is False
+    assert packages["com.android.systemui"].system is True
+    assert packages["com.demo"].install_time == "2023-05-01 10:00:00"
+    assert packages["com.demo"].last_update == "2024-05-01 11:00:00"
+
+
+def test_parse_package_times_groups_by_package():
+    output = """
+Packages:
+  Package [com.example.alpha] (abc):
+    userId=10123
+    firstInstallTime=2024-01-01 10:00:00
+    lastUpdateTime=2024-02-02 11:00:00
+  Package [com.example.beta] (def):
+    userId=10124
+  Package [com.example.alpha] (duplicate):
+    firstInstallTime=2030-01-01 00:00:00
+"""
+    times = parse_package_times(output)
+    assert times["com.example.alpha"] == {
+        "install_time": "2024-01-01 10:00:00",
+        "last_update": "2024-02-02 11:00:00",
+    }
+    assert times["com.example.beta"]["install_time"] == ""
+    assert times["com.example.alpha"]["install_time"] == "2024-01-01 10:00:00"
 
 
 def test_logcat_parse_and_filters():

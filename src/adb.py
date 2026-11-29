@@ -56,6 +56,7 @@ class PackageInfo:
     system: bool = False
     pid: Optional[int] = None
     install_time: str = ""
+    last_update: str = ""
 
     @property
     def display(self) -> str:
@@ -230,6 +231,36 @@ def parse_pm_packages(output: str, system: bool = False) -> List[PackageInfo]:
     return result
 
 
+def parse_package_times(output: str) -> Dict[str, Dict[str, str]]:
+    """Map package names to first-install / last-update timestamps.
+
+    `dumpsys package` prints all packages in one call, avoiding one ADB round
+    trip per app::
+
+        Package [com.example] (abc):
+          firstInstallTime=2024-01-01 10:00:00
+          lastUpdateTime=2024-02-02 11:00:00
+    """
+    result: Dict[str, Dict[str, str]] = {}
+    current = ""
+    for raw in output.splitlines():
+        line = raw.strip()
+        header = re.match(r"Package \[([^\]]+)\]", line)
+        if header:
+            current = header.group(1).strip()
+            result.setdefault(current, {"install_time": "", "last_update": ""})
+            continue
+        if not current:
+            continue
+        match = re.match(r"(firstInstallTime|lastUpdateTime)=(.+)", line)
+        if not match:
+            continue
+        key = "install_time" if match.group(1) == "firstInstallTime" else "last_update"
+        if not result[current][key]:
+            result[current][key] = match.group(2).strip()
+    return result
+
+
 def parse_package_dump(output: str) -> PackageDetails:
     """Extract the useful fields from `dumpsys package <pkg>`."""
     details = PackageDetails(package="")
@@ -387,19 +418,35 @@ class Adb:
         except (ValueError, IndexError):
             return None
 
-    def list_packages(self, include_system: bool = False) -> List[PackageInfo]:
-        flag = "" if include_system else "-3 "
+    def _pm_packages(self, third_party_only: bool) -> List[PackageInfo]:
+        flag = "-3 " if third_party_only else ""
         try:
             output = self.run("shell", f"pm list packages -f {flag}--show-versioncode", timeout=90)
         except AdbError:
             output = self.run("shell", f"pm list packages -f {flag}", timeout=90)
-        packages = parse_pm_packages(output, system=include_system)
+        return parse_pm_packages(output, system=False)
+
+    def package_times(self) -> Dict[str, Dict[str, str]]:
+        """Read install/update timestamps for every package in one ADB call."""
+        try:
+            output = self.run("shell", "dumpsys package", timeout=120)
+        except AdbError:
+            return {}
+        return parse_package_times(output)
+
+    def list_packages(self, include_system: bool = False) -> List[PackageInfo]:
+        packages = self._pm_packages(not include_system)
         if include_system:
             # The combined command cannot tell us which entries are system
             # apps; mark them by comparing against the third-party set.
-            third_party = {item.package for item in self.list_packages(False)}
+            third_party = {item.package for item in self._pm_packages(True)}
             for item in packages:
                 item.system = item.package not in third_party
+        times = self.package_times()
+        for item in packages:
+            stamps = times.get(item.package, {})
+            item.install_time = stamps.get("install_time", "")
+            item.last_update = stamps.get("last_update", "")
         return packages
 
     def package_details(self, package: str) -> PackageDetails:

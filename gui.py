@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QSplitter,
+    QSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QTreeWidget,
@@ -90,6 +91,7 @@ from src.mcp_log import log_path as mcp_log_path
 from src.mcp_log import note as mcp_note
 from src.mcp_log import strip_prefix as mcp_strip_prefix
 from src.mumu import find_mumu_cli, prepare_instance
+from src.server_audit import CHECK_ORDER, CHECK_TITLES
 from src.ui_theme import (
     AnimatedStackedWidget,
     LogView,
@@ -308,6 +310,25 @@ def save_config(config: dict) -> None:
             json.dump(payload, handle, ensure_ascii=False, indent=2)
     except OSError:
         pass
+
+
+SORT_ROLE = int(Qt.ItemDataRole.UserRole) + 1
+
+
+class SortableItem(QTableWidgetItem):
+    """Table item sorted by an explicit key instead of its display text."""
+
+    def __lt__(self, other) -> bool:
+        left = self.data(SORT_ROLE)
+        right = other.data(SORT_ROLE) if isinstance(other, QTableWidgetItem) else None
+        if left is None:
+            left = self.text()
+        if right is None:
+            right = other.text() if isinstance(other, QTableWidgetItem) else str(other)
+        try:
+            return left < right
+        except TypeError:
+            return str(left) < str(right)
 
 
 class CryptoDialog(QDialog):
@@ -646,6 +667,332 @@ class CryptoDialog(QDialog):
             self.status_label.setText(f"保存失败: {exc}")
             return
         self.status_label.setText(f"已保存到 {path}")
+
+
+class ApiAuditDialog(QDialog):
+    """Server-side API inventory plus active probing for captured traffic."""
+
+    def __init__(self, parent, session, package: str = ""):
+        super().__init__(parent)
+        self._session = session
+        self._package = package if valid_package(package) else ""
+        self._surface: dict = {}
+        self._findings: list[dict] = []
+        self._queue: queue.Queue = queue.Queue()
+        self._busy = False
+        self._closed = False
+        self.setWindowTitle("服务端接口测试")
+        self.resize(1180, 820)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 16, 16, 16)
+        root.setSpacing(8)
+
+        head = QHBoxLayout()
+        head.addWidget(make_label("主机", cls="muted"))
+        self._host_combo = QComboBox()
+        self._host_combo.setMinimumWidth(260)
+        self._host_combo.addItem("全部主机", "")
+        self._host_combo.currentIndexChanged.connect(lambda _: self._refresh_surface())
+        head.addWidget(self._host_combo)
+        head.addWidget(make_button("刷新接口", self._refresh_surface))
+        self._summary = make_label("", cls="muted")
+        head.addWidget(self._summary)
+        head.addStretch()
+        head.addWidget(
+            make_label(f"归属: {self._package or '未选择包名（不落盘）'}", cls="muted")
+        )
+        root.addLayout(head)
+
+        self._endpoint_table = QTableWidget(0, 8)
+        self._endpoint_table.setHorizontalHeaderLabels(
+            ["方法", "主机", "路径模板", "次数", "状态码", "鉴权头", "参数", "测试提示"]
+        )
+        self._endpoint_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._endpoint_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self._endpoint_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._endpoint_table.setShowGrid(False)
+        self._endpoint_table.setAlternatingRowColors(True)
+        self._endpoint_table.verticalHeader().setVisible(False)
+        self._endpoint_table.verticalHeader().setDefaultSectionSize(26)
+        header = self._endpoint_table.horizontalHeader()
+        for column in range(8):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(7, QHeaderView.ResizeMode.Stretch)
+        header.setSortIndicator(2, Qt.SortOrder.AscendingOrder)
+        root.addWidget(self._endpoint_table, 3)
+
+        scan_row = QHBoxLayout()
+        scan_row.setSpacing(8)
+        scan_row.addWidget(make_label("检查", cls="muted"))
+        self._checks: dict = {}
+        for key in ("unauth", "idor", "cors", "methods", "errors"):
+            box = QCheckBox(CHECK_TITLES[key].split("（")[0])
+            box.setChecked(True)
+            box.setToolTip(CHECK_TITLES[key])
+            self._checks[key] = box
+            scan_row.addWidget(box)
+        scan_row.addSpacing(8)
+        scan_row.addWidget(make_label("请求预算", cls="muted"))
+        self._max_requests = QSpinBox()
+        self._max_requests.setRange(1, 200)
+        self._max_requests.setValue(30)
+        self._max_requests.setSuffix(" 请求")
+        scan_row.addWidget(self._max_requests)
+        self._btn_scan_selected = make_button("扫描选中", lambda: self._scan(True), cls="primary")
+        self._btn_scan_selected.setToolTip("仅探测表格中选中的端点")
+        scan_row.addWidget(self._btn_scan_selected)
+        self._btn_scan_all = make_button("扫描全部", lambda: self._scan(False))
+        self._btn_scan_all.setToolTip("探测当前表格中的全部端点")
+        scan_row.addWidget(self._btn_scan_all)
+        self._status = make_label("端点来自已捕获流量；只对授权目标探测", cls="muted")
+        scan_row.addWidget(self._status, 1)
+        root.addLayout(scan_row)
+
+        self._findings_table = QTableWidget(0, 5)
+        self._findings_table.setHorizontalHeaderLabels(["级别", "检查", "标题", "端点", "证据"])
+        self._findings_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._findings_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self._findings_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._findings_table.setShowGrid(False)
+        self._findings_table.verticalHeader().setVisible(False)
+        self._findings_table.verticalHeader().setDefaultSectionSize(26)
+        find_header = self._findings_table.horizontalHeader()
+        for column in range(5):
+            find_header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        find_header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        find_header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        self._findings_table.itemDoubleClicked.connect(
+            lambda item: self._show_finding(item.row())
+        )
+        root.addWidget(self._findings_table, 2)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(120)
+        self._timer.timeout.connect(self._poll_scan)
+        self._timer.start()
+        self._refresh_surface()
+
+    def _sync_hosts(self, hosts: list) -> None:
+        current = self._host_combo.currentData() or ""
+        names = [str(item.get("host", "")) for item in hosts if item.get("host")]
+        self._host_combo.blockSignals(True)
+        self._host_combo.clear()
+        self._host_combo.addItem("全部主机", "")
+        for name in names:
+            self._host_combo.addItem(name, name)
+        index = self._host_combo.findData(current)
+        self._host_combo.setCurrentIndex(max(0, index))
+        self._host_combo.blockSignals(False)
+
+    def _refresh_surface(self) -> None:
+        if self._closed:
+            return
+        try:
+            everything = self._session.api_surface(limit=1000)
+        except Exception as exc:  # noqa: BLE001 - surface is best effort
+            self._status.setText(f"读取接口失败: {exc}")
+            return
+        self._sync_hosts(everything.get("hosts", []))
+        host = self._host_combo.currentData() or ""
+        try:
+            surface = everything if not host else self._session.api_surface(host=host, limit=1000)
+        except Exception as exc:  # noqa: BLE001
+            self._status.setText(f"读取接口失败: {exc}")
+            return
+        self._surface = surface
+        endpoints = list(surface.get("endpoints", []))
+        endpoint_header = self._endpoint_table.horizontalHeader()
+        sort_column = endpoint_header.sortIndicatorSection()
+        sort_order = endpoint_header.sortIndicatorOrder()
+        self._endpoint_table.setSortingEnabled(False)
+        self._endpoint_table.setRowCount(0)
+        for endpoint in endpoints:
+            row = self._endpoint_table.rowCount()
+            self._endpoint_table.insertRow(row)
+            params = [f"q:{name}" for name in endpoint.get("query_keys", [])]
+            params += [f"b:{name}" for name in endpoint.get("body_keys", [])]
+            values = (
+                endpoint.get("method", ""),
+                endpoint.get("host", ""),
+                endpoint.get("path_template", ""),
+                endpoint.get("count", 0),
+                ", ".join(str(value) for value in endpoint.get("statuses", [])) or "-",
+                ", ".join(endpoint.get("auth_headers", [])) or "-",
+                ", ".join(params) or "-",
+                "；".join(endpoint.get("hints", [])),
+            )
+            for column, value in enumerate(values):
+                item = SortableItem(str(value))
+                item.setToolTip(
+                    f"{endpoint.get('sample_url', '')}\n" + "；".join(endpoint.get("hints", []))
+                )
+                if column == 3:
+                    item.setData(SORT_ROLE, int(value or 0))
+                if column == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, endpoint)
+                self._endpoint_table.setItem(row, column, item)
+        self._endpoint_table.setSortingEnabled(True)
+        self._endpoint_table.sortItems(sort_column, sort_order)
+        self._summary.setText(
+            f"{surface.get('total', 0)} 个接口 · {surface.get('records', 0)} 条记录"
+        )
+
+    def _selected_endpoints(self) -> list[dict]:
+        rows = sorted({index.row() for index in self._endpoint_table.selectedIndexes()})
+        result = []
+        for row in rows:
+            item = self._endpoint_table.item(row, 0)
+            endpoint = item.data(Qt.ItemDataRole.UserRole) if item else None
+            if isinstance(endpoint, dict):
+                result.append(endpoint)
+        return result
+
+    def _scan(self, selected_only: bool) -> None:
+        if self._busy:
+            return
+        endpoints = self._selected_endpoints() if selected_only else [
+            self._endpoint_table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+            for row in range(self._endpoint_table.rowCount())
+            if self._endpoint_table.item(row, 0) is not None
+        ]
+        endpoints = [item for item in endpoints if isinstance(item, dict)]
+        if not endpoints:
+            self._status.setText("没有可扫描的接口；先抓包或刷新接口")
+            return
+        ids = sorted({int(item.get("sample_id", 0) or 0) for item in endpoints} - {0})
+        if not ids:
+            self._status.setText("接口缺少捕获样本 id，无法重放")
+            return
+        checks = [key for key in CHECK_ORDER if self._checks[key].isChecked()]
+        if not checks:
+            self._status.setText("至少选择一项检查")
+            return
+        budget = self._max_requests.value()
+        self._busy = True
+        self._btn_scan_selected.setEnabled(False)
+        self._btn_scan_all.setEnabled(False)
+        self._status.setText(f"扫描 {len(ids)} 个接口（请求预算 {budget}）…")
+        target = self._queue = queue.Queue()
+        session = self._session
+        package = self._package
+
+        def worker() -> None:
+            try:
+                result = session.api_scan(
+                    ids=ids,
+                    checks=checks,
+                    max_requests=budget,
+                    timeout=12.0,
+                    package=package,
+                )
+            except Exception as exc:  # noqa: BLE001 - reported in the dialog
+                result = {"ok": False, "error": str(exc)}
+            target.put(result)
+
+        threading.Thread(target=worker, name="badger-api-scan", daemon=True).start()
+
+    def _poll_scan(self) -> None:
+        if self._closed:
+            return
+        try:
+            result = self._queue.get_nowait()
+        except queue.Empty:
+            return
+        self._busy = False
+        self._btn_scan_selected.setEnabled(True)
+        self._btn_scan_all.setEnabled(True)
+        if not result.get("ok", False):
+            message = str(result.get("error", "扫描失败"))
+            self._status.setText(f"扫描失败: {message}")
+            self._notify("error", f"服务端扫描失败: {message}")
+            return
+        self._render_findings(result)
+        summary = result.get("summary", {})
+        text = (
+            f"完成：{summary.get('total', 0)} 个发现"
+            f"（高 {summary.get('high', 0)} / 中 {summary.get('medium', 0)}）"
+            f" · {result.get('requests', 0)} 次请求"
+        )
+        if result.get("truncated"):
+            text += " · 达到预算被截断"
+        path = str(result.get("path", ""))
+        if path:
+            text += f" · 已保存 {os.path.basename(path)}"
+        self._status.setText(text)
+        self._notify(
+            "warning" if summary.get("total") else "success",
+            text + (f"（{path}）" if path else ""),
+        )
+        self._refresh_surface()
+
+    def _render_findings(self, result: dict) -> None:
+        self._findings = [item for item in result.get("findings", []) if isinstance(item, dict)]
+        self._findings_table.setRowCount(0)
+        theme = THEMES.get(getattr(self.parent(), "_theme_name", ""), THEMES["dark"])
+        colors = {
+            "high": theme.get("error", "#f87171"),
+            "medium": theme.get("warning", "#fbbf24"),
+            "low": theme.get("accent_text", "#60a5fa"),
+            "info": theme.get("text3", "#94a3b8"),
+        }
+        for finding in self._findings:
+            row = self._findings_table.rowCount()
+            self._findings_table.insertRow(row)
+            severity = str(finding.get("severity", "info"))
+            values = (
+                severity.upper(),
+                finding.get("check", ""),
+                finding.get("title", ""),
+                finding.get("endpoint", ""),
+                finding.get("evidence", ""),
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                item.setToolTip(str(value))
+                if column == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, finding)
+                    item.setForeground(QBrush(QColor(colors.get(severity, colors["info"]))))
+                self._findings_table.setItem(row, column, item)
+        self._findings_table.resizeColumnToContents(0)
+
+    def _show_finding(self, row: int) -> None:
+        item = self._findings_table.item(row, 0)
+        finding = item.data(Qt.ItemDataRole.UserRole) if item else None
+        if not isinstance(finding, dict):
+            return
+        request = json.dumps(finding.get("request", {}), ensure_ascii=False, indent=2)
+        response = json.dumps(finding.get("response", {}), ensure_ascii=False, indent=2)
+        text = (
+            f"{finding.get('title', '')}\n"
+            f"级别: {finding.get('severity', '')} · 检查: {finding.get('check', '')}\n"
+            f"端点: {finding.get('endpoint', '')}\n\n"
+            f"证据:\n{finding.get('evidence', '')}\n\n"
+            f"建议:\n{finding.get('recommendation', '')}\n\n"
+            f"请求:\n{request}\n\n响应:\n{response}"
+        )
+        dialog = QDialog(self)
+        dialog.setWindowTitle(str(finding.get("title", "发现详情")))
+        dialog.resize(900, 700)
+        layout = QVBoxLayout(dialog)
+        view = QPlainTextEdit()
+        view.setReadOnly(True)
+        view.setFont(mono_font())
+        view.setPlainText(text)
+        layout.addWidget(view, 1)
+        copy = make_button("复制详情", lambda: QApplication.clipboard().setText(text))
+        layout.addWidget(copy)
+        dialog.exec()
+
+    def _notify(self, level: str, message: str) -> None:
+        app = self.parent()
+        if hasattr(app, "_log_add"):
+            app._log_add(level, message, "API")
+
+    def closeEvent(self, event) -> None:
+        self._closed = True
+        self._timer.stop()
+        super().closeEvent(event)
 
 
 class App(QMainWindow):
@@ -1261,8 +1608,10 @@ class App(QMainWindow):
         top.addWidget(self._btn_refresh_apps)
         card_lay.addLayout(top)
 
-        self._app_table = QTableWidget(0, 4)
-        self._app_table.setHorizontalHeaderLabels(["包名", "版本", "类型", "APK 路径"])
+        self._app_table = QTableWidget(0, 6)
+        self._app_table.setHorizontalHeaderLabels(
+            ["包名", "版本", "类型", "首次安装", "最近更新", "APK 路径"]
+        )
         self._app_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._app_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._app_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -1270,11 +1619,16 @@ class App(QMainWindow):
         self._app_table.setAlternatingRowColors(True)
         self._app_table.verticalHeader().setVisible(False)
         self._app_table.verticalHeader().setDefaultSectionSize(28)
+        self._app_table.setSortingEnabled(True)
         header = self._app_table.horizontalHeader()
+        header.setSortIndicator(0, Qt.SortOrder.AscendingOrder)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        header.setToolTip("点击任意列标题排序；再次点击切换升序/降序")
         self._app_table.itemSelectionChanged.connect(self._app_selection_changed)
         self._app_table.itemDoubleClicked.connect(lambda item: self._use_app_row(item.row()))
         card_lay.addWidget(self._app_table, 1)
@@ -1448,7 +1802,9 @@ class App(QMainWindow):
         self._btn_proxy_toggle = make_button("开始代理", self._toggle_proxy, cls="primary")
         self._btn_proxy_toggle.setToolTip("启动本地 MITM 代理并设置设备全局代理")
         bar_lay.addWidget(self._btn_proxy_toggle)
-        bar_lay.addWidget(make_button("接口", self._show_proxy_endpoints))
+        server_btn = make_button("服务端测试", self._show_server_audit)
+        server_btn.setToolTip("汇总捕获接口，并主动检查去鉴权、IDOR、CORS、方法与报错泄露")
+        bar_lay.addWidget(server_btn)
         bar_lay.addWidget(make_button("导出 HAR", self._export_proxy_har))
         self._proxy_state = make_label("代理: 未运行", cls="muted")
         bar_lay.addWidget(self._proxy_state)
@@ -3160,16 +3516,34 @@ class App(QMainWindow):
         self._render_apps()
         self._log_add("info", f"已加载 {len(self._packages)} 个应用", "ADB")
 
+    @staticmethod
+    def _app_time_text(value: str) -> str:
+        text = str(value or "").strip()
+        if not text:
+            return "-"
+        try:
+            return datetime.strptime(text, "%Y-%m-%d %H:%M:%S").strftime("%Y-%m-%d %H:%M")
+        except ValueError:
+            return text
+
     def _render_apps(self) -> None:
         if not hasattr(self, "_app_table"):
             return
         needle = self._app_filter.text().strip().lower() if hasattr(self, "_app_filter") else ""
         rows = []
         for package in self._packages:
-            haystack = f"{package.package} {package.version_name} {package.apk_path}".lower()
+            haystack = (
+                f"{package.package} {package.version_name} {package.apk_path} "
+                f"{package.install_time} {package.last_update}"
+            ).lower()
             if needle and needle not in haystack:
                 continue
             rows.append(package)
+        header = self._app_table.horizontalHeader()
+        sort_column = header.sortIndicatorSection()
+        sort_order = header.sortIndicatorOrder()
+        selected = self._selected_app_package()
+        self._app_table.setSortingEnabled(False)
         self._app_table.setRowCount(0)
         for package in rows:
             row = self._app_table.rowCount()
@@ -3178,15 +3552,39 @@ class App(QMainWindow):
             if package.version_name and package.version_code:
                 version += f" ({package.version_code})"
             type_text = "系统" if package.system else "第三方"
+            install = self._app_time_text(package.install_time)
+            updated = self._app_time_text(package.last_update)
             path = package.apk_path or "-"
-            for col, value in enumerate((package.package, version, type_text, path)):
-                item = QTableWidgetItem(value)
+            values = (package.package, version, type_text, install, updated, path)
+            keys = (
+                package.package.lower(),
+                package.version_code if package.version_code is not None else -1,
+                1 if package.system else 0,
+                package.install_time or "",
+                package.last_update or "",
+                package.apk_path.lower(),
+            )
+            for col, (value, key) in enumerate(zip(values, keys)):
+                item = SortableItem(value)
+                item.setData(SORT_ROLE, key)
                 item.setToolTip(value)
+                if col == 3 and package.install_time:
+                    item.setToolTip(package.install_time)
+                elif col == 4 and package.last_update:
+                    item.setToolTip(package.last_update)
                 if col == 0:
                     item.setData(Qt.ItemDataRole.UserRole, package.package)
                 self._app_table.setItem(row, col, item)
             if package.package == self._foreground:
                 self._app_table.item(row, 2).setText(f"前台 · {type_text}")
+        self._app_table.setSortingEnabled(True)
+        self._app_table.sortItems(sort_column, sort_order)
+        if selected:
+            for row in range(self._app_table.rowCount()):
+                item = self._app_table.item(row, 0)
+                if item is not None and item.data(Qt.ItemDataRole.UserRole) == selected:
+                    self._app_table.selectRow(row)
+                    break
         self._app_count.setText(f"{len(rows)} / {len(self._packages)} 个应用")
 
     def _selected_app_package(self) -> str:
@@ -4541,28 +4939,12 @@ class App(QMainWindow):
         self._proxy_state.setText("代理: 停止中…")
         self._submit("proxy_stop", job)
 
-    def _show_proxy_endpoints(self) -> None:
+    def _show_server_audit(self) -> None:
         session = self._api_session
         if session is None:
-            self._log_add("warning", "代理未启动，暂无接口。", "API")
+            self._log_add("warning", "先启动代理并抓包，再汇总服务端接口。", "API")
             return
-        endpoints = session.proxy_endpoints().get("endpoints", [])
-        lines = []
-        for item in endpoints:
-            lines.append(
-                f"{item.get('endpoint', '')}\n"
-                f"  次数 {item.get('count', 0)} · 状态 {item.get('statuses', [])} · "
-                f"最近 {item.get('last_seen', '')} · 样例 {item.get('sample_url', '')}"
-            )
-        dialog = QDialog(self)
-        dialog.setWindowTitle(f"接口列表 · {len(endpoints)} 个")
-        dialog.resize(900, 620)
-        layout = QVBoxLayout(dialog)
-        view = QPlainTextEdit()
-        view.setReadOnly(True)
-        view.setFont(mono_font())
-        view.setPlainText("\n\n".join(lines) or "暂无接口；启动代理并操作 App 后重试。")
-        layout.addWidget(view)
+        dialog = ApiAuditDialog(self, session, self._package_value())
         dialog.exec()
 
     def _export_proxy_har(self) -> None:

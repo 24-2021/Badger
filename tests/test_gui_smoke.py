@@ -15,7 +15,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 import gui  # noqa: E402
-from src.adb import Device  # noqa: E402
+from src.adb import Device, PackageInfo  # noqa: E402
 
 
 def test_main_window_builds_all_pages(monkeypatch, tmp_path):
@@ -199,6 +199,167 @@ def test_crypto_dialog_prefills_and_decrypts(monkeypatch, tmp_path):
             dialog._run()
             assert "hello crypto" in dialog.output_view.toPlainText()
             assert "完成" in dialog.status_label.text()
+        finally:
+            dialog.close()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_app_table_shows_install_times_and_sorts_by_semantic_value(monkeypatch, tmp_path):
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / "gui_config.json"))
+    monkeypatch.setattr(gui.App, "_refresh_devices", lambda self, persist=True: None)
+    app = QApplication.instance() or QApplication([])
+    window = gui.App()
+    try:
+        window._device_timer.stop()
+        window._packages = [
+            PackageInfo(
+                "com.zeta",
+                version_code=9,
+                version_name="1.0",
+                install_time="2024-03-01 10:00:00",
+                last_update="2023-12-01 09:00:00",
+            ),
+            PackageInfo(
+                "com.alpha",
+                version_code=10,
+                version_name="2.0",
+                install_time="2023-01-01 10:00:00",
+                last_update="2024-05-01 09:00:00",
+            ),
+            PackageInfo(
+                "com.mid",
+                version_code=2,
+                version_name="0.9",
+                install_time="2022-01-01 10:00:00",
+                last_update="2024-01-01 09:00:00",
+                system=True,
+            ),
+        ]
+        window._render_apps()
+        assert window._app_table.columnCount() == 6
+        headers = [
+            window._app_table.horizontalHeaderItem(column).text() for column in range(6)
+        ]
+        assert headers == ["包名", "版本", "类型", "首次安装", "最近更新", "APK 路径"]
+        by_package = {
+            window._app_table.item(row, 0).text(): window._app_table.item(row, 3).text()
+            for row in range(window._app_table.rowCount())
+        }
+        assert by_package["com.alpha"] == "2023-01-01 10:00"
+
+        window._app_table.sortItems(1, Qt.SortOrder.AscendingOrder)
+        versions = [window._app_table.item(row, 0).text() for row in range(3)]
+        assert versions == ["com.mid", "com.zeta", "com.alpha"]
+
+        window._app_table.sortItems(3, Qt.SortOrder.DescendingOrder)
+        installs = [window._app_table.item(row, 0).text() for row in range(3)]
+        assert installs == ["com.zeta", "com.alpha", "com.mid"]
+
+        window._app_table.selectRow(0)
+        assert window._selected_app_package() == "com.zeta"
+        window._render_apps()
+        assert window._selected_app_package() == "com.zeta"
+        assert window._app_table.item(0, 0).text() == "com.zeta"
+    finally:
+        window.close()
+        app.processEvents()
+
+
+class _FakeAuditSession:
+    def __init__(self, result_path):
+        self.result_path = result_path
+        self.host_calls = []
+        self.scan_args = None
+        self.endpoint = {
+            "key": "GET https://api.example.com/api/users/{id}",
+            "method": "GET",
+            "host": "api.example.com",
+            "path": "/api/users/7",
+            "path_template": "/api/users/{id}",
+            "count": 2,
+            "sample_id": 9,
+            "statuses": [200],
+            "auth_headers": ["authorization"],
+            "query_keys": ["page"],
+            "body_keys": [],
+            "hints": ["路径含对象编号：IDOR / 越权测试"],
+            "sample_url": "https://api.example.com/api/users/7?page=1",
+        }
+
+    def api_surface(self, host="", limit=200):
+        self.host_calls.append(host)
+        endpoints = [self.endpoint] if host in ("", "api.example.com") else []
+        return {
+            "total": len(endpoints),
+            "records": 2,
+            "hosts": [{"host": "api.example.com", "requests": 2}],
+            "endpoints": endpoints,
+        }
+
+    def api_scan(self, **kwargs):
+        self.scan_args = kwargs
+        return {
+            "ok": True,
+            "findings": [
+                {
+                    "severity": "high",
+                    "check": "unauth",
+                    "title": "去除鉴权头后仍返回成功",
+                    "endpoint": "GET https://api.example.com/api/users/{id}",
+                    "evidence": "原状态 200 / 去鉴权后 200",
+                    "recommendation": "服务端校验登录态与对象归属",
+                    "request": {"method": "GET"},
+                    "response": {"status": 200},
+                }
+            ],
+            "summary": {"total": 1, "high": 1, "medium": 0, "low": 0, "info": 0},
+            "requests": 2,
+            "truncated": False,
+            "path": str(self.result_path),
+        }
+
+
+def test_server_audit_dialog_scans_selected_endpoint(monkeypatch, tmp_path):
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / "gui_config.json"))
+    monkeypatch.setattr(gui.App, "_refresh_devices", lambda self, persist=True: None)
+    app = QApplication.instance() or QApplication([])
+    window = gui.App()
+    fake = _FakeAuditSession(tmp_path / "server_findings.json")
+    try:
+        window._device_timer.stop()
+        dialog = gui.ApiAuditDialog(window, fake, "com.demo.app")
+        try:
+            assert dialog._endpoint_table.rowCount() == 1
+            assert dialog._endpoint_table.columnCount() == 8
+            assert dialog._host_combo.count() == 2
+            assert "1 个接口" in dialog._summary.text()
+            dialog._host_combo.setCurrentIndex(1)
+            app.processEvents()
+            assert fake.host_calls[-1] == "api.example.com"
+
+            dialog._endpoint_table.selectRow(0)
+            dialog._scan(True)
+            deadline = time.time() + 3
+            while dialog._busy and time.time() < deadline:
+                app.processEvents()
+                QTest.qWait(10)
+            assert not dialog._busy
+            assert fake.scan_args is not None
+            assert fake.scan_args["ids"] == [9]
+            assert fake.scan_args["package"] == "com.demo.app"
+            assert fake.scan_args["checks"] == [
+                "errors",
+                "unauth",
+                "idor",
+                "cors",
+                "methods",
+            ]
+            assert dialog._findings_table.rowCount() == 1
+            assert dialog._findings_table.item(0, 0).text() == "HIGH"
+            assert "完成" in dialog._status.text()
+            assert "server_findings.json" in dialog._status.text()
         finally:
             dialog.close()
     finally:
