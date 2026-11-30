@@ -44,6 +44,8 @@ _SERIAL_RE = re.compile(r"^[A-Za-z0-9_.:\-]+$")
 _ADDRESS_RE = re.compile(r"^[A-Za-z0-9.\-]+(?::[0-9]+)?$")
 _TOKEN_COOKIE = "adbspy_token"
 _MAX_JSON = 1024 * 1024
+_MAX_EDIT = 2 * 1024 * 1024
+_MAX_EDIT_JSON = _MAX_EDIT * 2 + 64 * 1024
 _MAX_UPLOAD = 128 * 1024 * 1024
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _PROTECTED_PATHS = {"/", "/system", "/data"}
@@ -306,6 +308,46 @@ class AdbSpyServer:
             raise AdbSpyError(_decode(proc.stderr).strip() or f"adb 退出码 {proc.returncode}")
         return proc.stdout
 
+    def read_text(self, serial: str, remote: str) -> str:
+        size_out = self.ok_shell(
+            serial, f"wc -c < {shlex.quote(remote)}", timeout=30
+        ).strip()
+        try:
+            size = int(size_out.splitlines()[-1])
+        except (ValueError, IndexError) as exc:
+            raise AdbSpyError("无法读取文件大小") from exc
+        if size > _MAX_EDIT:
+            raise AdbSpyError("文件超过 2 MiB，无法在编辑器中打开")
+        data = self.binary(["-s", serial, "exec-out", "cat", remote])
+        if len(data) > _MAX_EDIT:
+            raise AdbSpyError("文件超过 2 MiB，无法在编辑器中打开")
+        if b"\x00" in data:
+            raise AdbSpyError("文件包含 NUL 字节，可能是二进制文件")
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise AdbSpyError("文件不是有效的 UTF-8 文本") from exc
+
+    def write_text(
+        self, serial: str, remote: str, data: bytes, timeout: float = 180.0
+    ) -> None:
+        if len(data) > _MAX_EDIT:
+            raise AdbSpyError("文件超过 2 MiB，无法保存")
+        temp = tempfile.NamedTemporaryFile(delete=False, suffix=".txt")
+        try:
+            temp.write(data)
+            temp.close()
+            code, out, err = self.run(
+                ["-s", serial, "push", temp.name, remote], timeout
+            )
+            if code != 0:
+                raise AdbSpyError(err.strip() or out.strip() or "保存失败")
+        finally:
+            try:
+                os.unlink(temp.name)
+            except OSError:
+                pass
+
     def shell(self, serial: str, command: str, timeout: float = 60.0) -> Tuple[int, str, str]:
         return self.run(["-s", serial, "shell", command], timeout)
 
@@ -456,8 +498,8 @@ class _AdbSpyHandler(BaseHTTPRequestHandler):
             raise AdbSpyError(f"请求体超过限制（{limit // 1024 // 1024} MB）")
         return self.rfile.read(length) if length else b""
 
-    def _read_json(self) -> Dict[str, Any]:
-        body = self._read_body()
+    def _read_json(self, limit: int = _MAX_JSON) -> Dict[str, Any]:
+        body = self._read_body(limit)
         try:
             payload = json.loads(body.decode("utf-8") or "{}")
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -584,6 +626,17 @@ class _AdbSpyHandler(BaseHTTPRequestHandler):
                 extra={"Content-Disposition": f'attachment; filename="{name}"'},
             )
             return
+        if path == "/api/file":
+            remote = remote_path(self._query(query, "path"))
+            content = app.read_text(serial, remote)
+            self._send_json(
+                {
+                    "path": remote,
+                    "content": content,
+                    "size": len(content.encode("utf-8")),
+                }
+            )
+            return
         if path == "/api/view":
             remote = remote_path(self._query(query, "path"))
             data = app.binary(["-s", serial, "exec-out", "cat", remote])
@@ -622,6 +675,21 @@ class _AdbSpyHandler(BaseHTTPRequestHandler):
             if code != 0 or err.strip():
                 result["error"] = err.strip() or out.strip()
             self._send_json(result)
+            return
+        if path == "/api/file":
+            payload = self._read_json(_MAX_EDIT_JSON)
+            serial = self._payload_serial(payload)
+            remote = remote_path(str(payload.get("path") or ""))
+            content = payload.get("content")
+            if not isinstance(content, str):
+                raise AdbSpyError("content 必须是字符串")
+            if "\x00" in content:
+                raise AdbSpyError("content 不能包含 NUL 字节")
+            data = content.encode("utf-8")
+            if len(data) > _MAX_EDIT:
+                raise AdbSpyError("文件超过 2 MiB，无法保存")
+            app.write_text(serial, remote, data)
+            self._send_json({"message": "Saved successfully", "size": len(data)})
             return
         if path == "/api/rename":
             payload = self._read_json()

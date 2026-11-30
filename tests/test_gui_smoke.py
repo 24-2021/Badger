@@ -872,3 +872,40 @@ def test_hook_auto_cell_toggles_from_any_point(monkeypatch, tmp_path):
     finally:
         window.close()
         app.processEvents()
+
+
+def test_adb_file_editor_tracks_dirty_and_saves():
+    app = QApplication.instance() or QApplication([])
+    saves = []
+    dialog = gui.AdbFileEditorDialog("/sdcard/hello.txt", "hello", saves.append)
+    try:
+        assert not dialog.is_dirty()
+        assert not dialog.save_btn.isEnabled()
+        assert dialog.state_label.text() == "无修改"
+
+        dialog.editor.setPlainText("hello world")
+        assert dialog.is_dirty()
+        assert dialog.save_btn.isEnabled()
+        assert dialog.state_label.text() == "已修改"
+
+        dialog.save()
+        assert saves == ["hello world"]
+        assert dialog.editor.isReadOnly()
+        assert not dialog.save_btn.isEnabled()
+        assert dialog.state_label.text() == "保存中…"
+
+        dialog.cancel_save()
+        assert not dialog.editor.isReadOnly()
+        assert dialog.is_dirty()
+        assert dialog.state_label.text() == "保存已取消"
+
+        dialog.save()
+        assert saves == ["hello world", "hello world"]
+        dialog.save_ok("hello world")
+        assert not dialog.is_dirty()
+        assert not dialog.editor.isReadOnly()
+        assert dialog.save_btn.isEnabled() is False
+        assert dialog.state_label.text() == "已保存到设备"
+    finally:
+        dialog.deleteLater()
+        app.processEvents()

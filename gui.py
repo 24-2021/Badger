@@ -9,6 +9,7 @@ import shlex
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -133,6 +134,7 @@ from src.ui_theme import (
 
 BASE_DIR = APP_DIR
 APP_VERSION = "1.3.6"
+ADBSPY_EDIT_MAX = 2 * 1024 * 1024
 HOOK_DIR = os.path.join(BASE_DIR, "hook_scripts")
 ANALYSIS_DIR = os.path.join(BASE_DIR, "analysis")
 CUSTOM_RULES_FILE = os.path.join(BASE_DIR, "patterns.json")
@@ -698,6 +700,132 @@ class CryptoDialog(QDialog):
         self.status_label.setText(f"已保存到 {path}")
 
 
+class AdbFileEditorDialog(QDialog):
+    """Plain-text editor for one file on the selected Android device."""
+
+    def __init__(self, path: str, text: str, on_save, parent=None) -> None:
+        super().__init__(parent)
+        self.path = path
+        self._saved_text = text
+        self._on_save = on_save
+        self._saving = False
+        self.setWindowTitle(f"编辑 · {path}")
+        self.resize(920, 640)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(8)
+
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        path_label = make_label(path, cls="muted")
+        path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        head.addWidget(path_label, 1)
+        head.addWidget(make_label("UTF-8", cls="muted"))
+        root.addLayout(head)
+
+        self.editor = QPlainTextEdit()
+        self.editor.setPlainText(text)
+        self.editor.setFont(mono_font(1))
+        self.editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.editor.setTabStopDistance(32)
+        self.editor.textChanged.connect(self._refresh_state)
+        root.addWidget(self.editor, 1)
+
+        foot = QHBoxLayout()
+        foot.setSpacing(8)
+        self.state_label = make_label("", cls="muted")
+        foot.addWidget(self.state_label, 1)
+        self.save_btn = make_button("保存", self.save, cls="primary")
+        self.save_btn.setEnabled(False)
+        foot.addWidget(self.save_btn)
+        self.close_btn = make_button("关闭", self.close)
+        foot.addWidget(self.close_btn)
+        root.addLayout(foot)
+
+        self._save_shortcut = QShortcut(
+            QKeySequence(QKeySequence.StandardKey.Save), self
+        )
+        self._save_shortcut.activated.connect(self.save)
+        self._refresh_state()
+
+    def is_dirty(self) -> bool:
+        return self.editor.toPlainText() != self._saved_text
+
+    def _refresh_state(self) -> None:
+        if self._saving:
+            return
+        dirty = self.is_dirty()
+        self.save_btn.setEnabled(dirty)
+        self.state_label.setText("已修改" if dirty else "无修改")
+
+    def save(self) -> None:
+        if self._saving:
+            return
+        text = self.editor.toPlainText()
+        if text == self._saved_text:
+            self._refresh_state()
+            return
+        self._saving = True
+        self.editor.setReadOnly(True)
+        self.save_btn.setEnabled(False)
+        self.close_btn.setEnabled(False)
+        self.state_label.setText("保存中…")
+        self._on_save(text)
+
+    def save_ok(self, text: str) -> None:
+        self._saving = False
+        self._saved_text = text
+        self.editor.setReadOnly(False)
+        self.close_btn.setEnabled(True)
+        self._refresh_state()
+        self.state_label.setText("已保存到设备")
+
+    def save_failed(self, message: str) -> None:
+        self._saving = False
+        self.editor.setReadOnly(False)
+        self.close_btn.setEnabled(True)
+        self._refresh_state()
+        self.state_label.setText(f"保存失败: {message}")
+        QMessageBox.warning(self, "保存失败", message)
+
+    def cancel_save(self) -> None:
+        """Return the editor to an editable state after its save is aborted."""
+        if not self._saving:
+            return
+        self._saving = False
+        self.editor.setReadOnly(False)
+        self.close_btn.setEnabled(True)
+        self._refresh_state()
+        self.state_label.setText("保存已取消")
+
+    def _confirm_close(self) -> bool:
+        if self._saving:
+            QMessageBox.information(self, "正在保存", "文件正在保存，请稍候。")
+            return False
+        if not self.is_dirty():
+            return True
+        answer = QMessageBox.question(
+            self,
+            "未保存的更改",
+            "文件尚未保存，确定关闭？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+    def reject(self) -> None:
+        if self._confirm_close():
+            super().reject()
+
+    def closeEvent(self, event) -> None:
+        if not self._confirm_close():
+            event.ignore()
+            return
+        event.accept()
+        self.done(QDialog.DialogCode.Rejected)
+
+
 class ApiAuditDialog(QDialog):
     """Server-side API inventory plus active probing for captured traffic."""
 
@@ -1074,6 +1202,9 @@ class App(QMainWindow):
         self._adbspy_cmd_proc = None
         self._adbspy_term_proc = None
         self._adbspy_file_proc = None
+        self._adbspy_edit_proc = None
+        self._adbspy_edit_temp = ""
+        self._adbspy_edit_dialog = None
         self._adbspy_path = "/sdcard"
         self._adbspy_active_serial = ""
         self._adbspy_term_serial = ""
@@ -2144,12 +2275,14 @@ class App(QMainWindow):
         action_row.setSpacing(8)
         self._adbspy_upload_btn = make_button("上传", self._adbspy_upload)
         self._adbspy_download_btn = make_button("下载", self._adbspy_download)
+        self._adbspy_edit_btn = make_button("查看/编辑", self._adbspy_edit_selected)
         self._adbspy_mkdir_btn = make_button("新建文件夹", self._adbspy_mkdir)
         self._adbspy_rename_btn = make_button("重命名", self._adbspy_rename)
         self._adbspy_delete_btn = make_button("删除", self._adbspy_delete, cls="danger")
         for button in (
             self._adbspy_upload_btn,
             self._adbspy_download_btn,
+            self._adbspy_edit_btn,
             self._adbspy_mkdir_btn,
             self._adbspy_rename_btn,
             self._adbspy_delete_btn,
@@ -2295,6 +2428,7 @@ class App(QMainWindow):
             self._adbspy_detail.setText("请先在「控制台」连接设备，或点击刷新设备。")
         cmd_running = self._adbspy_proc_running(self._adbspy_cmd_proc)
         file_busy = self._adbspy_proc_running(self._adbspy_file_proc)
+        edit_busy = self._adbspy_proc_running(self._adbspy_edit_proc)
         selected = self._adbspy_selected_entry()
         self._adbspy_cmd_run_btn.setEnabled(bool(serial) and not cmd_running)
         self._adbspy_cmd_stop_btn.setEnabled(cmd_running)
@@ -2313,6 +2447,13 @@ class App(QMainWindow):
             self._adbspy_delete_btn,
         ):
             button.setEnabled(bool(serial) and not file_busy and selected is not None)
+        self._adbspy_edit_btn.setEnabled(
+            bool(serial)
+            and not file_busy
+            and not edit_busy
+            and selected is not None
+            and not selected.get("is_dir")
+        )
         self._adbspy_path_ent.setEnabled(bool(serial) and not file_busy)
         if message:
             self._adbspy_file_status.setText(message)
@@ -2326,6 +2467,7 @@ class App(QMainWindow):
         self._adbspy_stop_command(silent=True)
         self._adbspy_term_stop(silent=True)
         self._adbspy_file_cancel()
+        self._adbspy_edit_cancel()
         self._adbspy_cmd_output.clear()
         self._adbspy_term_view.reset_session()
         self._adbspy_file_table.setRowCount(0)
@@ -2562,7 +2704,9 @@ class App(QMainWindow):
         return posixpath.normpath(posixpath.join(self._adbspy_path, name))
 
     def _adbspy_navigate(self, path: str = "") -> None:
-        if self._adbspy_proc_running(self._adbspy_file_proc):
+        if self._adbspy_proc_running(self._adbspy_file_proc) or self._adbspy_proc_running(
+            self._adbspy_edit_proc
+        ):
             self._adbspy_file_status.setText("文件操作进行中，请稍候")
             return
         target = self._adbspy_safe_path(path or self._adbspy_path_ent.text())
@@ -2639,11 +2783,256 @@ class App(QMainWindow):
         if item is None:
             return
         entry = item.data(Qt.ItemDataRole.UserRole)
-        if isinstance(entry, dict) and entry.get("is_dir"):
+        if not isinstance(entry, dict):
+            return
+        if entry.get("is_dir"):
             self._adbspy_navigate(self._adbspy_join(str(entry.get("name", ""))))
+        else:
+            self._adbspy_open_editor(entry)
+
+    def _adbspy_edit_selected(self) -> None:
+        entry = self._adbspy_selected_entry()
+        if entry is None:
+            return
+        if entry.get("is_dir"):
+            self._adbspy_file_status.setText("请选择文件")
+            return
+        self._adbspy_open_editor(entry)
+
+    def _adbspy_open_editor(self, entry: dict) -> None:
+        serial = self._adbspy_serial()
+        if not serial:
+            self._adbspy_file_status.setText("未选择设备")
+            return
+        dialog = self._adbspy_edit_dialog
+        if dialog is not None:
+            dialog.raise_()
+            dialog.activateWindow()
+            self._adbspy_file_status.setText("请先关闭当前编辑器")
+            return
+        if self._adbspy_proc_running(self._adbspy_file_proc) or self._adbspy_proc_running(
+            self._adbspy_edit_proc
+        ):
+            self._adbspy_file_status.setText("文件操作进行中，请稍候")
+            return
+        name = str(entry.get("name", ""))
+        remote = self._adbspy_safe_path(self._adbspy_join(name))
+        if not remote:
+            return
+        try:
+            size = int(str(entry.get("size", "")))
+        except (TypeError, ValueError):
+            size = None
+        if size is not None and size > ADBSPY_EDIT_MAX:
+            QMessageBox.warning(
+                self,
+                "文件过大",
+                f"文件大小 {self._adbspy_size_text(str(size))}，"
+                "超过 2 MiB，无法在编辑器中打开。",
+            )
+            return
+        proc = QProcess(self)
+        proc.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
+        chunks = bytearray()
+
+        def collect() -> None:
+            chunks.extend(bytes(proc.readAllStandardOutput()))
+
+        def finished(code: int, status) -> None:
+            collect()
+            self._adbspy_editor_loaded(
+                proc, code, status, serial, remote, bytes(chunks)
+            )
+
+        proc.readyReadStandardOutput.connect(collect)
+        proc.finished.connect(finished)
+        proc.errorOccurred.connect(
+            lambda error: self._adbspy_editor_error(proc, error, "读取")
+        )
+        self._adbspy_edit_proc = proc
+        self._adbspy_file_status.setText(f"读取 {name}…")
+        proc.start(
+            self._adbspy_adb_path(),
+            ["-s", serial, "exec-out", "cat", remote],
+        )
+        self._adbspy_update()
+
+    def _adbspy_editor_loaded(
+        self, proc, code: int, status, serial: str, remote: str, data: bytes
+    ) -> None:
+        if proc is not self._adbspy_edit_proc:
+            return
+        self._adbspy_edit_proc = None
+        stderr = bytes(proc.readAllStandardError()).decode("utf-8", errors="replace")
+        error_string = proc.errorString()
+        proc.deleteLater()
+        if code != 0 or status == QProcess.ExitStatus.CrashExit:
+            detail = stderr.strip().splitlines()
+            message = detail[-1] if detail else error_string
+            self._adbspy_file_status.setText(f"读取文件失败: {message}")
+            QMessageBox.warning(self, "无法打开文件", f"读取文件失败: {message}")
+            self._adbspy_update()
+            return
+        if len(data) > ADBSPY_EDIT_MAX:
+            QMessageBox.warning(
+                self,
+                "文件过大",
+                "文件超过 2 MiB，无法在编辑器中打开。",
+            )
+            self._adbspy_update()
+            return
+        if b"\x00" in data:
+            QMessageBox.warning(
+                self,
+                "无法打开文件",
+                "文件包含 NUL 字节，可能是二进制文件，无法以文本编辑。",
+            )
+            self._adbspy_update()
+            return
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            QMessageBox.warning(
+                self,
+                "无法打开文件",
+                "文件不是有效的 UTF-8 文本，无法以文本编辑。",
+            )
+            self._adbspy_update()
+            return
+        dialog = AdbFileEditorDialog(
+            remote,
+            text,
+            lambda edited: self._adbspy_save_editor(remote, serial, edited),
+            self,
+        )
+        dialog.finished.connect(lambda _: self._adbspy_editor_closed(dialog))
+        self._adbspy_edit_dialog = dialog
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        self._adbspy_file_status.setText(f"已打开 {os.path.basename(remote)}")
+        self._adbspy_update()
+
+    def _adbspy_editor_closed(self, dialog) -> None:
+        if dialog is self._adbspy_edit_dialog:
+            self._adbspy_edit_dialog = None
+        dialog.deleteLater()
+        self._adbspy_update()
+
+    def _adbspy_editor_error(self, proc, error, action: str) -> None:
+        if error != QProcess.ProcessError.FailedToStart:
+            return
+        if proc is not self._adbspy_edit_proc:
+            return
+        self._adbspy_edit_proc = None
+        self._adbspy_cleanup_edit_temp()
+        message = f"{action}启动失败: {proc.errorString()}"
+        dialog = self._adbspy_edit_dialog
+        if dialog is not None:
+            dialog.save_failed(message)
+        else:
+            self._adbspy_file_status.setText(message)
+            QMessageBox.warning(self, "无法打开文件", message)
+        proc.deleteLater()
+        self._adbspy_update()
+
+    def _adbspy_cleanup_edit_temp(self) -> None:
+        temp, self._adbspy_edit_temp = self._adbspy_edit_temp, ""
+        if temp:
+            try:
+                os.unlink(temp)
+            except OSError:
+                pass
+
+    def _adbspy_save_editor(self, remote: str, serial: str, text: str) -> None:
+        dialog = self._adbspy_edit_dialog
+        if dialog is None:
+            return
+        if not serial:
+            dialog.save_failed("设备已断开")
+            return
+        if self._adbspy_proc_running(self._adbspy_edit_proc):
+            dialog.save_failed("另一个文件操作仍在进行，请稍候")
+            return
+        data = text.encode("utf-8")
+        if len(data) > ADBSPY_EDIT_MAX:
+            dialog.save_failed("文件超过 2 MiB，无法保存")
+            return
+        try:
+            fd, temp = tempfile.mkstemp(prefix="badger-edit-", suffix=".txt")
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+        except OSError as exc:
+            dialog.save_failed(f"创建临时文件失败: {exc}")
+            return
+        self._adbspy_edit_temp = temp
+        proc = QProcess(self)
+        proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        chunks: list[str] = []
+        proc.readyReadStandardOutput.connect(
+            lambda: chunks.append(self._adbspy_read_proc(proc))
+        )
+        proc.finished.connect(
+            lambda code, status: self._adbspy_editor_saved(
+                proc, code, status, remote, text, "".join(chunks)
+            )
+        )
+        proc.errorOccurred.connect(
+            lambda error: self._adbspy_editor_error(proc, error, "保存")
+        )
+        self._adbspy_edit_proc = proc
+        self._adbspy_file_status.setText(f"保存 {os.path.basename(remote)}…")
+        proc.start(
+            self._adbspy_adb_path(),
+            ["-s", serial, "push", temp, remote],
+        )
+        self._adbspy_update()
+
+    def _adbspy_editor_saved(
+        self, proc, code: int, status, remote: str, text: str, output: str
+    ) -> None:
+        if proc is not self._adbspy_edit_proc:
+            return
+        self._adbspy_edit_proc = None
+        self._adbspy_cleanup_edit_temp()
+        error_string = proc.errorString()
+        proc.deleteLater()
+        dialog = self._adbspy_edit_dialog
+        if code != 0 or status == QProcess.ExitStatus.CrashExit:
+            detail = output.strip().splitlines()
+            message = detail[-1] if detail else error_string
+            if dialog is not None:
+                dialog.save_failed(message)
+            else:
+                self._adbspy_file_status.setText(f"保存文件失败: {message}")
+                QMessageBox.warning(self, "保存失败", f"保存文件失败: {message}")
+            self._log_add("error", f"保存文件失败: {remote}: {message}", "ADBSpy")
+            self._adbspy_update()
+            return
+        if dialog is not None:
+            dialog.save_ok(text)
+        self._adbspy_file_status.setText("已保存到设备")
+        self._log_add("info", f"已保存到设备: {remote}", "ADBSpy")
+        self._adbspy_refresh_files()
+        self._adbspy_update()
+
+    def _adbspy_edit_cancel(self) -> None:
+        proc = self._adbspy_edit_proc
+        self._adbspy_edit_proc = None
+        dialog = self._adbspy_edit_dialog
+        if dialog is not None:
+            dialog.cancel_save()
+        if self._adbspy_proc_running(proc):
+            proc.kill()
+            proc.waitForFinished(1000)
+        if proc is not None:
+            proc.deleteLater()
+        self._adbspy_cleanup_edit_temp()
 
     def _adbspy_run_file(self, args: list, action: str, on_done) -> None:
-        if self._adbspy_proc_running(self._adbspy_file_proc):
+        if self._adbspy_proc_running(self._adbspy_file_proc) or self._adbspy_proc_running(
+            self._adbspy_edit_proc
+        ):
             self._adbspy_file_status.setText("文件操作进行中，请稍候")
             return
         proc = QProcess(self)
@@ -2800,6 +3189,7 @@ class App(QMainWindow):
         self._adbspy_stop_command(silent=True)
         self._adbspy_term_stop(silent=True)
         self._adbspy_file_cancel()
+        self._adbspy_edit_cancel()
 
     def _build_analysis(self) -> None:
         page = QWidget()

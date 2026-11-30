@@ -28,6 +28,19 @@ document.addEventListener('DOMContentLoaded', () => {
     const breadcrumbsContainer = document.getElementById('breadcrumbs');
     const fileTree = document.getElementById('file-tree');
 
+    // File editor
+    const editorModal = document.getElementById('file-editor-modal');
+    const editorPath = document.getElementById('file-editor-path');
+    const editorText = document.getElementById('file-editor-text');
+    const editorStatus = document.getElementById('file-editor-status');
+    const editorSaveBtn = document.getElementById('file-editor-save');
+    const editorCancelBtn = document.getElementById('file-editor-cancel');
+    const editorCloseBtn = document.getElementById('file-editor-close');
+    let editorOriginal = '';
+    let editorSaving = false;
+    let editorLoadId = 0;
+    let editorSerial = '';
+
     // Screenshot
     const captureBtn = document.getElementById('capture-btn');
     const screenshotImg = document.getElementById('screenshot-img');
@@ -270,6 +283,126 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // File Logic
+    function joinCurrentPath(name) {
+        let path = currentPathInput.value;
+        if (!path.endsWith('/')) path += '/';
+        return path + name;
+    }
+
+    function updateEditorState() {
+        if (editorSaving) return;
+        const dirty = editorText.value !== editorOriginal;
+        editorSaveBtn.disabled = !dirty;
+        editorStatus.textContent = dirty ? 'Unsaved changes' : 'No changes';
+    }
+
+    async function openEditor(file) {
+        if (!currentSerial) {
+            alert('Please select a device');
+            return;
+        }
+        if (!editorModal.classList.contains('hidden')) return;
+        const loadId = ++editorLoadId;
+        const path = joinCurrentPath(file.name);
+        const serial = currentSerial;
+        editorSerial = serial;
+        editorPath.textContent = path;
+        editorPath.title = path;
+        editorText.value = '';
+        editorText.readOnly = true;
+        editorOriginal = '';
+        editorSaving = false;
+        editorSaveBtn.disabled = true;
+        editorStatus.textContent = 'Loading...';
+        editorModal.classList.remove('hidden');
+        try {
+            const res = await fetch(`/api/file?serial=${encodeURIComponent(serial)}&path=${encodeURIComponent(path)}`);
+            const data = await res.json().catch(() => ({}));
+            if (loadId !== editorLoadId) return;
+            if (!res.ok) throw new Error(data.message || `HTTP ${res.status}`);
+            editorText.value = data.content;
+            editorOriginal = data.content;
+            editorText.readOnly = false;
+            editorStatus.textContent = 'No changes';
+            editorSaveBtn.disabled = true;
+            editorText.focus();
+        } catch (err) {
+            if (loadId !== editorLoadId) return;
+            editorModal.classList.add('hidden');
+            editorSerial = '';
+            alert('Open failed: ' + err.message);
+        }
+    }
+
+    function closeEditor() {
+        if (editorSaving) return;
+        if (editorText.value !== editorOriginal && !confirm('Discard unsaved changes?')) return;
+        editorLoadId++;
+        editorModal.classList.add('hidden');
+        editorText.value = '';
+        editorOriginal = '';
+        editorText.readOnly = false;
+        editorStatus.textContent = '';
+        editorSerial = '';
+    }
+
+    async function saveEditor() {
+        if (editorSaving || !editorSerial) return;
+        const content = editorText.value;
+        if (new Blob([content]).size > 2 * 1024 * 1024) {
+            alert('The file exceeds 2 MiB and cannot be saved.');
+            return;
+        }
+        editorSaving = true;
+        editorText.readOnly = true;
+        editorSaveBtn.disabled = true;
+        editorCancelBtn.disabled = true;
+        editorCloseBtn.disabled = true;
+        editorStatus.textContent = 'Saving...';
+        try {
+            const res = await fetch('/api/file', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    serial: editorSerial,
+                    path: editorPath.textContent,
+                    content
+                })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.message || `HTTP ${res.status}`);
+            editorOriginal = content;
+            editorStatus.textContent = 'Saved to device';
+            fetchFiles();
+        } catch (err) {
+            editorStatus.textContent = 'Save failed: ' + err.message;
+            alert('Save failed: ' + err.message);
+        } finally {
+            editorSaving = false;
+            editorText.readOnly = false;
+            editorCancelBtn.disabled = false;
+            editorCloseBtn.disabled = false;
+            editorSaveBtn.disabled = editorText.value === editorOriginal;
+        }
+    }
+
+    editorText.addEventListener('input', updateEditorState);
+    editorSaveBtn.addEventListener('click', saveEditor);
+    editorCancelBtn.addEventListener('click', closeEditor);
+    editorCloseBtn.addEventListener('click', closeEditor);
+    editorModal.addEventListener('click', (event) => {
+        if (event.target === editorModal) closeEditor();
+    });
+    editorModal.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            closeEditor();
+        } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+            event.preventDefault();
+            saveEditor();
+        }
+    });
+
     async function fetchFiles() {
         if (!currentSerial) return;
         const path = currentPathInput.value;
@@ -321,6 +454,10 @@ document.addEventListener('DOMContentLoaded', () => {
                     fetchFiles();
                 }
             };
+            item.ondblclick = (e) => {
+                if (e.target.tagName === 'BUTTON') return;
+                if (!file.is_dir) openEditor(file);
+            };
             
             const nameDiv = document.createElement('div');
             nameDiv.className = 'file-name';
@@ -342,6 +479,15 @@ document.addEventListener('DOMContentLoaded', () => {
             // But let's keep it simple for now
             
             if (!file.is_dir) {
+                // Edit
+                const editBtn = document.createElement('button');
+                editBtn.textContent = 'Edit';
+                editBtn.onclick = (e) => {
+                    e.stopPropagation();
+                    openEditor(file);
+                };
+                actionsSpan.appendChild(editBtn);
+
                 // View
                 const viewBtn = document.createElement('button');
                 viewBtn.textContent = 'View';

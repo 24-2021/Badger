@@ -120,6 +120,23 @@
             <div id="control-status" class="status-output"></div>
         </div>
     </div>
+
+    <div id="file-editor-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="file-editor-path">
+        <div class="file-editor-dialog">
+            <div class="file-editor-head">
+                <div id="file-editor-path" class="file-editor-path"></div>
+                <button id="file-editor-close" class="file-editor-close" title="Close">×</button>
+            </div>
+            <textarea id="file-editor-text" spellcheck="false" autocomplete="off"></textarea>
+            <div class="file-editor-foot">
+                <span id="file-editor-status" class="file-editor-status"></span>
+                <div class="file-editor-actions">
+                    <button id="file-editor-cancel">Close</button>
+                    <button id="file-editor-save">Save</button>
+                </div>
+            </div>
+        </div>
+    </div>
     <script src="app.js"></script>
 </body>
 </html>

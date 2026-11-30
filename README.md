@@ -31,7 +31,7 @@ Badger 仅用于**已获得明确书面授权**的 Android 应用与设备安全
 - **CA 切换安全**：代理叶子证书按当前 CA 指纹缓存；CA 被替换后不会复用旧 CA 签发的叶子证书。系统信任库安装会修正 SELinux 标签，但仍需强制停止并重启目标应用（包括 Chrome），因为 Android 在进程启动时缓存信任锚。
 - **外部流量捕获**：内置无第三方依赖的 HTTP/HTTPS MITM 代理；`adb reverse` + 全局代理抓取 App 的 OkHttp、WebView、原生网络请求，记录请求/响应头、Body、状态码与耗时，支持端点聚合与 HAR 导出；可选把解密流量转发到 Burp/Yakit 二级代理。
 - **服务端 API 测试**：捕获页的「服务端测试」对话框把流量聚合成可筛选的端点/参数表，勾选检查项并设置请求预算后可直接扫描选中或全部端点，结果按级别列出并可查看完整请求/响应；同一能力也通过 MCP `api_surface` / `api_scan` 提供。探测包括去鉴权重放、对象编号 +1（IDOR）、任意 `Origin`（CORS）、`OPTIONS` 方法枚举与响应报错泄露；所有探测请求写入抓包缓冲（`source=mcp-probe`），结果落盘 `analysis/<包名>/server_findings.json` 并可并入安全报告。
-- **ADBSpy 设备控制台**：原生页面直接调用本机 adb，提供命令终端、交互式终端和文件管理（浏览、上传、下载、新建、重命名、删除），不启动 Web 服务，也不跳转浏览器。MCP 仍通过 `adbspy_start` 提供独立的 loopback HTTP/WebSocket 控制台。
+- **ADBSpy 设备控制台**：原生页面直接调用本机 adb，提供命令终端、交互式终端和文件管理（浏览、查看/编辑文本、上传、下载、新建、重命名、删除），不启动 Web 服务，也不跳转浏览器。MCP 仍通过 `adbspy_start` 提供独立的 loopback HTTP/WebSocket 控制台。
 - **APK 分析**：按包名拉取 base/split APK，可选 jadx 反编译；若 `dex_dump/` 已有运行时脱壳 DEX，会把它们反编译并合并进同一份 `jadx/sources`；内置规则扫描 AccessKey、私钥、JWT、数据库连接串、硬编码密码、Bearer、Firebase、身份证、URL/IP 等；自动生成 `findings.json` 与 `report.html`；支持自定义规则 `patterns.json`；反编译完成后可「保存源码」到任意目录，并可通过 MCP `analysis_*` 工具只读审计源码。
 - **运行时脱壳**：用 `dex_dump.js` 记录 `DexClassLoader` / `InMemoryDexClassLoader` 入口并扫描内存中的 DEX，宿主保存到 `analysis/<包名>/dex_dump/`；APK 分析页可「反编译脱壳 DEX」，把运行时 DEX 反编译后合并到 `jadx/sources`，同名类以脱壳版本为准；取消「反编译源码」时只对 DEX 原始字节做敏感信息扫描。`obfuscation_trace.js` 记录类加载、反射和动态代理元数据，辅助定位混淆入口。
 - **自动反编译 / Hook 生成**：`apk_decompile` 独立跑 jadx（设备包或本地 APK），产出 `analysis/<包名>/jadx/sources`；`hook_generate` 在源码里定位加密、网络、反调试、存储、Native 类与方法，套用固定模板生成 `hook_scripts/generated/gen_<包名>_<主题>.js`，`frida_script_load(name="generated/...")` 直接加载，避免 AI 盲写 JS。
@@ -429,7 +429,8 @@ Badger 自身事件分开保存。
    Tab 补全、Ctrl+C/D/Z、粘贴与 ANSI 颜色均可用；支持回滚、鼠标选择、`Ctrl+Shift+C/V` 复制粘贴，
    窗口缩放会同步调整远端 PTY 行列；断开或按 `Ctrl+D` 后可重新连接。
 4. 「文件管理」默认打开 `/sdcard`，支持双击目录进入、路径跳转、上级、刷新、上传、下载、
-   新建文件夹、重命名与删除；列表显示名称、大小、权限和修改时间。
+   新建文件夹、重命名与删除；列表显示名称、大小、权限和修改时间。双击文件或点「查看/编辑」
+   可打开文本编辑器（上限 2 MiB，拒绝二进制与非 UTF-8），`Ctrl+S` 保存回设备原路径。
 5. 删除直接执行 `rm -rf`，删除前二次确认，并拒绝 `/`、`/system`、`/data` 等受保护根路径。
    关闭 GUI 会终止所有命令、终端和文件进程。
 
@@ -1286,6 +1287,7 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - 新增 `src/i18n.py` 运行时翻译层与 `src/i18n_en.json`、`src/i18n_ru.json` 词典，覆盖导航、页面标题、按钮、表单、表头、标签页、对话框、提示与占位符；日志、命令输出与抓包内容保持原文。
 - GUI「ADBSpy」页面改为原生控制台：本机 adb 命令终端、交互式终端与文件管理；MCP 的 loopback HTTP/WebSocket 服务保持不变。
 - ADBSpy 交互式终端改为内嵌 PTY：实时窗口尺寸同步、方向键/历史/Tab 补全、ANSI 颜色、回滚与复制；修复全局样式表覆盖终端等宽字体、导致光标与文本之间出现大段空白的问题。
+- ADBSpy 文件管理支持查看/编辑文本：双击文件或点「查看/编辑」打开编辑器，`Ctrl+S` 保存回设备原路径；上限 2 MiB，拒绝二进制与非 UTF-8。Web 控制台通过 `GET/POST /api/file` 同步支持。
 - Windows/macOS 打包加入 `src/i18n_en.json`、`src/i18n_ru.json`，版本统一为 `1.3.6`。
 
 ### v1.3.5

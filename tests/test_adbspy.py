@@ -3,6 +3,7 @@ import base64
 import http.client
 import json
 import os
+import shlex
 import socket
 import struct
 import subprocess
@@ -16,6 +17,13 @@ sys.path.insert(0, ROOT)
 
 from src.adbspy import AdbSpyError, AdbSpyServer, parse_ls, remote_path
 
+DEVICE_FILES = {
+    "/sdcard/hello.txt": b"hello\n",
+    "/sdcard/binary.txt": b"abc\x00def",
+    "/sdcard/huge.txt": b"x" * (2 * 1024 * 1024 + 1),
+}
+PUSHED = {}
+
 
 def fake_runner(args, timeout):
     if args == ["devices", "-l"]:
@@ -26,7 +34,24 @@ def fake_runner(args, timeout):
             "",
         )
     if args[:2] == ["-s", "emulator-5554"]:
+        if args[2:4] == ["exec-out", "cat"]:
+            data = DEVICE_FILES.get(args[4])
+            if data is None:
+                return 1, "", f"cat: {args[4]}: No such file or directory"
+            return 0, data.decode("utf-8", errors="replace"), ""
+        if args[2] == "push":
+            with open(args[3], "rb") as handle:
+                data = handle.read()
+            DEVICE_FILES[args[4]] = data
+            PUSHED[args[4]] = data
+            return 0, "1 file pushed\n", ""
         command = args[-1]
+        if command.startswith("wc -c < "):
+            path = shlex.split(command[len("wc -c < "):])[0]
+            data = DEVICE_FILES.get(path)
+            if data is None:
+                return 1, "", f"wc: {path}: No such file or directory"
+            return 0, f"{len(data)}\n", ""
         if command.startswith("ls -l "):
             return (
                 0,
@@ -81,6 +106,16 @@ def test_remote_path_normalizes_and_protects_root():
         remote_path("/")
     with pytest.raises(AdbSpyError):
         remote_path("sdcard")
+
+
+_DEFAULT_DEVICE_FILES = dict(DEVICE_FILES)
+
+
+@pytest.fixture(autouse=True)
+def reset_device_files():
+    DEVICE_FILES.clear()
+    DEVICE_FILES.update(_DEFAULT_DEVICE_FILES)
+    PUSHED.clear()
 
 
 @pytest.fixture()
@@ -201,6 +236,123 @@ def test_adbspy_files_shell_and_info(spy):
     )
     assert status == 200
     assert "level: 88" in json.loads(body)["raw"]
+
+
+def test_adbspy_reads_and_saves_text_file(spy):
+    server, url = spy
+    cookie = _cookie(server, url)
+    status, _, body = _request(
+        server,
+        "GET",
+        "/api/file?serial=emulator-5554&path=/sdcard/hello.txt",
+        cookie=cookie,
+    )
+    assert status == 200
+    data = json.loads(body)
+    assert data == {"path": "/sdcard/hello.txt", "content": "hello\n", "size": 6}
+
+    content = "你好\nworld\n"
+    status, _, body = _request(
+        server,
+        "POST",
+        "/api/file",
+        cookie=cookie,
+        body=json.dumps(
+            {
+                "serial": "emulator-5554",
+                "path": "/sdcard/hello.txt",
+                "content": content,
+            }
+        ),
+        headers={"Content-Type": "application/json"},
+    )
+    assert status == 200
+    assert json.loads(body)["size"] == len(content.encode("utf-8"))
+    assert PUSHED["/sdcard/hello.txt"] == content.encode("utf-8")
+
+    status, _, body = _request(
+        server,
+        "GET",
+        "/api/file?serial=emulator-5554&path=/sdcard/hello.txt",
+        cookie=cookie,
+    )
+    assert status == 200
+    assert json.loads(body)["content"] == content
+
+
+def test_adbspy_rejects_unsafe_or_binary_edits(spy, monkeypatch):
+    server, url = spy
+    cookie = _cookie(server, url)
+
+    status, _, body = _request(
+        server,
+        "GET",
+        "/api/file?serial=emulator-5554&path=/sdcard/binary.txt",
+        cookie=cookie,
+    )
+    assert status == 400
+    assert "NUL" in json.loads(body)["error"]
+
+    status, _, body = _request(
+        server,
+        "GET",
+        "/api/file?serial=emulator-5554&path=/sdcard/huge.txt",
+        cookie=cookie,
+    )
+    assert status == 400
+    assert "2 MiB" in json.loads(body)["error"]
+
+    monkeypatch.setattr(server, "binary", lambda args, timeout=120: b"\xff")
+    status, _, body = _request(
+        server,
+        "GET",
+        "/api/file?serial=emulator-5554&path=/sdcard/hello.txt",
+        cookie=cookie,
+    )
+    assert status == 400
+    assert "UTF-8" in json.loads(body)["error"]
+
+    status, _, body = _request(
+        server,
+        "GET",
+        "/api/file?serial=emulator-5554&path=/data",
+        cookie=cookie,
+    )
+    assert status == 400
+    assert "受保护" in json.loads(body)["error"]
+
+    status, _, body = _request(
+        server,
+        "POST",
+        "/api/file",
+        cookie=cookie,
+        body=json.dumps(
+            {
+                "serial": "emulator-5554",
+                "path": "/sdcard/hello.txt",
+                "content": "bad\x00text",
+            }
+        ),
+        headers={"Content-Type": "application/json"},
+    )
+    assert status == 400
+    assert "NUL" in json.loads(body)["error"]
+
+    status, _, _ = _request(
+        server,
+        "GET",
+        "/api/file?serial=emulator-5554&path=/sdcard/hello.txt",
+    )
+    assert status == 401
+
+    status, _, body = _request(
+        server,
+        "GET",
+        "/api/file?serial=bad%3Bserial&path=/sdcard/hello.txt",
+        cookie=cookie,
+    )
+    assert status == 400
+    assert "无效" in json.loads(body)["error"]
 
 
 def test_adbspy_rejects_protected_delete_path(spy):
