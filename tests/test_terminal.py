@@ -13,6 +13,7 @@ from PySide6.QtGui import QKeyEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from src.terminal import TerminalScreen, TerminalView, key_to_bytes  # noqa: E402
+from src.ui_theme import build_qss, mono_font  # noqa: E402
 
 
 CTRL = int(Qt.KeyboardModifier.ControlModifier.value)
@@ -169,6 +170,14 @@ def test_terminal_view_feed_and_key_events():
     assert sent == [b"\r", b"\x03"]
     assert view.grab().size().width() > 0
     assert app is not None
+
+
+def test_terminal_keeps_monospace_font_under_app_stylesheet():
+    app = QApplication.instance() or QApplication([])
+    view = TerminalView()
+    view.setStyleSheet(build_qss("dark"))
+    app.processEvents()
+    assert view.font().family() == mono_font().family()
 
 
 def test_selection_text_across_history():

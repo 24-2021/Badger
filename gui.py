@@ -1037,6 +1037,7 @@ class App(QMainWindow):
             self._cfg.get("font_ui_size", 9),
             self._cfg.get("font_mono_size", 9),
         )
+        QApplication.instance().setFont(ui_font())
         self._theme_name = self._cfg.get("theme", "dark")
         if self._theme_name not in THEMES:
             self._theme_name = "dark"

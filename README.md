@@ -58,7 +58,7 @@ Badger 仅用于**已获得明确书面授权**的 Android 应用与设备安全
 [Badger-v1.3.6-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.6/Badger-v1.3.6-win64.exe)
 
 ```text
-SHA256: 2cc6c787e19d1aaec061cd3e89a4429107f344954f73ee10dc9667e51776614d
+SHA256: d6c442ef9db8194b26b4caf900d729a82a4594a72347ffc369bca6b22e522e2e
 ```
 
 - 双击运行，无需 Python。首次启动会在 exe 同目录生成 `hook_scripts/`、`platform-tools/`、`analysis/` 与 `gui_config.json`；不会覆盖已有 Hook 或配置。
@@ -1285,6 +1285,7 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - GUI 新增界面语言切换（中文 / English / Русский），位置在左侧栏底部，切换即时生效并写入配置；默认中文。
 - 新增 `src/i18n.py` 运行时翻译层与 `src/i18n_en.json`、`src/i18n_ru.json` 词典，覆盖导航、页面标题、按钮、表单、表头、标签页、对话框、提示与占位符；日志、命令输出与抓包内容保持原文。
 - GUI「ADBSpy」页面改为原生控制台：本机 adb 命令终端、交互式终端与文件管理；MCP 的 loopback HTTP/WebSocket 服务保持不变。
+- ADBSpy 交互式终端改为内嵌 PTY：实时窗口尺寸同步、方向键/历史/Tab 补全、ANSI 颜色、回滚与复制；修复全局样式表覆盖终端等宽字体、导致光标与文本之间出现大段空白的问题。
 - Windows/macOS 打包加入 `src/i18n_en.json`、`src/i18n_ru.json`，版本统一为 `1.3.6`。
 
 ### v1.3.5

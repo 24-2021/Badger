@@ -56,7 +56,7 @@ If you do not want to install Python/SDK, download directly:
 [Badger-v1.3.6-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.6/Badger-v1.3.6-win64.exe)
 
 ```text
-SHA256: 2cc6c787e19d1aaec061cd3e89a4429107f344954f73ee10dc9667e51776614d
+SHA256: d6c442ef9db8194b26b4caf900d729a82a4594a72347ffc369bca6b22e522e2e
 ```
 
 - Double-click to run; no Python required. On first launch it creates `hook_scripts/`, `platform-tools/`, `analysis/` and `gui_config.json` next to the exe, without overwriting existing hooks or configuration.
@@ -1306,6 +1306,7 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - Added a GUI language switcher (中文 / English / Русский) at the bottom of the sidebar; switching applies immediately and persists to the config; Chinese remains the default.
 - Added the `src/i18n.py` runtime translation layer with `src/i18n_en.json` and `src/i18n_ru.json`, covering navigation, page titles, buttons, forms, table headers, tabs, dialogs, tooltips and placeholders; logs, command output and captured traffic stay in their original language.
 - The GUI "ADBSpy" page is now a native console: local adb command terminal, interactive terminal and file manager; the MCP loopback HTTP/WebSocket service is unchanged.
+- The ADBSpy interactive terminal now uses an embedded PTY with live window-size sync, arrow keys/history/Tab completion, ANSI colors, scrollback and copy; fixed a global stylesheet overriding the terminal's monospace font, which left a large blank gap between the text and cursor.
 - Windows/macOS packaging includes `src/i18n_en.json` and `src/i18n_ru.json`; the version is unified as `1.3.6`.
 
 ### v1.3.5

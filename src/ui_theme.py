@@ -68,7 +68,7 @@ def build_qss(theme: str) -> str:
     small = max(7, _UI_SIZE - 1)
     return f'''
     QMainWindow, QWidget#central {{ background: {c['bg']}; }}
-    QWidget {{ color: {c['text1']}; font-family: '{_UI_FONT}'; font-size: {_UI_SIZE}pt; }}
+    QWidget {{ color: {c['text1']}; }}
 
     QFrame#sidebar {{ background: {c['sidebar']}; border: none; }}
     QFrame#sidebar QLabel {{ background: transparent; }}
