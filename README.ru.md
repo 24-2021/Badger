@@ -58,7 +58,7 @@ Badger предназначен исключительно для тестиро
 [Badger-v1.3.6-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.6/Badger-v1.3.6-win64.exe)
 
 ```text
-SHA256: d6c442ef9db8194b26b4caf900d729a82a4594a72347ffc369bca6b22e522e2e
+SHA256: ea03c3646adce8afca866029c4e16ab91b30fb25af864e3f668d6160cff6e2f3
 ```
 
 - Запускается двойным кликом, Python не нужен. При первом запуске рядом с exe создаются `hook_scripts/`, `platform-tools/`, `analysis/` и `gui_config.json`; существующие Hook-скрипты и конфигурация не перезаписываются.
