@@ -906,6 +906,29 @@ curl -N http://127.0.0.1:8765/sse
 仅接受 `localhost` / `127.0.0.1` 来源，其他 `Origin` 的 `POST`/`DELETE` 返回 403，避免
 任意网页借本机 MCP 执行 ADB 命令。服务本身没有认证，不要绑定 `0.0.0.0` 或暴露到公网。
 
+### 本地与远程配置
+
+本地 stdio 与 `127.0.0.1` HTTP 的客户端 JSON 见上文；完整的本地/远程示例（Claude Desktop、
+Cursor、Cline、VS Code、LAN、SSH 隧道、验证命令与安全边界）见
+[docs/mcp-config.md](docs/mcp-config.md)。
+
+跨机器优先 SSH 隧道，服务端保持回环绑定：
+
+```bash
+ssh -N -L 8765:127.0.0.1:8765 user@server
+```
+
+客户端仍填 `http://127.0.0.1:8765/mcp`，`Host` 校验与回环限制都不变。
+
+只有在可信 LAN、且防火墙已限制来源网段时才绑定所有网卡：
+
+```bat
+start_mcp.bat --http 0.0.0.0:8765
+```
+
+该模式下没有鉴权，62 个工具对所有可达主机开放；不要把端口直接映射到公网，公网访问需
+TLS 反向代理并叠加 Basic Auth/mTLS。
+
 ### GUI 按钮对应关系
 
 | 按钮 | 实际行为 | 适用场景 |
