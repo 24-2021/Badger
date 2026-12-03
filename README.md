@@ -366,9 +366,11 @@ Java 桥栈。会话建立后手动注入第二个脚本时，程序先卸载旧
 
 1. 进入「AI 自动化」页。「MCP 自检」会真实启动 `mcp_server.py` stdio 子进程，完成
    `initialize` + `tools/list`，确认协议版本和 62 个工具。
-2. 需要让 Cursor、Cline 等客户端共享同一个服务时，点击「一键启动 MCP」；GUI 会优先在
-   `127.0.0.1:8765` 起 HTTP 服务，端口被占用时自动顺延。截图展示的是默认 `8765`；配置和
-   调用必须以状态栏/复制出的实际 URL 为准。
+2. 需要让 Cursor、Cline 等客户端共享同一个服务时，点击「一键启动 MCP」；GUI 默认在
+   `127.0.0.1:8765` 起 HTTP 服务，端口被占用时自动顺延。需要局域网内其他机器访问时，
+   先勾选「允许局域网访问（0.0.0.0）」再启动：服务绑定所有网卡，界面与复制出的配置会
+   自动换成 `http://<本机IP>:<端口>/mcp`。截图展示的是默认 `8765`；配置和调用必须以
+   状态栏/复制出的实际 URL 为准。
 3. 「复制 HTTP 配置」生成 `{"url": "..."}` 配置；「复制客户端配置」生成 stdio 的
    `command` + `args` 配置；「复制命令」用于在终端手工验证。
 4. 服务运行期间不要关闭 GUI；关闭 GUI 或点击「停止 MCP」会结束 HTTP 进程。
@@ -902,9 +904,11 @@ curl -N http://127.0.0.1:8765/sse
 ```
 
 先收到 `event: endpoint` 和 `/messages?session_id=...`，再把 JSON-RPC POST 到该地址；
-服务端每 15 秒发送一次 `: ping` 保活。GUI 启动的服务只监听 `127.0.0.1`，浏览器跨域请求
-仅接受 `localhost` / `127.0.0.1` 来源，其他 `Origin` 的 `POST`/`DELETE` 返回 403，避免
-任意网页借本机 MCP 执行 ADB 命令。服务本身没有认证，不要绑定 `0.0.0.0` 或暴露到公网。
+服务端每 15 秒发送一次 `: ping` 保活。GUI 启动的服务默认只监听 `127.0.0.1`，浏览器跨域
+请求仅接受 `localhost` / `127.0.0.1` 来源，其他 `Origin` 的 `POST`/`DELETE` 返回 403，避免
+任意网页借本机 MCP 执行 ADB 命令。勾选「允许局域网访问（0.0.0.0）」后服务绑定所有网卡，
+`Host` 校验随之放开；服务本身没有认证，仅限可信局域网，并建议用防火墙限制来源网段，
+不要把端口映射到公网。
 
 ### 本地与远程配置
 
@@ -934,7 +938,8 @@ TLS 反向代理并叠加 Basic Auth/mTLS。
 | 按钮 | 实际行为 | 适用场景 |
 |---|---|---|
 | **MCP 自检** | 启动真实 stdio 子进程，执行 `initialize` + `tools/list`，随后退出 | 验证 Python、脚本路径和 62 个工具，不常驻 |
-| **一键启动 MCP** | 后台启动 `mcp_server.py --http`，状态变为 `HTTP 运行中 · 62 个工具` | Cursor/Cline/脚本共享服务；关闭 GUI 即结束 |
+| **一键启动 MCP** | 后台启动 `mcp_server.py --http`，默认绑定 `127.0.0.1`，状态变为 `HTTP 运行中 · 62 个工具` | Cursor/Cline/脚本共享服务；关闭 GUI 即结束 |
+| **允许局域网访问（0.0.0.0）** | 启动前勾选，改为绑定所有网卡；界面和复制配置使用本机 LAN IP | 跨机器直连；服务无鉴权，仅限可信局域网并配合防火墙 |
 | **复制客户端配置** | 生成 `mcpServers` + `command`/`args` 的 stdio JSON | Claude Desktop、Cline、Cursor 的 stdio 模式 |
 | **复制 HTTP 配置** | 生成当前实际端口的 `{"url": "..."}` JSON | Cursor/Cline 的 Remote/HTTP 模式 |
 | **复制命令** | 复制 `"<python>" "<mcp_server.py>"` | 终端手工启动、排查客户端拉起失败 |
@@ -974,7 +979,7 @@ MCP 的活动记录在**左侧「MCP 日志」模块**（「运行日志」之�
 | 进程启动后立即退出 | `mcp_server.py` 导入失败、参数错误、工作目录不对 | 去掉客户端，手动执行复制出的完整命令看 stderr |
 | HTTP `Connection refused` | 没有启动服务，或客户端用了旧端口 | GUI 点「一键启动 MCP」；按界面实际端口更新配置 |
 | HTTP 404 | 路径写成 `/`、`/api` 或 SSE/Streamable 混用 | POST 用 `/mcp`；SSE 用 `/sse` 或 `GET /mcp` |
-| HTTP 403 `origin not allowed` | 客户端带了非本机 `Origin`，或从局域网访问 | 使用 `localhost`/`127.0.0.1`；不要绑定 `0.0.0.0` |
+| HTTP 403 `origin not allowed` | 客户端带了非回环 `Origin`（CORS 仍只允许本机来源）；或未勾选局域网访问却从其他机器连接 | 非浏览器 MCP 客户端通常不发 `Origin`；LAN 访问先在 GUI 勾选「允许局域网访问（0.0.0.0）」并用本机 IP，浏览器跨机访问仍会被拒绝 |
 | 中文乱码 | 旧终端代码页或客户端未按 UTF-8 解码 | 设置 `PYTHONIOENCODING=utf-8`；Windows 终端可 `chcp 65001`；服务端固定 UTF-8 |
 | `tools/list` 只有旧工具 | 客户端缓存/旧进程仍在运行 | 结束旧 MCP 进程，重启客户端；确认版本 `1.3.6` |
 | `adb devices` 为空 | MCP 进程找不到项目 adb，或设备未授权 | 配置 `--adb` 绝对路径；先在 GUI 里确认设备在线 |

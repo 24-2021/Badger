@@ -3381,10 +3381,23 @@ class App(QMainWindow):
         http_row.addWidget(self._btn_mcp_http)
         self._mcp_url = make_entry("HTTP MCP 地址")
         self._mcp_url.setReadOnly(True)
-        self._mcp_url.setPlaceholderText("启动后显示 http://127.0.0.1:8765/mcp")
+        self._mcp_url.setPlaceholderText("启动后显示 http://127.0.0.1:<端口>/mcp")
         http_row.addWidget(self._mcp_url, 1)
         http_row.addWidget(make_button("复制 HTTP 配置", self._copy_mcp_http_config))
         mcp_lay.addLayout(http_row)
+        lan_row = QHBoxLayout()
+        lan_row.setSpacing(8)
+        self._mcp_lan_cb = QCheckBox("允许局域网访问（0.0.0.0）")
+        self._mcp_lan_cb.setToolTip(
+            "绑定所有网卡，局域网内其他主机可用 http://<本机IP>:端口/mcp 连接；"
+            "服务没有鉴权，仅限可信网络，不要映射到公网"
+        )
+        self._mcp_lan_cb.toggled.connect(self._on_mcp_lan_toggled)
+        lan_row.addWidget(self._mcp_lan_cb)
+        self._mcp_lan_hint = make_label("仅本机访问 127.0.0.1", cls="muted")
+        self._mcp_lan_hint.setWordWrap(True)
+        lan_row.addWidget(self._mcp_lan_hint, 1)
+        mcp_lay.addLayout(lan_row)
         cmd_row = QHBoxLayout()
         cmd_row.setSpacing(8)
         self._mcp_cmd = make_entry("MCP 启动命令")
@@ -4024,25 +4037,64 @@ class App(QMainWindow):
         self._log_add("success", "MCP stdio JSON 配置已复制到剪贴板（Claude Desktop / Cline）", "MCP")
 
     def _mcp_http_config(self) -> str:
-        url = self._mcp_http_url or "http://127.0.0.1:8765/mcp"
+        if self._mcp_http_url:
+            url = self._mcp_http_url
+        else:
+            host = self._mcp_bind_host()
+            url = f"http://{self._mcp_client_host(host)}:8765/mcp"
         config = {"mcpServers": {"badger": {"url": url}}}
         return json.dumps(config, ensure_ascii=False, indent=2)
+
+    def _mcp_bind_host(self) -> str:
+        checkbox = getattr(self, "_mcp_lan_cb", None)
+        return "0.0.0.0" if checkbox is not None and checkbox.isChecked() else "127.0.0.1"
+
+    @staticmethod
+    def _lan_ip() -> str:
+        """Best-effort primary LAN address; no packets are sent."""
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.connect(("8.8.8.8", 80))
+                candidate = str(sock.getsockname()[0])
+            if candidate and not candidate.startswith("127."):
+                return candidate
+        except OSError:
+            pass
+        return "127.0.0.1"
+
+    def _mcp_client_host(self, bind_host: str) -> str:
+        return self._lan_ip() if bind_host == "0.0.0.0" else "127.0.0.1"
+
+    def _on_mcp_lan_toggled(self, checked: bool) -> None:
+        if not hasattr(self, "_mcp_lan_hint"):
+            return
+        if checked:
+            self._mcp_lan_hint.setText(
+                f"绑定 0.0.0.0，客户端用 http://{self._lan_ip()}:<端口>/mcp；"
+                "无鉴权，仅限可信局域网，首次需在防火墙放行"
+            )
+            if not self._mcp_http_url and hasattr(self, "_mcp_url"):
+                self._mcp_url.setPlaceholderText(f"启动后显示 http://{self._lan_ip()}:<端口>/mcp")
+        else:
+            self._mcp_lan_hint.setText("仅本机访问 127.0.0.1")
+            if not self._mcp_http_url and hasattr(self, "_mcp_url"):
+                self._mcp_url.setPlaceholderText("启动后显示 http://127.0.0.1:<端口>/mcp")
 
     def _copy_mcp_http_config(self) -> None:
         QApplication.clipboard().setText(self._mcp_http_config())
         self._log_add("success", "HTTP MCP 配置已复制（Cursor 等支持 URL 的客户端）", "MCP")
 
     @staticmethod
-    def _find_free_port() -> int:
+    def _find_free_port(host: str = "127.0.0.1") -> int:
         for port in range(8765, 8796):
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
                 try:
-                    sock.bind(("127.0.0.1", port))
+                    sock.bind((host, port))
                 except OSError:
                     continue
                 return port
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.bind(("127.0.0.1", 0))
+            sock.bind((host, 0))
             return int(sock.getsockname()[1])
 
     def _mcp_log_tail(self, lines: int = 12) -> str:
@@ -4178,9 +4230,12 @@ class App(QMainWindow):
     def _start_mcp_http(self) -> None:
         if self._mcp_proc is not None and self._mcp_proc.poll() is None:
             return
-        port = self._find_free_port()
-        command = self._mcp_launch() + ["--http", f"127.0.0.1:{port}"]
-        url = f"http://127.0.0.1:{port}/mcp"
+        bind_host = self._mcp_bind_host()
+        port = self._find_free_port(bind_host)
+        command = self._mcp_launch() + ["--http", f"{bind_host}:{port}"]
+        url = f"http://{self._mcp_client_host(bind_host)}:{port}/mcp"
+        if hasattr(self, "_mcp_lan_cb"):
+            self._mcp_lan_cb.setEnabled(False)
         os.makedirs(ANALYSIS_DIR, exist_ok=True)
         self._mcp_log_path = os.path.join(ANALYSIS_DIR, "mcp_server.log")
         self._mcp_start_generation += 1
@@ -4212,7 +4267,8 @@ class App(QMainWindow):
         self._auto_mcp_state.setText("HTTP 启动中…")
         self._auto_mcp_hint.setText(f"等待 {url} 就绪…")
         self._mcp_url.setText(url)
-        self._log_add("info", f"启动 MCP HTTP 服务: {url}（pid {proc.pid}）", "MCP")
+        exposure = "，绑定 0.0.0.0（无鉴权，仅限可信局域网）" if bind_host == "0.0.0.0" else ""
+        self._log_add("info", f"启动 MCP HTTP 服务: {url}{exposure}（pid {proc.pid}）", "MCP")
 
         def worker() -> None:
             deadline = time.time() + 10.0
@@ -4268,6 +4324,9 @@ class App(QMainWindow):
     def _reset_mcp_http(self, state: str = "未启动") -> None:
         self._mcp_http_url = ""
         self._mcp_url.clear()
+        if hasattr(self, "_mcp_lan_cb"):
+            self._mcp_lan_cb.setEnabled(True)
+            self._on_mcp_lan_toggled(self._mcp_lan_cb.isChecked())
         if hasattr(self, "_btn_mcp_http"):
             self._btn_mcp_http.setEnabled(True)
             self._btn_mcp_http.setText("一键启动 MCP")

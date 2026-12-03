@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import queue
+import socket
 import sys
 import threading
 import traceback
@@ -1353,6 +1354,14 @@ class McpHttpServer:
     def url(self) -> str:
         return f"http://{self.host}:{self.port}/mcp"
 
+    @property
+    def client_url(self) -> str:
+        """Address clients should use; wildcard binds need a real interface IP."""
+        host = self.host
+        if host in _WILDCARD_BINDS:
+            host = _primary_lan_ip()
+        return f"http://{host}:{self.port}/mcp"
+
     def handle(self, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         with self._lock:
             return process_request(self.session, request)
@@ -1363,6 +1372,19 @@ class McpHttpServer:
     def shutdown(self) -> None:
         self.httpd.shutdown()
         self.httpd.server_close()
+
+
+def _primary_lan_ip() -> str:
+    """Best-effort primary LAN IPv4; the UDP connect sends no packets."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("8.8.8.8", 80))
+            address = str(sock.getsockname()[0])
+        if address and not address.startswith("127."):
+            return address
+    except OSError:
+        pass
+    return "127.0.0.1"
 
 
 def _parse_http_address(value: str) -> tuple:
@@ -1454,7 +1476,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.http:
         host, port = _parse_http_address(args.http)
         http_server = McpHttpServer(session, host=host, port=port)
-        emit(f"HTTP listening on {http_server.url}")
+        if host in _WILDCARD_BINDS:
+            emit(
+                f"HTTP listening on {http_server.host}:{http_server.port} "
+                f"(all interfaces; no auth, trusted LAN only)"
+            )
+            emit(f"Client URL: {http_server.client_url}")
+        else:
+            emit(f"HTTP listening on {http_server.url}")
         try:
             http_server.serve_forever()
         except KeyboardInterrupt:

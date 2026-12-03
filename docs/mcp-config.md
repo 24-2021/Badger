@@ -95,8 +95,44 @@ VS Code：
 
 Cline：**Remote Servers** 填 `http://127.0.0.1:8765/mcp`，传输选 **Streamable HTTP**。
 
-GUI 的「一键启动 MCP」只监听 `127.0.0.1`，端口从 8765 起在 8765–8795 内寻找空闲端口，
-以界面显示的实际 URL 为准。
+GUI 的「一键启动 MCP」默认只监听 `127.0.0.1`，端口从 8765 起在 8765–8795 内寻找空闲端口，
+以界面显示的实际 URL 为准；需要局域网访问时勾选「允许局域网访问（0.0.0.0）」再启动。
+
+### 1.3 CyberStrikeAI（添加外部 MCP）
+
+CyberStrikeAI 的「MCP 管理 → 外部 MCP 配置 → 添加外部 MCP」输入框只接受 **JSON 对象**，
+顶层直接是 `{服务器名: 配置}`；不要写 `mcpServers`、`servers` 包裹，也不要粘贴
+`external_mcp:` 开头的 YAML（会报 `Unexpected token 'e'`）。
+
+HTTP（Badger 已启动 HTTP 服务）：
+
+```json
+{
+  "badger": {
+    "type": "http",
+    "url": "http://127.0.0.1:8765/mcp",
+    "timeout": 300
+  }
+}
+```
+
+stdio（由 CyberStrikeAI 拉起进程）：
+
+```json
+{
+  "badger": {
+    "command": "C:/path/to/Badger/.venv/Scripts/python.exe",
+    "args": ["C:/path/to/Badger/mcp_server.py"],
+    "timeout": 300
+  }
+}
+```
+
+- 二选一；同一台机器上 HTTP 模式需要先启动 Badger 的 MCP HTTP 服务。
+- LAN 访问把 URL 换成 `http://<服务器IP>:8765/mcp`，服务端按 2.1 绑定 `0.0.0.0`。
+- CyberStrikeAI 若跑在 Docker/WSL 中，`127.0.0.1` 是容器自身，需改用宿主机 LAN IP
+  （或 Docker Desktop 的 `host.docker.internal`）。
+- `external_mcp_enable` 由面板的启停按钮维护，不需要写进 JSON。
 
 ## 2. 远程配置
 
@@ -112,8 +148,14 @@ bash ./start_mcp.sh --http 0.0.0.0:8765
 .venv/Scripts/python.exe mcp_server.py --http 0.0.0.0:8765
 ```
 
+GUI 路径：「AI 自动化」→ 勾选「允许局域网访问（0.0.0.0）」→「一键启动 MCP」。
+默认不勾选，等价于 `127.0.0.1`；勾选后界面与「复制 HTTP 配置」会自动使用本机 LAN IP
+（`http://<本机IP>:<端口>/mcp`），多网卡时以实际监听网卡的 IP 为准。Windows 首次启动
+需在防火墙提示中允许专用网络访问。
+
 - `--http 8765` 等价于 `127.0.0.1:8765`，外部不可达。
-- `--http 0.0.0.0:8765` 监听所有网卡；也可绑定具体网卡 IP。
+- `--http 0.0.0.0:8765` 监听所有网卡；也可绑定具体网卡 IP。CLI 启动后会额外打印
+  `Client URL: http://<本机IP>:8765/mcp`，可直接复制给客户端。
 - 远程机器必须自行安装并配置好 adb、设备/模拟器；可用 `--serial` 指定默认设备。
 
 ### 2.2 安全边界（重要）

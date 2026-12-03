@@ -365,9 +365,11 @@ Usage notes:
 
 1. Open the "AI automation" page. "MCP self-check" really starts an `mcp_server.py` stdio subprocess, completes
    `initialize` + `tools/list`, and confirms the protocol version and all 62 tools.
-2. To share one service with Cursor, Cline and similar clients, click "One-click start MCP"; the GUI prefers to start an HTTP service on
-   `127.0.0.1:8765` and automatically moves to the next free port if it is occupied. The screenshot shows the default `8765`; always use the actual
-   URL shown in the status bar or copied from the dialog for configuration and calls.
+2. To share one service with Cursor, Cline and similar clients, click "One-click start MCP"; the GUI starts an HTTP service on
+   `127.0.0.1:8765` by default and automatically moves to the next free port if it is occupied. To let other machines on the LAN connect,
+   tick "Allow LAN access (0.0.0.0)" before starting: the service binds all interfaces, and the UI plus copied config switch to
+   `http://<host-ip>:<port>/mcp`. The screenshot shows the default `8765`; always use the actual URL shown in the status bar or copied
+   from the dialog for configuration and calls.
 3. "Copy HTTP config" generates a `{"url": "..."}` configuration; "Copy client config" generates a stdio `command` + `args` configuration;
    "Copy command" is for manual verification in a terminal.
 4. Do not close the GUI while the service is running; closing the GUI or clicking "Stop MCP" ends the HTTP process.
@@ -895,16 +897,18 @@ curl -N http://127.0.0.1:8765/sse
 ```
 
 You first receive `event: endpoint` and `/messages?session_id=...`, then POST JSON-RPC to that address; the server sends a `: ping` keep-alive every 15 seconds.
-The service started by the GUI listens only on `127.0.0.1`; cross-origin browser requests are accepted only from `localhost` / `127.0.0.1` origins, and
-`POST`/`DELETE` from other origins returns 403, preventing arbitrary web pages from executing ADB commands through the local MCP. The service itself has no
-authentication, so never bind it to `0.0.0.0` or expose it to the internet.
+The service started by the GUI listens on `127.0.0.1` by default; cross-origin browser requests are accepted only from `localhost` / `127.0.0.1` origins, and
+`POST`/`DELETE` from other origins returns 403, preventing arbitrary web pages from executing ADB commands through the local MCP. Ticking
+"Allow LAN access (0.0.0.0)" binds all interfaces and relaxes the `Host` check; the service itself has no authentication, so use it only on a trusted
+LAN, restrict sources with the firewall, and never map the port to the internet.
 
 ### GUI button mapping
 
 | Button | Actual behavior | When to use |
 |---|---|---|
 | **MCP self-check** | Starts a real stdio subprocess, runs `initialize` + `tools/list`, then exits | Verify Python, script path and 62 tools without a long-running service |
-| **One-click start MCP** | Starts `mcp_server.py --http` in the background; the status becomes `HTTP running · 62 tools` | Share the service with Cursor/Cline/scripts; ends when the GUI closes |
+| **One-click start MCP** | Starts `mcp_server.py --http` in the background, bound to `127.0.0.1` by default; the status becomes `HTTP running · 62 tools` | Share the service with Cursor/Cline/scripts; ends when the GUI closes |
+| **Allow LAN access (0.0.0.0)** | Ticked before start, binds all interfaces; the UI and copied config use the host LAN IP | Cross-machine direct access; no auth, trusted LAN plus firewall only |
 | **Copy client config** | Generates stdio JSON with `mcpServers` + `command`/`args` | stdio mode for Claude Desktop, Cline, Cursor |
 | **Copy HTTP config** | Generates `{"url": "..."}` JSON for the actual current port | Remote/HTTP mode for Cursor/Cline |
 | **Copy command** | Copies `"<python>" "<mcp_server.py>"` | Manual terminal startup; diagnose client launch failures |
@@ -943,7 +947,7 @@ HTTP subprocess's stderr at `analysis/mcp_server.log`. The bottom of the page sh
 | Process exits immediately after launch | `mcp_server.py` import failure, wrong arguments, wrong working directory | Bypass the client and run the copied full command manually to see stderr |
 | HTTP `Connection refused` | Service not started, or the client uses an old port | Click "One-click start MCP" in the GUI; update the config to the port shown in the UI |
 | HTTP 404 | Path written as `/`, `/api`, or SSE/Streamable mixed up | POST to `/mcp`; use `/sse` or `GET /mcp` for SSE |
-| HTTP 403 `origin not allowed` | Client sends a non-local `Origin`, or access from the LAN | Use `localhost`/`127.0.0.1`; do not bind `0.0.0.0` |
+| HTTP 403 `origin not allowed` | Client sends a non-loopback `Origin` (CORS still allows local origins only), or LAN access without opt-in | Non-browser MCP clients usually send no `Origin`; for LAN, tick "Allow LAN access (0.0.0.0)" and use the host IP; cross-machine browser access is still rejected |
 | Garbled CJK text | Old terminal code page or client not decoding UTF-8 | Set `PYTHONIOENCODING=utf-8`; on Windows run `chcp 65001`; the server fixes UTF-8 |
 | `tools/list` shows only old tools | Client cache or old process still running | Kill the old MCP process, restart the client; confirm version `1.3.6` |
 | `adb devices` is empty | MCP process cannot find the project adb, or the device is unauthorized | Configure an absolute `--adb` path; confirm the device is online in the GUI first |
