@@ -104,7 +104,7 @@ CyberStrikeAI 的「MCP 管理 → 外部 MCP 配置 → 添加外部 MCP」输�
 顶层直接是 `{服务器名: 配置}`；不要写 `mcpServers`、`servers` 包裹，也不要粘贴
 `external_mcp:` 开头的 YAML（会报 `Unexpected token 'e'`）。
 
-HTTP（Badger 已启动 HTTP 服务）：
+HTTP（Badger 已启动 HTTP 服务，且 8765 必须是 Badger 实际监听的端口）：
 
 ```json
 {
@@ -115,6 +115,11 @@ HTTP（Badger 已启动 HTTP 服务）：
   }
 }
 ```
+
+端口以 GUI 或启动日志显示的实际值为准：8765 被其他程序占用时，Badger 会自动改用 8766
+等端口。若连接报 `malformed HTTP status code "HELLO"`，说明该端口已被非 HTTP 服务占用
+（对方返回了 `HELLO` 文本，不是 Badger）。先用 `curl http://<IP>:<端口>/health` 确认返回
+`"server":"Badger"`，再把配置里的端口改成实际值。
 
 stdio（由 CyberStrikeAI 拉起进程）：
 
