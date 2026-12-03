@@ -1118,6 +1118,36 @@ MCP 调用示例：
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"capture_poll","arguments":{"after":0,"limit":50}}}
 ```
 
+## Android 渗透测试成果
+
+以下为使用 Badger 对 **Termux 定制重打包构建（`com.termux`）** 进行的授权客户端安全测试。测试在 Android 模拟器上完成，使用 Badger 的 ADB/MCP、APK 静态审计，以及系统 `content`、`am`、`uiautomator` 命令验证；仅列出有命令输出或截图佐证的 4 项，未形成结论的检查项不在此展开。
+
+> 目标为定制重打包构建；除特别说明外，结论不直接等同于上游 Termux 官方发布版。
+
+### 已确认问题
+
+| 严重性 | 问题 | 影响 |
+|---|---|---|
+| 严重 | 文件接收 Activity 未校验共享文件名，路径穿越导致任意文件写入并 RCE | `com.termux.filepicker.TermuxFileReceiverActivity` 直接把外部 Provider 的 `_display_name` 当作保存路径；构造 `../../usr/etc/profile.d/...` 可写入 Termux 前缀目录。Termux 下次启动登录 shell 时执行该脚本，代码以 Termux UID 运行。 |
+| 高危 | 导出组件零点击执行 `termux-url-opener` 并向用户脚本注入攻击者参数 | 外部 Intent 可触发用户配置的 URL opener，传入参数未净化，导致脚本注入或命令执行。 |
+| 高危 | 定制重打包构建开启 `debuggable` 并声明多项系统级权限 | 调试面暴露，构建完整性与供应链风险增大；可被重新打包或调试利用。 |
+| 中危 | 文件 Provider 仅依赖运行时 `dangerous` 权限与单行软策略 | `com.termux.files`（`TermuxOpenReceiver$ContentProvider`）授权后缺少第二道访问控制；Provider 暴露 home 与 `/sdcard` 路径。 |
+
+### 证据截图
+
+![Termux 测试问题列表与严重性](docs/screenshots/android-pentest-01-findings.png)
+
+![文件接收 Activity 路径穿越 POC](docs/screenshots/android-pentest-02-rce-poc.png)
+
+![Badger 中的 Termux 会话与 MCP 调用记录](docs/screenshots/android-pentest-03-workflow.png)
+
+### 修复建议
+
+- **文件接收 Activity**：不要用外部 `_display_name` 拼接保存路径；只接受 `content://` 流并写入固定私有目录，对文件名做规范化并拒绝 `..`、绝对路径与路径分隔符，同时校验调用方与 URI 权限。
+- **导出组件**：非必要组件设置 `android:exported="false"`；必须导出的组件使用 signature 权限并严格校验 Intent/URI；`termux-url-opener` 对参数做白名单与转义。
+- **构建配置**：发布包关闭 `debuggable`，移除不必要的系统级权限，增加签名/完整性校验并固定构建来源。
+- **文件 Provider**：在 `openFile`/`query` 中做 canonical path 校验与目录白名单，不要仅依赖运行时 `dangerous` 权限；遵循最小权限原则。
+
 ## 内置 Hook 脚本
 
 | 脚本 | 作用 |
