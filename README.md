@@ -1277,6 +1277,12 @@ Termux 是纯本地终端，没有 HTTP API、没有内置 sshd、没有监听�
 
 ![V3 debuggable、run-as 与 v2 签名](docs/screenshots/android-pentest-03-debuggable.png)
 
+### Cyber 漏洞扫描记录
+
+![Cyber 漏洞扫描结果（历史记录）](docs/screenshots/android-pentest-04-cyber-findings.png)
+
+该图是测试阶段 Cyber 平台导出的 4 条发现记录。记录早于复核，其中 `termux-url-opener` 条目未能复现，已从 V1–V8 结论中移除；本图仅作为扫描过程留存，最终结论以正文为准。
+
 ### 修复优先级
 
 1. **P0**：`TermuxFileReceiverActivity` 写入前做 `getCanonicalPath()` + `downloads` 前缀校验，拒绝 `..`/分隔符；非必要设 `exported="false"`。
