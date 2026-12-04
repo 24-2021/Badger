@@ -1419,3 +1419,7 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - Added `start_gui.bat` / `start_mcp.bat`, preferring the project-local `.venv`.
 - Added the project-root `adb.cmd`; launcher scripts add `platform-tools` to `PATH`; project-local path configuration is saved as relative paths.
 - Tests cover MCP JSON-RPC (stdio/HTTP), MuMu dynamic ports, jadx partial decompilation, source export, emulator parsing/local SDK discovery, automation buffers, Frida deployment, app launch fallback, path configuration and the 9-page GUI build (76 tests in v1.1.0).
+
+## License
+
+Badger is released under the [MIT License](LICENSE). Authorized security testing, teaching and research only.

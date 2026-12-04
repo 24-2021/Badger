@@ -1277,6 +1277,12 @@ Termux 是纯本地终端，没有 HTTP API、没有内置 sshd、没有监听�
 
 ![V3 debuggable、run-as 与 v2 签名](docs/screenshots/android-pentest-03-debuggable.png)
 
+### Cyber 接入 Badger MCP
+
+![Cyber 的 MCP 管理页接入 Badger](docs/screenshots/android-pentest-05-cyber-mcp.png)
+
+Cyber 的「MCP 管理」页把 Badger 作为外部 MCP 接入：`badger` 显示已连接、62 个工具，传输为 HTTP，右侧按需启用工具。图中 URL 的局域网地址已隐去。
+
 ### Cyber 漏洞扫描记录
 
 ![Cyber 漏洞扫描结果（历史记录）](docs/screenshots/android-pentest-04-cyber-findings.png)
@@ -1595,3 +1601,7 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - 新增 `start_gui.bat` / `start_mcp.bat`，优先使用项目内 `.venv`。
 - 新增项目根目录 `adb.cmd`，启动脚本会把 `platform-tools` 加入 `PATH`；项目内路径配置保存为相对路径。
 - 测试覆盖 MCP JSON-RPC（stdio/HTTP）、MuMu 动态端口、jadx 部分反编译、源码导出、模拟器解析/本地 SDK 发现、自动化缓冲区、Frida 部署、应用启动回退、路径配置与 GUI 9 页构建（v1.1.0 为 76 个）。
+
+## 许可证
+
+Badger 以 [MIT License](LICENSE) 开源。仅限已获得明确授权的安全测试、教学与研究。
