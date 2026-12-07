@@ -55,10 +55,10 @@ The interface follows `First` in the same directory (a WeChat Mini Program debug
 
 If you do not want to install Python/SDK, download directly:
 
-[Badger-v1.3.6-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.6/Badger-v1.3.6-win64.exe)
+[Badger-v1.3.7-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.7/Badger-v1.3.7-win64.exe)
 
 ```text
-SHA256: ea03c3646adce8afca866029c4e16ab91b30fb25af864e3f668d6160cff6e2f3
+SHA256: 6aad46e32793d11b69423792d5769eacd84470a9f9c8483bcde058e182b6512a
 ```
 
 - Double-click to run; no Python required. On first launch it creates `hook_scripts/`, `platform-tools/`, `analysis/` and `gui_config.json` next to the exe, without overwriting existing hooks or configuration.
@@ -671,7 +671,7 @@ start_mcp.bat --version
 Expected output:
 
 ```text
-Badger MCP 1.3.6
+Badger MCP 1.3.7
 ```
 
 Then confirm the Frida binding is usable:
@@ -870,7 +870,7 @@ curl -s http://127.0.0.1:8765/health
 Expected response (field order may differ):
 
 ```json
-{"ok":true,"server":"Badger","version":"1.3.6","protocol":"2024-11-05","transport":"http","tools":62}
+{"ok":true,"server":"Badger","version":"1.3.7","protocol":"2024-11-05","transport":"http","tools":62}
 ```
 
 Manually verify `initialize`, `tools/list` and `system_status` (Git Bash / WSL / macOS / Linux):
@@ -930,7 +930,7 @@ HTTP subprocess's stderr at `analysis/mcp_server.log`. The bottom of the page sh
 
 ### Post-configuration verification checklist
 
-1. Run the GUI-copied "start command" in a terminal with `--version` appended; it should print `Badger MCP 1.3.6`.
+1. Run the GUI-copied "start command" in a terminal with `--version` appended; it should print `Badger MCP 1.3.7`.
 2. Click "MCP self-check" in the GUI; it should report `Self-check passed · 62 tools` with protocol `2024-11-05`.
 3. In HTTP mode, visit `/health`; `tools` must be `62` and `transport` must be `http`.
 4. Call `system_status` from the client and confirm that `adb_online`, `frida_version`, `devices` and `adb_error` match expectations.
@@ -951,7 +951,7 @@ HTTP subprocess's stderr at `analysis/mcp_server.log`. The bottom of the page sh
 | HTTP 404 | Path written as `/`, `/api`, or SSE/Streamable mixed up | POST to `/mcp`; use `/sse` or `GET /mcp` for SSE |
 | HTTP 403 `origin not allowed` | Client sends a non-loopback `Origin` (CORS still allows local origins only), or LAN access without opt-in | Non-browser MCP clients usually send no `Origin`; for LAN, tick "Allow LAN access (0.0.0.0)" and use the host IP; cross-machine browser access is still rejected |
 | Garbled CJK text | Old terminal code page or client not decoding UTF-8 | Set `PYTHONIOENCODING=utf-8`; on Windows run `chcp 65001`; the server fixes UTF-8 |
-| `tools/list` shows only old tools | Client cache or old process still running | Kill the old MCP process, restart the client; confirm version `1.3.6` |
+| `tools/list` shows only old tools | Client cache or old process still running | Kill the old MCP process, restart the client; confirm version `1.3.7` |
 | `adb devices` is empty | MCP process cannot find the project adb, or the device is unauthorized | Configure an absolute `--adb` path; confirm the device is online in the GUI first |
 | `frida-server` not running | Device has no root, was not deployed, or the process was killed | Click "Push and start frida-server" in the GUI; `adb root` on emulators, `su` on physical devices |
 | `apk_analyze` times out | jadx takes longer than the client's default timeout on a large APK | Analyze in the GUI, or raise the client tool timeout; "Pull APK only" first, then analyze |
@@ -1307,6 +1307,13 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - [24-2021/24adbspy](https://github.com/24-2021/24adbspy): ADB debugging and device interaction reference project.
 
 ## Changelog
+
+### v1.3.7
+
+- Added an "Allow LAN access (0.0.0.0)" option to the GUI MCP card: when enabled, the server binds all interfaces and the URL/copied HTTP config use the host's LAN IP; port selection checks the chosen bind address, and the option is disabled while the server runs to prevent switching mid-session.
+- With the option off, the server still listens only on `127.0.0.1`. LAN mode has no authentication; use it only on trusted networks, allow the inbound port in the OS firewall on first use, and never expose it to the public internet.
+- `--http 0.0.0.0:<port>` now prints both the listening address and the client URL with the LAN IP.
+- Added `docs/mcp-config.md` (local/remote setup, port-conflict and security notes), `docs/ROADMAP.md`, and Android pentest screenshots; unified version `1.3.7`.
 
 ### v1.3.6
 

@@ -1,6 +1,6 @@
 # Badger MCP 配置指南（本地 / 远程）
 
-服务端入口：`mcp_server.py`（版本 1.3.6，MCP 协议 `2024-11-05`）。支持 **stdio**、
+服务端入口：`mcp_server.py`（版本 1.3.7，MCP 协议 `2024-11-05`）。支持 **stdio**、
 **Streamable HTTP**（`/mcp`）和旧版 **SSE**（`/sse`）。
 
 ## 0. 传输方式选择
@@ -249,7 +249,7 @@ curl -s http://127.0.0.1:8765/health
 ```
 
 ```json
-{"ok":true,"server":"Badger","version":"1.3.6","protocol":"2024-11-05","transport":"http","tools":62}
+{"ok":true,"server":"Badger","version":"1.3.7","protocol":"2024-11-05","transport":"http","tools":62}
 ```
 
 调用工具（以 `system_status` 为例）：

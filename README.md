@@ -83,10 +83,10 @@ flowchart TD
 
 不想安装 Python/SDK 时，直接下载：
 
-[Badger-v1.3.6-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.6/Badger-v1.3.6-win64.exe)
+[Badger-v1.3.7-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.7/Badger-v1.3.7-win64.exe)
 
 ```text
-SHA256: ea03c3646adce8afca866029c4e16ab91b30fb25af864e3f668d6160cff6e2f3
+SHA256: 6aad46e32793d11b69423792d5769eacd84470a9f9c8483bcde058e182b6512a
 ```
 
 - 双击运行，无需 Python。首次启动会在 exe 同目录生成 `hook_scripts/`、`platform-tools/`、`analysis/` 与 `gui_config.json`；不会覆盖已有 Hook 或配置。
@@ -696,7 +696,7 @@ start_mcp.bat --version
 预期输出：
 
 ```text
-Badger MCP 1.3.6
+Badger MCP 1.3.7
 ```
 
 再确认 Frida 绑定可用：
@@ -903,7 +903,7 @@ curl -s http://127.0.0.1:8765/health
 预期返回（字段顺序可能不同）：
 
 ```json
-{"ok":true,"server":"Badger","version":"1.3.6","protocol":"2024-11-05","transport":"http","tools":62}
+{"ok":true,"server":"Badger","version":"1.3.7","protocol":"2024-11-05","transport":"http","tools":62}
 ```
 
 手工验证 `initialize`、`tools/list` 和 `system_status`（Git Bash / WSL / macOS / Linux）：
@@ -987,7 +987,7 @@ MCP 的活动记录在**左侧「MCP 日志」模块**（「运行日志」之�
 
 ### 配置后的验证清单
 
-1. 在终端运行 GUI 复制的「启动命令」并在末尾加 `--version`，应输出 `Badger MCP 1.3.6`。
+1. 在终端运行 GUI 复制的「启动命令」并在末尾加 `--version`，应输出 `Badger MCP 1.3.7`。
 2. GUI 点「MCP 自检」，应提示 `自检通过 · 62 个工具`，协议为 `2024-11-05`。
 3. HTTP 模式访问 `/health`，`tools` 必须是 `62`，`transport` 是 `http`。
 4. 客户端里调用 `system_status`，确认 `adb_online`、`frida_version`、`devices` 与
@@ -1009,7 +1009,7 @@ MCP 的活动记录在**左侧「MCP 日志」模块**（「运行日志」之�
 | HTTP 404 | 路径写成 `/`、`/api` 或 SSE/Streamable 混用 | POST 用 `/mcp`；SSE 用 `/sse` 或 `GET /mcp` |
 | HTTP 403 `origin not allowed` | 客户端带了非回环 `Origin`（CORS 仍只允许本机来源）；或未勾选局域网访问却从其他机器连接 | 非浏览器 MCP 客户端通常不发 `Origin`；LAN 访问先在 GUI 勾选「允许局域网访问（0.0.0.0）」并用本机 IP，浏览器跨机访问仍会被拒绝 |
 | 中文乱码 | 旧终端代码页或客户端未按 UTF-8 解码 | 设置 `PYTHONIOENCODING=utf-8`；Windows 终端可 `chcp 65001`；服务端固定 UTF-8 |
-| `tools/list` 只有旧工具 | 客户端缓存/旧进程仍在运行 | 结束旧 MCP 进程，重启客户端；确认版本 `1.3.6` |
+| `tools/list` 只有旧工具 | 客户端缓存/旧进程仍在运行 | 结束旧 MCP 进程，重启客户端；确认版本 `1.3.7` |
 | `adb devices` 为空 | MCP 进程找不到项目 adb，或设备未授权 | 配置 `--adb` 绝对路径；先在 GUI 里确认设备在线 |
 | `frida-server` 未运行 | 设备无 root、未部署或被杀 | GUI 点「推送并启动 frida-server」；模拟器 `adb root`，真机 `su` |
 | `apk_analyze` 超时 | jadx 大 APK 耗时超过客户端默认超时 | 改用 GUI 分析，或提高客户端工具超时；先「仅拉取 APK」再分析 |
@@ -1515,6 +1515,13 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - [24-2021/24adbspy](https://github.com/24-2021/24adbspy)：ADB 调试与设备交互参考项目。
 
 ## 更新记录
+
+### v1.3.7
+
+- GUI「MCP 工具服务」新增「允许局域网访问（0.0.0.0）」选项：勾选后绑定所有网卡，地址栏和复制的 HTTP 配置自动使用本机局域网 IP；端口按绑定地址检测，服务运行期间该选项禁用，避免中途切换。
+- 未勾选时仍只监听 `127.0.0.1`。局域网模式没有鉴权，仅限可信网络；首次监听非回环地址时需在系统防火墙放行入站端口，禁止映射到公网。
+- `--http 0.0.0.0:<端口>` 启动时会同时打印监听地址和客户端应使用的局域网 URL。
+- 新增 `docs/mcp-config.md` 本地/远程配置指南（含端口冲突与安全提示）、`docs/ROADMAP.md` 和 Android 渗透测试截图；版本统一为 `1.3.7`。
 
 ### v1.3.6
 

@@ -133,7 +133,7 @@ from src.ui_theme import (
 )
 
 BASE_DIR = APP_DIR
-APP_VERSION = "1.3.6"
+APP_VERSION = "1.3.7"
 ADBSPY_EDIT_MAX = 2 * 1024 * 1024
 HOOK_DIR = os.path.join(BASE_DIR, "hook_scripts")
 ANALYSIS_DIR = os.path.join(BASE_DIR, "analysis")
