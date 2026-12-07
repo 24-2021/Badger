@@ -2,6 +2,8 @@
 
 English · [简体中文](README.md) · [Русский](README.ru.md)
 
+Badger is a desktop security debugging tool for Android apps, combining ADB device management, Frida hooking, HTTPS capture, APK analysis and MCP automation.
+
 ## Security statement and authorization
 
 Badger is intended only for Android app and device security testing, teaching and research where you have **explicit written authorization**.
@@ -12,7 +14,7 @@ Badger is intended only for Android app and device security testing, teaching an
 - **No warranty**: device damage, data loss, service interruption or legal liability caused by using this tool is borne by the user.
 - **Vulnerability reporting**: if you discover a security issue in Badger itself, report it privately according to [SECURITY.md](SECURITY.md) rather than publishing directly exploitable details.
 
-A desktop security debugging tool for Android apps. The interface follows `First` in the same directory (a WeChat Mini Program debugging tool), with the functionality rewritten for Android: ADB device/app management, Frida sessions, hook scripts, API capture, the ADBSpy device console, APK decompilation and sensitive-information scanning, Logcat, plus **MCP automation**, **combined client and server security testing** and **AVD emulator** support.
+The interface follows `First` in the same directory (a WeChat Mini Program debugging tool), with the functionality rewritten for Android: ADB device/app management, Frida sessions, hook scripts, API capture, the ADBSpy device console, APK decompilation and sensitive-information scanning, Logcat, plus **MCP automation**, **combined client and server security testing** and **AVD emulator** support.
 
 > Use only on apps and devices for which you hold explicit authorization. Do not use it for unauthorized penetration testing, cracking or data acquisition.
 
