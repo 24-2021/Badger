@@ -2,6 +2,8 @@
 
 简体中文 · [English](README.en.md) · [Русский](README.ru.md)
 
+Badger 是一款面向 Android App 的安全调试桌面工具，集成 ADB 设备管理、Frida Hook、HTTPS 抓包、APK 分析与 MCP 自动化。
+
 ## 安全声明与授权边界
 
 Badger 仅用于**已获得明确书面授权**的 Android 应用与设备安全测试、教学和研究。
@@ -12,7 +14,7 @@ Badger 仅用于**已获得明确书面授权**的 Android 应用与设备安全
 - **无担保**：因使用本工具造成的设备损坏、数据丢失、服务中断或法律责任由使用者承担。
 - **漏洞报告**：发现 Badger 自身的安全问题，请按 [SECURITY.md](SECURITY.md) 私下报告，不要公开可直接利用的细节。
 
-面向 Android App 的安全调试桌面工具。界面参考同目录下的 `First`（微信小程序调试工具），功能针对 Android 重写：ADB 设备/应用管理、Frida 会话、Hook 脚本、API 捕获、ADBSpy 设备控制台、APK 反编译与敏感信息扫描、Logcat，以及 **MCP 自动化**、**客户端 + 服务端联合安全测试** 与 **AVD 模拟器** 支持。
+界面参考同目录下的 `First`（微信小程序调试工具），功能针对 Android 重写：ADB 设备/应用管理、Frida 会话、Hook 脚本、API 捕获、ADBSpy 设备控制台、APK 反编译与敏感信息扫描、Logcat，以及 **MCP 自动化**、**客户端 + 服务端联合安全测试** 与 **AVD 模拟器** 支持。
 
 > 仅用于已获得明确授权的应用与设备。请勿用于未授权的渗透、破解或数据获取。
 
