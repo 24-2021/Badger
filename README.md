@@ -42,6 +42,32 @@ Badger 仅用于**已获得明确书面授权**的 Android 应用与设备安全
 - **运行日志**：统一记录 ADB/Frida/Hook/分析事件，支持级别过滤、复制、导出。
 - 深色/浅色主题，配置自动保存到 `gui_config.json`。
 
+## 工作流程
+
+Badger 把一次授权测试拆成“设备准备 → 动态取证 → 请求验证 → 静态补证 → 报告归档”五段，GUI 与 MCP 共用同一套产物。
+
+```mermaid
+flowchart TD
+    A[启动 Badger] --> B[连接设备或启动 AVD]
+    B --> C[按需部署 frida-server]
+    C --> D[选择目标应用]
+    D --> E{先做哪条线}
+    E -->|动态分析| F[加载 Hook 脚本]
+    F --> G[安装 CA 并启动 HTTPS 抓包]
+    G --> H[操作 App 或 UI 自动化触发请求]
+    H --> I[筛选流量 / 解密 / 改包重放]
+    I --> J[服务端 API 初筛]
+    E -->|静态分析| K[拉取 APK / jadx 反编译]
+    K --> L[源码、清单与敏感信息审计]
+    L --> M[按主题生成 Hook]
+    J --> N[APK / 源码 / 设备 / 流量安全审计]
+    M --> N
+    N --> O[生成 security_report.md / .json]
+    O --> P[导出证据并清理环境]
+```
+
+核心原则：先抓真实流量，再补静态代码证据，最后合并成可复核报告。抓包记录默认只保存在内存（最多 5,000 条），需要长期留证时先导出 HAR/JSON 或生成安全报告。GUI 适合手工探索，MCP 适合让 AI 客户端按同一链路调用；逐步操作见「启动 GUI」，详细调用顺序见「AI 渗透测试工作流」。
+
 ## 环境要求
 
 - Windows 10/11、Linux 或 macOS；Windows 路径与 adb 自动探测最完整
@@ -1607,3 +1633,7 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 ## 许可证
 
 Badger 以 [MIT License](LICENSE) 开源。仅限已获得明确授权的安全测试、教学与研究。
+
+## Star 统计
+
+[![Star History Chart](https://api.star-history.com/svg?repos=24-2021/Badger&type=Date)](https://star-history.com/#24-2021/Badger&Date)
