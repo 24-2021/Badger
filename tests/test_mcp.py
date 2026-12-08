@@ -10,6 +10,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from src.automation import AutomationSession
+from src.crypto_tools import transform_payload
 from src.mcp_server import McpHttpServer
 
 
@@ -52,9 +53,10 @@ def test_mcp_initialize_and_tools_list():
     assert init["result"]["protocolVersion"] == "2024-11-05"
     assert init["result"]["serverInfo"]["name"] == "Badger"
     tools = responses[1]["result"]["tools"]
-    assert len(tools) == 62
+    assert len(tools) == 68
     names = {tool["name"] for tool in tools}
     assert {"system_status", "emulator_start", "capture_start", "capture_poll", "apk_analyze", "security_checklist", "security_report"} <= names
+    assert {"auto_device", "auto_reverse", "auto_capture", "auto_hook", "auto_api_recon", "auto_app_pentest"} <= names
     assert {"traffic_search", "traffic_get", "http_send", "http_replay"} <= names
     assert {"api_surface", "api_scan", "apk_decompile", "hook_generate"} <= names
     assert {"adbspy_start", "adbspy_stop", "adbspy_status"} <= names
@@ -164,6 +166,85 @@ def test_mcp_crypto_tools():
     assert decrypted["output"] == "00112233445566778899aabbccddeeff"
 
 
+def test_mcp_crypto_analyze_matches_events_and_transform_uses_event():
+    key = "31323334353637383930313233343536"
+    iv = "6162636465666768696a6b6c6d6e6f70"
+    plaintext = "mcp dynamic payload"
+    encrypted = transform_payload(
+        plaintext,
+        "encrypt",
+        "AES",
+        "CBC",
+        "pkcs7",
+        key=key,
+        key_format="hex",
+        iv=iv,
+        iv_format="hex",
+        input_format="text",
+        output_format="base64",
+    )
+    assert encrypted["ok"] is True, encrypted
+    event = {
+        "op": "Cipher.doFinal",
+        "opmode": "ENCRYPT",
+        "algorithm": "AES/CBC/PKCS5Padding",
+        "mode": "CBC",
+        "padding": "PKCS5Padding",
+        "key_hex": key,
+        "iv_hex": iv,
+        "output_hex": encrypted["hex"],
+    }
+    body = json.dumps({"data": encrypted["output"]})
+    responses, stderr = _run_mcp(
+        [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2024-11-05", "capabilities": {}},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "crypto_analyze",
+                    "arguments": {
+                        "data": body,
+                        "content_type": "application/json",
+                        "events": [event],
+                        "target": "resp",
+                    },
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "crypto_transform",
+                    "arguments": {
+                        "data": encrypted["hex"],
+                        "action": "decrypt",
+                        "event": event,
+                        "input_format": "hex",
+                        "output_format": "text",
+                    },
+                },
+            },
+        ]
+    )
+    assert len(responses) == 3, (responses, stderr)
+    analysis = json.loads(responses[1]["result"]["content"][0]["text"])
+    assert analysis["ok"] is True
+    assert analysis["summary"]["matches"] == 1
+    assert analysis["matches"][0]["path"] == "$.data"
+    assert plaintext in analysis["matches"][0]["decrypt"]["text"]
+    decrypted = json.loads(responses[2]["result"]["content"][0]["text"])
+    assert decrypted["ok"] is True
+    assert decrypted["output"] == plaintext
+
+
 def test_mcp_unknown_tool_returns_error():
     responses, stderr = _run_mcp(
         [
@@ -228,7 +309,7 @@ def test_mcp_http_roundtrip():
         with urllib.request.urlopen(server.url.replace("/mcp", "/health"), timeout=5) as response:
             health = json.load(response)
         assert health["ok"] is True
-        assert health["tools"] == 62
+        assert health["tools"] == 68
 
         evil = urllib.request.Request(
             server.url,
@@ -253,7 +334,7 @@ def test_mcp_http_roundtrip():
         assert init["result"]["protocolVersion"] == "2024-11-05"
 
         tools = post({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-        assert len(tools["result"]["tools"]) == 62
+        assert len(tools["result"]["tools"]) == 68
 
         hooks = post(
             {
@@ -338,7 +419,7 @@ def test_mcp_tool_calls_are_traced_on_stderr(mcp_log_file):
     )
     assert len(responses) == 4, (responses, stderr)
     assert "[mcp] initialize pytest 1" in stderr
-    assert "[mcp] tools/list -> 62 tools" in stderr
+    assert "[mcp] tools/list -> 68 tools" in stderr
     assert "[mcp] -> crypto_transform" in stderr
     ok_line = [line for line in stderr.splitlines() if line.startswith("[mcp] <- crypto_transform ok")]
     assert ok_line, stderr
@@ -349,7 +430,7 @@ def test_mcp_tool_calls_are_traced_on_stderr(mcp_log_file):
     with open(mcp_log_file, encoding="utf-8") as handle:
         written = handle.read().splitlines()
     assert "[mcp] initialize pytest 1 protocol=2024-11-05" in written
-    assert "[mcp] tools/list -> 62 tools" in written
+    assert "[mcp] tools/list -> 68 tools" in written
     assert any(line.startswith("[mcp] <- crypto_transform ok") for line in written)
     assert any(line.startswith("[mcp] <- no_such_tool error") for line in written)
 

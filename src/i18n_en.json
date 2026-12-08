@@ -51,7 +51,7 @@
  "未连接设备": "Unconnected device",
  "未选择应用": "No application selected",
  "● 空闲": "● Idle",
- "v1.3.7 · 仅限授权测试": "v1.3.7 · Authorized testing only",
+ "v1.3.8 · 仅限授权测试": "v1.3.8 · Authorized testing only",
  "adb 可执行文件路径（留空自动检测）": "adb executable path (leave empty for auto-detection)",
  "尚未检测设备": "Device not detected",
  "主机:端口，例如 127.0.0.1:7555": "Host:Port, e.g., 127.0.0.1:7555",

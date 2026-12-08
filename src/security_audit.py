@@ -19,6 +19,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from .adb import valid_package
 from .app_paths import REPORT_EXTENSIONS, resolve_output_path
+from .native_analysis import audit_elf_bytes
 
 
 ANDROID_NS = "http://schemas.android.com/apk/res/android"
@@ -1007,7 +1008,9 @@ def _certificate_files(zf: zipfile.ZipFile) -> Dict[str, Any]:
 
 
 def _native_audit(zf: zipfile.ZipFile) -> Dict[str, Any]:
+    """Inspect every lib/<abi>/*.so with the native ELF parser."""
     libs = []
+    native_findings = []
     packer_markers = {
         "libjiagu", "libshell", "libprotect", "libexec", "libdexhelper", "libmobisec",
         "libnesec", "libtup", "libbaiduprotect", "libappguard", "libsecexe", "libsecmain",
@@ -1027,15 +1030,49 @@ def _native_audit(zf: zipfile.ZipFile) -> Dict[str, Any]:
             data = zf.read(name)
         except (KeyError, OSError, RuntimeError):
             continue
+        try:
+            parsed = audit_elf_bytes(data, name)
+        except Exception as exc:  # defensive: a malformed .so must not abort APK audit
+            libs.append({
+                "path": name,
+                "size": info.file_size,
+                "stack_protector": b"__stack_chk_fail" in data,
+                "skipped": False,
+                "errors": [str(exc)],
+            })
+            continue
+        security = parsed.get("security") or {}
         libs.append(
             {
                 "path": name,
                 "size": info.file_size,
-                "stack_protector": b"__stack_chk_fail" in data or b"__stack_chk_guard" in data,
+                "stack_protector": security.get("stack_canary"),
                 "skipped": False,
+                "sha256": parsed.get("sha256"),
+                "arch": parsed.get("arch"),
+                "bits": parsed.get("bits"),
+                "security": security,
+                "dynamic": parsed.get("dynamic"),
+                "jni_exports": (parsed.get("symbols") or {}).get("jni_exports") or [],
+                "imports": (parsed.get("symbols") or {}).get("import_count", 0),
+                "exports": (parsed.get("symbols") or {}).get("export_count", 0),
+                "strings": parsed.get("strings"),
+                "findings": parsed.get("findings") or [],
+                "errors": parsed.get("errors") or [],
             }
         )
-    return {"libs": libs, "packer_hits": sorted(packer_hits)}
+        native_findings.extend(parsed.get("findings") or [])
+    return {
+        "libs": libs,
+        "packer_hits": sorted(packer_hits),
+        "findings": native_findings[:MAX_FINDINGS],
+        "summary": {
+            "libraries": len([item for item in libs if not item.get("skipped")]),
+            "skipped": len([item for item in libs if item.get("skipped")]),
+            "jni_exports": sum(len(item.get("jni_exports") or []) for item in libs),
+            "findings": len(native_findings),
+        },
+    }
 
 
 def _dex_packer_hints(zf: zipfile.ZipFile) -> List[str]:
@@ -1084,7 +1121,7 @@ def audit_apk(apk_files: Sequence[str]) -> Dict[str, Any]:
     manifests: List[Dict[str, Any]] = []
     network_configs: List[Dict[str, Any]] = []
     certs: Dict[str, Any] = {"files": [], "private_key_files": []}
-    native: Dict[str, Any] = {"libs": [], "packer_hits": []}
+    native: Dict[str, Any] = {"libs": [], "packer_hits": [], "findings": [], "summary": {}}
     dex_hints: List[str] = []
     sdk_hints: List[str] = []
     signature = apk_signature_info(base)
@@ -1097,6 +1134,22 @@ def audit_apk(apk_files: Sequence[str]) -> Dict[str, Any]:
             sdk_hints = _sdk_hints(zf)
     except (OSError, zipfile.BadZipFile) as exc:
         errors.append(f"读取 base APK 失败: {exc}")
+    for path in files[1:]:
+        try:
+            with zipfile.ZipFile(path) as zf:
+                extra_native = _native_audit(zf)
+        except (OSError, zipfile.BadZipFile):
+            continue
+        native["libs"].extend(extra_native.get("libs") or [])
+        native["packer_hits"] = sorted(set(native.get("packer_hits") or []) | set(extra_native.get("packer_hits") or []))
+        native["findings"].extend(extra_native.get("findings") or [])
+        native["findings"] = native["findings"][:MAX_FINDINGS]
+        native["summary"] = {
+            "libraries": len([item for item in native["libs"] if not item.get("skipped")]),
+            "skipped": len([item for item in native["libs"] if item.get("skipped")]),
+            "jni_exports": sum(len(item.get("jni_exports") or []) for item in native["libs"]),
+            "findings": len(native["findings"]),
+        }
     for path in files:
         try:
             with zipfile.ZipFile(path) as zf:
@@ -1494,12 +1547,20 @@ def _iter_source_files(root: str) -> Iterable[str]:
                 yield os.path.join(base, name)
 
 
-def audit_sources(package: str, analysis_dir: str, max_findings: int = MAX_FINDINGS) -> Dict[str, Any]:
+def audit_sources(
+    package: str,
+    analysis_dir: str,
+    max_findings: int = MAX_FINDINGS,
+    sources_dir: str = "",
+) -> Dict[str, Any]:
     package_dir = os.path.join(analysis_dir, package)
+    explicit = os.path.abspath(os.path.expanduser(sources_dir.strip())) if sources_dir.strip() else ""
     roots = [
         os.path.join(package_dir, "jadx", "sources"),
         os.path.join(package_dir, "jadx_dex", "sources"),
     ]
+    if explicit:
+        roots = [explicit]
     roots = [root for root in roots if os.path.isdir(root)]
     if not roots:
         return {

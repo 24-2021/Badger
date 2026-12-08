@@ -23,7 +23,27 @@ def test_builtin_hooks_discovered():
     assert "java_file_io.js" in names
     assert "dex_dump.js" in names
     assert "obfuscation_trace.js" in names
-    assert all(hook.builtin for hook in hooks)
+    required = {
+        "universal_ssl_bypass.js",
+        "anti_emulator.js",
+        "emulator_abi.js",
+        "root_bypass.js",
+        "anti_debug.js",
+        "frida_bypass.js",
+        "http_trace.js",
+        "ssl_plaintext.js",
+        "native_io.js",
+        "java_file_io.js",
+        "crypto_trace.js",
+        "native_crypto_trace.js",
+        "sharedprefs_trace.js",
+        "sqlite_trace.js",
+        "intent_trace.js",
+        "webview_debug.js",
+        "dex_dump.js",
+        "obfuscation_trace.js",
+    }
+    assert {hook.filename for hook in hooks if hook.builtin} == required
     assert all(hook.category in CATEGORY_ORDER for hook in hooks)
     assert all(hook.title and hook.description for hook in hooks)
 

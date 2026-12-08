@@ -127,6 +127,18 @@ class Crypto {
     assert result["coverage"]["2.9.3"]["status"] == "manual"
 
 
+def test_source_audit_accepts_explicit_sources_dir():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "custom", "jadx", "sources", "com", "example")
+        os.makedirs(path)
+        with open(os.path.join(path, "Api.java"), "w", encoding="utf-8") as handle:
+            handle.write('class Api { String url = "http://api.target.io/login"; }')
+        result = audit_sources("local-apk", tmp, sources_dir=os.path.join(tmp, "custom", "jadx", "sources"))
+    assert result["ok"] is True
+    assert result["scanned_files"] == 1
+    assert result["roots"] == [os.path.join(tmp, "custom", "jadx", "sources")]
+
+
 def test_traffic_audit_redacts_and_detects_integrity():
     records = [
         {

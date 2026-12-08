@@ -144,7 +144,7 @@ def test_status_without_device_is_safe(tmp_path):
     try:
         status = session.status()
         assert status["name"] == "Badger"
-        assert status["version"] == "1.3.7"
+        assert status["version"] == "1.3.8"
         assert status["adb_path"] == sys.executable
         assert isinstance(status["devices"], list)
         assert isinstance(status["frida_server_assets"], list)

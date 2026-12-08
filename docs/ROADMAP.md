@@ -8,19 +8,20 @@
 
 | 维度 | 现状 |
 | --- | --- |
-| 工具面 | 62 个 MCP 工具；ADB、Frida、HTTP 抓包、APK/jadx、UI 自动化、服务端探测 |
+| 工具面 | 68 个 MCP 工具；ADB、Frida、HTTP 抓包、APK/jadx、UI 自动化、服务端探测 |
 | GUI | 9 个页面，中/英/俄三语 |
-| 代码 | `src/` 下 27 个 Python 模块，约 19,425 行（不含 `gui.py`、`mcp_server.py`） |
-| 测试 | 313 个测试，40 个测试文件 |
+| 代码 | `src/` 下 32 个 Python 模块，约 24,100 行 |
+| 测试 | 374 个测试，45 个测试文件 |
 | 抓包 | HTTP/1.1 MITM；内存最多 5,000 条记录；HAR/JSON 导出 |
 | 报告 | Markdown + JSON |
+| 动态加密 | Frida crypto 事件与代理 Body 字节级关联，自动解密/改包/重加密；Java `crypto_trace.js` 为主，实验性 native AES/EVP tracer 需手工加载 |
 | MCP 传输 | 回环默认安全；绑定 `0.0.0.0` 后无 token 鉴权 |
 
 ## 1. 优先级总览
 
 | 优先级 | 方向 | 为什么现在做 |
 | --- | --- | --- |
-| P0 | MCP 鉴权、作用域与危险操作护栏 | 绑定局域网后 62 个工具全部可达，含 shell/安装/抓包 |
+| P0 | MCP 鉴权、作用域与危险操作护栏 | 绑定局域网后 68 个工具全部可达，含 shell/安装/抓包 |
 | P0 | 项目/授权范围与证据级报告 | 当前报告缺少范围、哈希、时间链、可复核清单 |
 | P0 | 抓包与导出的默认脱敏 | 原始请求/响应可能含 token、Cookie、手机号、身份证 |
 | P1 | 持久化抓包库与协议覆盖 | 5,000 条内存上限；WebSocket/gRPC 不可见，GraphQL 无 operation 级视图 |
@@ -32,7 +33,7 @@
 | P2 | APK 版本 Diff 与回归基线 | 目前一次只审一个 APK，无法判断新版本是否引入回归 |
 | P2 | 规则/插件 SDK 与模块拆分 | 19k 行集中在少数大模块，第三方规则难扩展 |
 | P2 | CI、质量门禁与发布工程 | 无 `.github/workflows`，无 lint/type/security 门禁 |
-| P2 | 原生/Flutter/RN 覆盖 | Java 层 Hook 为主，Dart/Hermes/il2cpp 覆盖不足 |
+| P2 | 原生/Flutter/RN 覆盖 | Native ELF 静态解析已覆盖；Hook 仍以 Java 层为主，Dart/Hermes/il2cpp 覆盖不足 |
 
 ## 2. P0：先补安全边界与证据质量
 
@@ -40,7 +41,7 @@
 
 **现状**
 
-- `docs/mcp-config.md` 明确写着“该 HTTP 服务没有 token 鉴权”；绑定 `0.0.0.0` 后任何能连到端口的主机都可调用全部 62 个工具。
+- `docs/mcp-config.md` 明确写着“该 HTTP 服务没有 token 鉴权”；绑定 `0.0.0.0` 后任何能连到端口的主机都可调用全部 68 个工具。
 - `src/mcp_server.py:43` 目前只做 Host/CORS/请求体上限等加固，没有调用方身份和工具级权限。
 - `src/mcp_server.py:519` 的 `adb_shell`、安装/停止应用、代理启停、Frida 注入都属于高影响操作。
 
@@ -358,7 +359,7 @@
 **现状**
 
 - 没有 `.github/workflows`；没有 ruff/mypy/bandit/pip-audit 配置；没有多平台 CI。
-- 313 个测试主要靠本地跑；没有真实 APK 语料、性能基准、发布签名校验。
+- 374 个测试主要靠本地跑；没有真实 APK 语料、性能基准、发布签名校验。
 - PyInstaller 构建存在，但缺少可复现构建与签名说明。
 
 **建议**
@@ -381,8 +382,8 @@
 
 **现状**
 
-- Frida 脚本以 Java 层为主；APK 审计能看 `.so` 字符串和部分加固项，但没有 ELF 符号/JNI/packer 结构化分析。
-- Flutter（Dart AOT）、React Native（Hermes）、Unity（il2cpp）应用的 Hook 和网络栈覆盖不足。
+- 已实现 Native ELF 静态解析（架构、依赖、导入导出、JNI、加固项），以及 Java `crypto_trace.js` + 实验性 `native_crypto_trace.js` 的动态加密事件采集；`src/dynamic_crypto.py` 可把事件与代理 Body 做字节级关联并重加密，但自定义/白盒算法、VMP、硬件 Keystore 与未记录的随机 IV 仍需人工分析。
+- Frida 脚本仍以 Java 层为主；Flutter（Dart AOT）、React Native（Hermes）、Unity（il2cpp）应用的 Hook 和网络栈覆盖不足。
 
 **建议**
 

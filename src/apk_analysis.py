@@ -18,6 +18,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
 from .app_paths import APP_DIR
+from .native_analysis import audit_apk_native
 
 
 MAX_FILE_BYTES = 8 * 1024 * 1024
@@ -290,6 +291,7 @@ class AnalysisResult:
     scanned_files: int = 0
     errors: List[str] = field(default_factory=list)
     elapsed: float = 0.0
+    native: Dict[str, object] = field(default_factory=dict)
 
     def sorted_findings(self) -> List[Finding]:
         return sorted(
@@ -1010,6 +1012,39 @@ def analyze(
         result.scanned_files += scanned
         result.errors.extend(errors)
 
+    if apk_files:
+        log("扫描 Native SO：ELF 头、符号、JNI、安全加固与字符串…")
+        native_sources = ""
+        if result.decompiled_dir:
+            candidate = os.path.join(result.decompiled_dir, "sources")
+            native_sources = candidate if os.path.isdir(candidate) else result.decompiled_dir
+        native = audit_apk_native(
+            apk_files,
+            sources_dir=native_sources,
+            package=package,
+            rules=rules,
+        )
+        result.native = native
+        for item in native.get("findings") or []:
+            result.findings.append(
+                Finding(
+                    rule=str(item.get("rule") or "Native"),
+                    severity=str(item.get("severity") or "info"),
+                    match=str(item.get("match") or ""),
+                    file=str(item.get("file") or ""),
+                    line=int(item.get("line") or 0),
+                    context=str(item.get("context") or ""),
+                    description=str(item.get("description") or ""),
+                )
+            )
+        result.errors.extend(str(item) for item in native.get("errors") or [])
+        summary = native.get("summary") or {}
+        log(
+            f"Native 完成: {summary.get('libraries', 0)} 个 .so, "
+            f"JNI 导出 {summary.get('jni_exports', 0)}, "
+            f"Java native 方法 {summary.get('java_native_methods', 0)}"
+        )
+
     unique: Dict[Tuple[str, str, str, int], Finding] = {}
     seen_values = set()
     for finding in result.findings:
@@ -1077,6 +1112,7 @@ def export_json(result: AnalysisResult, path: str) -> None:
         "merged_java_files": result.merged_java_files,
         "overwritten_java_files": result.overwritten_java_files,
         "scanned_files": result.scanned_files,
+        "native": result.native,
         "elapsed": result.elapsed,
         "counts": result.counts(),
         "findings": [finding.to_dict() for finding in result.sorted_findings()],
@@ -1122,7 +1158,7 @@ code {{ word-break:break-all; }}
 .meta {{ color:#666; margin-bottom:16px; }}
 </style></head><body>
 <h1>Badger 敏感信息报告</h1>
-<p class="meta">包名: {html.escape(result.package)} · 文件: {result.scanned_files} · 脱壳 DEX: {len(result.dumped_dex_files)} · 脱壳源码: +{result.merged_java_files}/~{result.overwritten_java_files} · 命中: {len(result.findings)} · 耗时: {result.elapsed:.1f}s</p>
+<p class="meta">包名: {html.escape(result.package)} · 文件: {result.scanned_files} · Native: {(result.native.get("summary") or {}).get("libraries", 0)} 个 .so · 脱壳 DEX: {len(result.dumped_dex_files)} · 脱壳源码: +{result.merged_java_files}/~{result.overwritten_java_files} · 命中: {len(result.findings)} · 耗时: {result.elapsed:.1f}s</p>
 <table><thead><tr><th>级别</th><th>规则</th><th>位置</th><th>匹配</th><th>上下文</th></tr></thead>
 <tbody>{''.join(rows) or '<tr><td colspan="5">无命中</td></tr>'}</tbody></table>
 </body></html>"""

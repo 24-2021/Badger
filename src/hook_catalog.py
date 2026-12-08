@@ -37,6 +37,11 @@ _BUILTINS: Dict[str, Dict[str, str]] = {
         "category": "反检测",
         "description": "Debug.isDebuggerConnected / waitForDebugger / 调试属性",
     },
+    "frida_bypass.js": {
+        "title": "Frida 检测绕过（实验性）",
+        "category": "反检测",
+        "description": "隐藏 frida 包/文件/进程与 readlink 目标，清理 /proc maps/status/task/net 端口，过滤 dl_iterate_phdr 模块名并拦截 27042/27043 连接；伪装 TracerPid、pthread 名称与 ptrace；不覆盖内核隐藏或服务端判定",
+    },
     "http_trace.js": {
         "title": "HTTP 抓包（OkHttp）",
         "category": "网络",
@@ -61,6 +66,11 @@ _BUILTINS: Dict[str, Dict[str, str]] = {
         "title": "加密算法追踪",
         "category": "数据",
         "description": "Cipher / MessageDigest / Mac / Base64 摘要；SecretKeySpec / IvParameterSpec 参数与事件上限",
+    },
+    "native_crypto_trace.js": {
+        "title": "Native 加密追踪（实验性）",
+        "category": "数据",
+        "description": "Hook BoringSSL/OpenSSL AES 与 EVP 导出，记录 key/IV/输入/输出，供动态加密关联与自动解密；静态链接或自定义引擎可能无符号，部分应用可能不稳定",
     },
     "sharedprefs_trace.js": {
         "title": "SharedPreferences 追踪",

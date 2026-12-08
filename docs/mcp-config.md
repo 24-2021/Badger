@@ -1,6 +1,6 @@
 # Badger MCP 配置指南（本地 / 远程）
 
-服务端入口：`mcp_server.py`（版本 1.3.7，MCP 协议 `2024-11-05`）。支持 **stdio**、
+服务端入口：`mcp_server.py`（版本 1.3.8，MCP 协议 `2024-11-05`）。支持 **stdio**、
 **Streamable HTTP**（`/mcp`）和旧版 **SSE**（`/sse`）。
 
 ## 0. 传输方式选择
@@ -168,7 +168,7 @@ GUI 路径：「AI 自动化」→ 勾选「允许局域网访问（0.0.0.0）�
 该 HTTP 服务**没有 token 鉴权**：
 
 - 绑定 `127.0.0.1` 时校验 `Host` 头只允许回环地址/绑定地址（防 DNS rebinding）。
-- 绑定 `0.0.0.0` 后 `Host` 校验放开，任何能连到端口的主机都可调用**全部 62 个工具**
+- 绑定 `0.0.0.0` 后 `Host` 校验放开，任何能连到端口的主机都可调用**全部 68 个工具**
   （shell、安装、抓包等）。
 - CORS 只允许回环 `Origin`；非浏览器 MCP 客户端不发 `Origin`，不受影响。
 
@@ -249,7 +249,7 @@ curl -s http://127.0.0.1:8765/health
 ```
 
 ```json
-{"ok":true,"server":"Badger","version":"1.3.7","protocol":"2024-11-05","transport":"http","tools":62}
+{"ok":true,"server":"Badger","version":"1.3.8","protocol":"2024-11-05","transport":"http","tools":68}
 ```
 
 调用工具（以 `system_status` 为例）：

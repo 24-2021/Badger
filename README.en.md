@@ -23,19 +23,21 @@ The interface follows `First` in the same directory (a WeChat Mini Program debug
 - **Console**: automatic/manual ADB path detection, active ADB connection (host:port), device list, Frida connection, Spawn/Attach sessions, PID and foreground Activity, frida-server status and one-click deployment.
 - **Certificate installation**: import Burp/Yakit PEM/CRT/CER/DER and install it into the Android system trust store; falls back to the user store without root. A dedicated sidebar page, with a shortcut button kept in the console as well.
 - **App management**: third-party/system app list, version, first install/last update time, APK path, filtering, launch, force stop, fill target, copy package name; click a column header to sort by package name, version, type, install/update time or path.
-- **Hook scripts**: 16 built-in Frida scripts, grouped as TLS / anti-detection / network / data / components / reverse engineering; select-all/deselect-all for automatic injection, immediate injection, unload and edit.
+- **Hook scripts**: 18 built-in Frida scripts, grouped as TLS / anti-detection / network / data / components / reverse engineering; select-all/deselect-all for automatic injection, immediate injection, unload and edit.
 - **Script editor**: edit built-in and custom scripts, create, save, save as, `Ctrl+S`, and run into the current session.
 - **API capture**: full OkHttp request/response capture; HttpURLConnection records URL/status; table plus Burp-style request/response packets, field details, cURL copy and JSON export; select a record to open "Decrypt / decode".
 - **Decrypt / decode**: automatically detects Base64/hex/URL/gzip/zlib/JWT and high-entropy fields in JSON/forms, decoding recursively; supports AES, DES/3DES, RC4, XOR and RSA encryption/decryption with manual keys/IVs or one-click fill from `crypto_trace.js` events; results can be copied or saved as text, hex or Base64.
+- **Dynamic encryption correlation**: matches key/IV/tag/input/output bytes from Frida `type:"crypto"` events against captured request/response bodies (JSON and form fields, Base64/hex/binary, IV-prefixed and GCM-tag-appended payloads), decrypts automatically and reports the field path, event and confidence. After editing the plaintext, it re-encrypts with the original algorithm/mode/key/IV and writes the value back into the same body for replay. Java `crypto_trace.js` covers `Cipher`/`Mac` paths; the experimental `native_crypto_trace.js` additionally hooks BoringSSL/OpenSSL AES/EVP exports and must be loaded manually.
 - **Certificate entry points on the capture page**: the "API capture" page can generate and install the Badger CA, export PEM/CER, import Burp/Yakit certificates, and inject the SSL-bypass Frida script for the package selected in the console.
 - **Safe CA rotation**: proxy leaf certificates are cached by the current CA fingerprint, so leaves issued by an old CA are never reused after the CA is replaced. Installing into the system trust store also fixes SELinux labels, but the target app (including Chrome) must still be force-stopped and restarted because Android caches trust anchors at process start.
 - **External traffic capture**: a built-in, dependency-free HTTP/HTTPS MITM proxy; `adb reverse` plus a global proxy captures the app's OkHttp, WebView and native network requests, recording request/response headers, bodies, status codes and timings, with endpoint aggregation and HAR export; decrypted traffic can optionally be forwarded to a Burp/Yakit upstream proxy.
 - **Server-side API testing**: the "Server test" dialog on the capture page aggregates traffic into a filterable endpoint/parameter table; select checks, set a request budget, then scan the selected or all endpoints, with results listed by severity and full requests/responses available. The same capability is exposed through the MCP `api_surface` / `api_scan` tools. Probes include unauthenticated replay, object id +1 (IDOR), arbitrary `Origin` (CORS), `OPTIONS` method enumeration and error leakage; every probe request is written into the capture buffer (`source=mcp-probe`), and results land in `analysis/<package>/server_findings.json` and can be merged into the security report.
 - **ADBSpy device console**: a native page drives the local adb directly, with a command terminal, an interactive terminal and a file manager (browse, view/edit text, upload, download, mkdir, rename, delete); it starts no web service and never opens a browser. MCP still exposes a separate loopback HTTP/WebSocket console through `adbspy_start`.
 - **APK analysis**: pull base/split APKs by package, with optional jadx decompilation; if `dex_dump/` already contains runtime-dumped DEX files, they are decompiled and merged into the same `jadx/sources`; built-in rules scan for AccessKeys, private keys, JWTs, database connection strings, hardcoded passwords, Bearer tokens, Firebase, ID card numbers, URLs/IPs and more; generates `findings.json` and `report.html`; supports custom rules via `patterns.json`; after decompilation, "Save sources" copies them to any directory, and the MCP `analysis_*` tools provide read-only source auditing.
+- **Native SO static analysis**: a dependency-free ELF32/64 parser for `lib/<abi>/*.so` in APKs (ARM/AArch64/x86/x86_64, both endiannesses) extracts `DT_NEEDED`/SONAME/RPATH, dynamic imports/exports, `Java_*`/`JNI_OnLoad`, URLs/IPs/paths and anti-debug strings; it checks NX, RELRO/BIND_NOW, stack canary, FORTIFY, TEXTREL, RWX and AArch64 BTI/PAC, then cross-checks Java/Kotlin `native` declarations and `System.loadLibrary` against SO exports. Results merge with Java-layer findings and are saved to `native_audit.json`; SOs are never executed and Ghidra/IDA are not required.
 - **Runtime unpacking**: `dex_dump.js` records `DexClassLoader` / `InMemoryDexClassLoader` entry points and scans memory for DEX, saving them under `analysis/<package>/dex_dump/`; the APK analysis page can "Decompile dumped DEX" and merge the result into `jadx/sources`, with same-name classes taken from the dumped version; when "Decompile sources" is unchecked, only the raw DEX bytes are scanned for sensitive information. `obfuscation_trace.js` records class loading, reflection and dynamic-proxy metadata to help locate obfuscated entry points.
 - **Automatic decompilation / hook generation**: `apk_decompile` runs jadx on its own (device package or local APK) and produces `analysis/<package>/jadx/sources`; `hook_generate` locates crypto, network, anti-debug, storage and native classes and methods in the sources and generates `hook_scripts/generated/gen_<package>_<topic>.js` from fixed templates, which `frida_script_load(name="generated/...")` loads directly, preventing the AI from hand-writing blind JS.
-- **AI automation**: MCP tool service, AVD launch, third-party emulator connections, APK installation, app launch/stop, and MCP workflow prompts.
+- **AI automation**: MCP tool service, four high-level pipelines (device, reverse, capture, hook), AVD launch, third-party emulator connections, APK installation, app launch/stop, and MCP workflow prompts.
 - **Logcat**: filter by PID, tag, text and level, with colored output, clear and export.
 - **Runtime log**: centrally records ADB/Frida/hook/analysis events, with level filtering, copy and export.
 - Dark/light themes, with configuration saved automatically to `gui_config.json`.
@@ -55,10 +57,10 @@ The interface follows `First` in the same directory (a WeChat Mini Program debug
 
 If you do not want to install Python/SDK, download directly:
 
-[Badger-v1.3.7-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.7/Badger-v1.3.7-win64.exe)
+[Badger-v1.3.8-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.8/Badger-v1.3.8-win64.exe)
 
 ```text
-SHA256: 6aad46e32793d11b69423792d5769eacd84470a9f9c8483bcde058e182b6512a
+SHA256: 0924144cd98f23b71ba87ca49ab95101221f74e912f0c9d9e98c89300b0d8661
 ```
 
 - Double-click to run; no Python required. On first launch it creates `hook_scripts/`, `platform-tools/`, `analysis/` and `gui_config.json` next to the exe, without overwriting existing hooks or configuration.
@@ -262,7 +264,7 @@ After launching, follow the steps below to complete a full debugging/forensics r
 
 ![Hook scripts and automatic injection](docs/screenshots/03-hooks.png)
 
-1. Open "Hook scripts"; there are 16 built-in scripts, grouped as TLS, anti-detection, network, data, components and reverse engineering.
+1. Open "Hook scripts"; there are 18 built-in scripts, grouped as TLS, anti-detection, network, data, components and reverse engineering.
 2. The minimal set for API capture is `http_trace.js` + `universal_ssl_bypass.js`; add `sharedprefs_trace.js`,
    `sqlite_trace.js` or `java_file_io.js` when you need to inspect local storage.
 3. Check the "Auto" column and the script loads on the next session start; you can also use "Select all" / "Deselect all" to toggle
@@ -273,7 +275,7 @@ After launching, follow the steps below to complete a full debugging/forensics r
 5. **Do not enable the unpacking / obfuscation scripts for automatic injection by default.** `dex_dump.js` scans process memory and
    returns binary DEX, and `obfuscation_trace.js` wraps class loading and reflection entry points; both may increase startup time or
    trigger detection/crashes on hardened apps. Enable them on demand only on authorized targets, and keep a baseline result captured without them first.
-6. If the target crashes right after launch, first uncheck `anti_debug.js`, `anti_emulator.js`, `native_io.js` and `sharedprefs_trace.js`,
+6. If the target crashes right after launch, first uncheck `anti_debug.js`, `anti_emulator.js`, `frida_bypass.js`, `native_io.js` and `sharedprefs_trace.js`,
    then add them back one at a time to isolate the conflict.
 
 ### 4. Start a Frida session
@@ -334,9 +336,10 @@ Usage notes:
    `adb shell settings put global http_proxy :0` on the device as a fallback.
 6. Certificate mounts are lost after a device reboot; restarting the app or clicking "Install certificate" again restores them.
 7. To inspect an encrypted body, select the record and click "Decrypt / decode": the dialog analyzes the response body automatically and recursively
-   decodes Base64/hex/URL/JWT; inject `crypto_trace.js` before operating the app and you can select events such as `Cipher.doFinal` under "Frida events",
-   then use "Fill key / Fill input" to reuse the runtime key, IV, tag and ciphertext before performing AES/DES/3DES/RC4/XOR/RSA decryption. The analysis
-   is entirely local and never uploads the body.
+   decodes Base64/hex/URL/JWT; inject `crypto_trace.js` (or manually load the experimental `native_crypto_trace.js`) before operating the app, then click
+   "Auto match" to find the event whose key/IV/tag produced the current body bytes and decrypt directly. You can also select events such as `Cipher.doFinal`
+   under "Frida events" and use "Fill key / Fill input" manually. After editing the plaintext, click "Encrypt" and write the new ciphertext back into the
+   original body field, then replay it with `http_replay`. The analysis is entirely local and never uploads the body.
 
 ### 6. Analyze the APK
 
@@ -366,7 +369,7 @@ Usage notes:
 ![MCP HTTP service and self-check](docs/screenshots/07-mcp.png)
 
 1. Open the "AI automation" page. "MCP self-check" really starts an `mcp_server.py` stdio subprocess, completes
-   `initialize` + `tools/list`, and confirms the protocol version and all 62 tools.
+   `initialize` + `tools/list`, and confirms the protocol version and all 68 tools.
 2. To share one service with Cursor, Cline and similar clients, click "One-click start MCP"; the GUI starts an HTTP service on
    `127.0.0.1:8765` by default and automatically moves to the next free port if it is occupied. To let other machines on the LAN connect,
    tick "Allow LAN access (0.0.0.0)" before starting: the service binds all interfaces, and the UI plus copied config switch to
@@ -639,7 +642,7 @@ After a successful connection, the device list refreshes and selects the emulato
 
 ## MCP (AI automation)
 
-`mcp_server.py` is a JSON-RPC service with **no extra MCP SDK dependency**, protocol version `2024-11-05`, exposing **62 tools** to clients, with support for both
+`mcp_server.py` is a JSON-RPC service with **no extra MCP SDK dependency**, protocol version `2024-11-05`, exposing **68 tools** to clients, with support for both
 stdio and HTTP/SSE. stdio and HTTP are fixed to UTF-8 at the code level, independent of the Windows code page or `PYTHONIOENCODING`. The tools cover the client side
 (device, Frida, APK, hooks) and the server side (endpoint inventory, unauthenticated/IDOR/CORS/method/error probing), letting an AI complete
 "decompile → generate hooks → runtime capture → server-side probing → combined report" in a single chain.
@@ -671,7 +674,7 @@ start_mcp.bat --version
 Expected output:
 
 ```text
-Badger MCP 1.3.7
+Badger MCP 1.3.8
 ```
 
 Then confirm the Frida binding is usable:
@@ -744,7 +747,7 @@ Fully quit Claude Desktop first (including the tray process), then edit:
 On macOS, change `command` to the project's `.../.venv/bin/python`; the rest of the structure is identical. If the file already contains other `mcpServers`, merge
 the `badger` entry into it rather than overwriting the whole file. `env` is an optional compatibility item; the server itself fixes UTF-8.
 
-After saving, restart Claude Desktop completely from the Start menu/tray and confirm that `Badger` and 62 tools appear in the conversation's tool list. The JSON
+After saving, restart Claude Desktop completely from the Start menu/tray and confirm that `Badger` and 68 tools appear in the conversation's tool list. The JSON
 generated by "Copy client config" on the GUI's "AI automation" page has the same structure and can be used by replacing the absolute paths.
 
 ### Cursor configuration
@@ -870,7 +873,7 @@ curl -s http://127.0.0.1:8765/health
 Expected response (field order may differ):
 
 ```json
-{"ok":true,"server":"Badger","version":"1.3.7","protocol":"2024-11-05","transport":"http","tools":62}
+{"ok":true,"server":"Badger","version":"1.3.8","protocol":"2024-11-05","transport":"http","tools":68}
 ```
 
 Manually verify `initialize`, `tools/list` and `system_status` (Git Bash / WSL / macOS / Linux):
@@ -908,8 +911,8 @@ LAN, restrict sources with the firewall, and never map the port to the internet.
 
 | Button | Actual behavior | When to use |
 |---|---|---|
-| **MCP self-check** | Starts a real stdio subprocess, runs `initialize` + `tools/list`, then exits | Verify Python, script path and 62 tools without a long-running service |
-| **One-click start MCP** | Starts `mcp_server.py --http` in the background, bound to `127.0.0.1` by default; the status becomes `HTTP running · 62 tools` | Share the service with Cursor/Cline/scripts; ends when the GUI closes |
+| **MCP self-check** | Starts a real stdio subprocess, runs `initialize` + `tools/list`, then exits | Verify Python, script path and 68 tools without a long-running service |
+| **One-click start MCP** | Starts `mcp_server.py --http` in the background, bound to `127.0.0.1` by default; the status becomes `HTTP running · 68 tools` | Share the service with Cursor/Cline/scripts; ends when the GUI closes |
 | **Allow LAN access (0.0.0.0)** | Ticked before start, binds all interfaces; the UI and copied config use the host LAN IP | Cross-machine direct access; no auth, trusted LAN plus firewall only |
 | **Copy client config** | Generates stdio JSON with `mcpServers` + `command`/`args` | stdio mode for Claude Desktop, Cline, Cursor |
 | **Copy HTTP config** | Generates `{"url": "..."}` JSON for the actual current port | Remote/HTTP mode for Cursor/Cline |
@@ -930,12 +933,12 @@ HTTP subprocess's stderr at `analysis/mcp_server.log`. The bottom of the page sh
 
 ### Post-configuration verification checklist
 
-1. Run the GUI-copied "start command" in a terminal with `--version` appended; it should print `Badger MCP 1.3.7`.
-2. Click "MCP self-check" in the GUI; it should report `Self-check passed · 62 tools` with protocol `2024-11-05`.
-3. In HTTP mode, visit `/health`; `tools` must be `62` and `transport` must be `http`.
+1. Run the GUI-copied "start command" in a terminal with `--version` appended; it should print `Badger MCP 1.3.8`.
+2. Click "MCP self-check" in the GUI; it should report `Self-check passed · 68 tools` with protocol `2024-11-05`.
+3. In HTTP mode, visit `/health`; `tools` must be `68` and `transport` must be `http`.
 4. Call `system_status` from the client and confirm that `adb_online`, `frida_version`, `devices` and `adb_error` match expectations.
 5. Then call `adb_devices` or `app_list`. If this fails, fix the device/adb first instead of suspecting the MCP handshake.
-6. If the tool list is empty or has fewer than 62 entries, the client usually cached an old configuration: fully quit the client and restart it, or delete the old
+6. If the tool list is empty or has fewer than 68 entries, the client usually cached an old configuration: fully quit the client and restart it, or delete the old
    MCP process and retry.
 
 ### Common troubleshooting
@@ -951,7 +954,7 @@ HTTP subprocess's stderr at `analysis/mcp_server.log`. The bottom of the page sh
 | HTTP 404 | Path written as `/`, `/api`, or SSE/Streamable mixed up | POST to `/mcp`; use `/sse` or `GET /mcp` for SSE |
 | HTTP 403 `origin not allowed` | Client sends a non-loopback `Origin` (CORS still allows local origins only), or LAN access without opt-in | Non-browser MCP clients usually send no `Origin`; for LAN, tick "Allow LAN access (0.0.0.0)" and use the host IP; cross-machine browser access is still rejected |
 | Garbled CJK text | Old terminal code page or client not decoding UTF-8 | Set `PYTHONIOENCODING=utf-8`; on Windows run `chcp 65001`; the server fixes UTF-8 |
-| `tools/list` shows only old tools | Client cache or old process still running | Kill the old MCP process, restart the client; confirm version `1.3.7` |
+| `tools/list` shows only old tools | Client cache or old process still running | Kill the old MCP process, restart the client; confirm version `1.3.8` |
 | `adb devices` is empty | MCP process cannot find the project adb, or the device is unauthorized | Configure an absolute `--adb` path; confirm the device is online in the GUI first |
 | `frida-server` not running | Device has no root, was not deployed, or the process was killed | Click "Push and start frida-server" in the GUI; `adb root` on emulators, `su` on physical devices |
 | `apk_analyze` times out | jadx takes longer than the client's default timeout on a large APK | Analyze in the GUI, or raise the client tool timeout; "Pull APK only" first, then analyze |
@@ -965,6 +968,7 @@ the local HTTP service to untrusted clients.
 | Group | Tools |
 |---|---|
 | Environment | `system_status`, `adb_devices`, `select_device`, `adb_connect`, `adb_shell` |
+| Automation | `auto_device`, `auto_reverse`, `auto_capture`, `auto_hook`, `auto_api_recon`, `auto_app_pentest` |
 | Emulator | `emulator_list`, `emulator_start`, `emulator_wait`, `emulator_stop` |
 | Apps | `app_list`, `app_details`, `app_install`, `app_launch`, `app_stop` |
 | Frida | `hooks_list`, `hook_generate`, `frida_server_start`, `frida_session_start`, `frida_script_load`, `frida_session_stop` |
@@ -982,6 +986,32 @@ the local HTTP service to untrusted clients.
 | Prompts | `pentest_workflow` |
 
 `capture_poll` and `logcat_poll` use cursors: pass the `cursor` returned last time as the next `after` to avoid reading duplicates.
+
+#### Automation pipelines (authorized testing)
+
+The six high-level tools compose common steps; every low-level tool remains callable:
+
+| Tool | One-call result |
+|---|---|
+| `auto_device` | Start/select an AVD or adb device, install an APK, launch the package |
+| `auto_reverse` | Pull/decompile an APK, scan secrets, audit the APK and sources, generate hooks |
+| `auto_capture` | Start proxy/SSL bypass, collect traffic, inventory endpoints, export HAR, audit traffic |
+| `auto_hook` | Generate and load scenario hooks; inject into an existing same-package Frida session |
+| `auto_api_recon` | Merge decompiled sources and captured traffic, extract Web APIs/URLs/JS, statically audit JS endpoints/source maps/secrets/DOM sinks, and write an agent handoff |
+| `auto_app_pentest` | Certificate/proxy + bounded UI tapping + capture attribution + API/JS inventory + optional `api_scan` + HAR + agent handoff |
+
+```json
+{"name":"auto_device","arguments":{"avd":"Pixel_API_34","apk_path":"target.apk","package":"com.example.target"}}
+{"name":"auto_reverse","arguments":{"package":"com.example.target","topics":["crypto","network"],"top":30}}
+{"name":"auto_capture","arguments":{"package":"com.example.target","wait_seconds":15,"scan":false}}
+{"name":"auto_hook","arguments":{"package":"com.example.target","scenario":"crypto","load":true}}
+{"name":"auto_api_recon","arguments":{"package":"com.example.target","decompile":true,"fetch_js":true}}
+{"name":"auto_app_pentest","arguments":{"package":"com.example.target","crawl":true,"decompile":true,"scan":false}}
+```
+
+`auto_capture` and `auto_app_pentest` default to `scan=false` and do not send probes; only an explicit `scan=true` calls `api_scan`, using already-captured endpoints. `auto_app_pentest` skips logout/delete/payment/unlink labels and never fills input fields; WebView/Flutter/game surfaces may not be fully enumerable.
+`auto_reverse` returns truncated audit summaries; use `analysis_findings` / `analysis_read` for full evidence.
+If `auto_reverse` used a custom `output_dir`, pass `auto_hook(..., sources_dir=<output_dir>/jadx/sources)` to point at the source root.
 
 ### AI request sending and replay
 
@@ -1103,11 +1133,13 @@ MCP call examples:
 | `emulator_abi.js` | Spoofs the `e_machine` of the first read of `/proc/self/exe` as AArch64 and rewrites `DexHelper-x86*` paths to `DexHelper`; helps SecNeo packers that ship only arm64 libraries pick the right ABI on x86_64 emulators |
 | `root_bypass.js` | Hides su/Magisk/KernelSU paths and packages, spoofs Build properties and intercepts root commands |
 | `anti_debug.js` | `isDebuggerConnected` / `waitForDebugger` / debug properties |
+| `frida_bypass.js` | Experimental Frida detection bypass: hides frida packages/files/processes and readlink targets, sanitizes `/proc` maps/status/task/net ports, filters `dl_iterate_phdr` module names and blocks connections to 27042/27043, spoofs `TracerPid`, pthread/thread names and `ptrace(PTRACE_TRACEME)`; does not cover kernel hiding, memory scans or server-side verdicts |
 | `http_trace.js` | Full OkHttp request/response; HttpURLConnection URL, status code and request/response headers |
 | `ssl_plaintext.js` | `SSL_read` / `SSL_write` plaintext (Flutter/Cronet/BoringSSL) |
 | `native_io.js` | libc `open`/`open64`/`openat`/`openat64` file opens and network connection targets |
 | `java_file_io.js` | Java file streams, `ContentResolver` URIs and SQLite open paths; logs sensitive paths only, never contents |
 | `crypto_trace.js` | Cipher / MessageDigest / Mac / Base64; `SecretKeySpec`, `IvParameterSpec` parameters |
+| `native_crypto_trace.js` | Experimental hooks for BoringSSL/OpenSSL `AES_*` and `EVP_*`, recording native key/IV/input/output; may produce nothing for static linking, custom engines or missing exports |
 | `sharedprefs_trace.js` | Immediate tracking of SharedPreferences writes (including StringSet); reads are tracked 6 seconds after startup |
 | `sqlite_trace.js` | SQLite queries, writes, `compileStatement` and `SQLiteStatement` execution |
 | `webview_debug.js` | WebView debugging toggle, URL/loadData/postUrl and JS interfaces |
@@ -1183,7 +1215,7 @@ analysis/<package>/
 └── report.html          # browsable report
 
 hook_scripts/
-├── *.js                 # 16 built-in scripts
+├── *.js                 # 18 built-in scripts
 └── generated/           # hook_generate output (gitignored by default)
     └── gen_<package>_<topic>.js
 ```
@@ -1212,12 +1244,13 @@ Badger/
 │   ├── adbspy.py        # ADBSpy parsers, loopback HTTP/WebSocket service and device APIs
 │   ├── android_setup.py # download JDK/SDK/emulator/image and create an AVD
 │   ├── automation.py    # automation sessions shared by the GUI and MCP
+│   ├── auto_ops.py      # MCP high-level pipelines: device, reverse, capture, hook
 │   ├── api_proxy.py     # HTTP/HTTPS MITM proxy, records, endpoints, HAR
 │   ├── pure_x509.py     # pure-Python X.509 certificate generation and signing
 │   ├── source_index.py  # read-only decompiled-source index for MCP
 │   ├── emulator.py      # AVDs and third-party emulators
 │   ├── mumu.py          # MuMu 15 CLI, dynamic ADB ports, connections
-│   ├── mcp_server.py    # 62 MCP tools, stdio and HTTP/SSE
+│   ├── mcp_server.py    # 68 MCP tools, stdio and HTTP/SSE
 │   ├── mcp_cli.py       # Qt-free terminal client: local/--url remote diagnostics and tool calls
 │   ├── mcp_log.py       # MCP activity log: line format, level mapping, analysis/mcp.log persistence and rotation
 │   ├── frida_manager.py # Frida session/script lifecycle
@@ -1288,6 +1321,7 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - MCP's `adb_shell` is powerful; use it only on authorized devices. The service itself provides no permission sandbox.
 - Server-side probing covers only captured endpoints, with no crawler/dictionary/passive traffic discovery; `unauth`/`idor` are response-difference screening, so business ownership and impact must be confirmed manually, and there is a risk of being logged by a WAF/risk-control system.
 - `hook_generate` locates classes via regex on jadx sources; obfuscated class names, Kotlin inlining, native self-implemented algorithms and dynamically delivered code may not be located; review generated scripts manually before injecting them.
+- Dynamic encryption correlation only uses captured event bytes/key/IV: server-delivered algorithms, white-box/custom ciphers, VMP, hardware Keystore, per-request random IVs that were never recorded, statically linked native crypto, or dynamically registered symbols may prevent matching or decryption. A successful local decrypt is a testing lead, not proof that the server accepts a modified packet; confirm authorization scope and server-side checks (signature, timestamp, nonce, anti-replay) before replaying.
 
 ## Contributors
 
@@ -1308,8 +1342,22 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 
 ## Changelog
 
+### v1.3.8
+
+- Fixed `test_builtin_hooks_discovered` treating user scripts in `hook_scripts/` as built-ins; the test now requires only the documented built-in set and covers `frida_bypass.js` / `native_crypto_trace.js`.
+- MCP adds four automation pipelines: `auto_device` (device setup/install/launch), `auto_reverse` (decompile, secret scan, APK/source audit, hook generation), `auto_capture` (proxy, traffic collection, endpoint inventory, HAR, traffic audit), and `auto_hook` (scenario hook generation/loading); the tool count rises from **62 to 66**.
+- `auto_capture` defaults to `scan=false` and sends no probes; active probing runs only when explicitly enabled and only against already-captured endpoints.
+- Adds `src/auto_ops.py` and `tests/test_auto_ops.py`; `pentest_workflow` gains four quick paths.
+- MCP adds two more high-level tools: `auto_api_recon` (merge decompiled/captured Web APIs and JS assets, static audit, agent handoff) and `auto_app_pentest` (certificate/proxy, automated UI triggering, capture attribution, optional active probing, HAR and handoff); the tool count rises from **66 to 68**.
+- Added **native SO static analysis**: `src/native_analysis.py` parses ELF hardening, symbols, JNI, strings and anti-debugging indicators from APK `lib/<abi>/*.so`, and merges the result into APK audits and `native_audit.json`.
+- Completed the **dynamic crypto correlation**, experimental `frida_bypass.js` / `native_crypto_trace.js` and MCP LAN binding that were listed in the v1.3.7 notes but had not shipped in source; v1.3.8 source and the Windows build contain them.
+- Unified the version as `1.3.8`; the full suite has 374 tests, 364 passed and 10 skipped. The README star section now uses live badges plus the star-history chart.
+
 ### v1.3.7
 
+- Added **dynamic encryption correlation**: `src/dynamic_crypto.py` matches key/IV/tag/input/output from Frida `crypto` events against proxy bodies at byte level, supporting JSON/forms/Base64/hex/binary, IV prefixes and appended GCM tags, then decrypts automatically with field paths and confidence; edited plaintext can be re-encrypted and written back into the same body. The GUI decrypt dialog gains "Auto match"; MCP `crypto_analyze` accepts `events`/`target` and `crypto_transform` accepts an `event` directly, keeping the tool count at **68**.
+- Added the experimental `native_crypto_trace.js`, which hooks BoringSSL/OpenSSL `AES_*`/`EVP_*` exports and emits compatible crypto events for native paths not covered by the Java layer; it must be loaded manually and may find no symbols with static linking or custom engines.
+- Added the experimental `frida_bypass.js`: hides frida packages/files/processes and readlink targets, sanitizes `/proc` maps/status/task/net ports, filters `dl_iterate_phdr` module names and blocks connections to 27042/27043, and spoofs `TracerPid`, pthread/thread names and `ptrace(PTRACE_TRACEME)`; it does not cover kernel hiding, memory scans, direct syscalls or server-side integrity verdicts.
 - Added an "Allow LAN access (0.0.0.0)" option to the GUI MCP card: when enabled, the server binds all interfaces and the URL/copied HTTP config use the host's LAN IP; port selection checks the chosen bind address, and the option is disabled while the server runs to prevent switching mid-session.
 - With the option off, the server still listens only on `127.0.0.1`. LAN mode has no authentication; use it only on trusted networks, allow the inbound port in the OS firewall on first use, and never expose it to the public internet.
 - `--http 0.0.0.0:<port>` now prints both the listening address and the client URL with the LAN IP.
@@ -1372,6 +1420,7 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - Added **Android client security checks**: `src/security_audit.py` outputs a 41-item checklist for checks 2.1–2.10 of `安卓安全测试/Android客户端安全.pdf`, where `pass` is only derived from evidence and items not executed/inaccessible remain `manual` / `not_tested`.
 - Added 6 MCP tools: `security_checklist`, `apk_security_audit`, `source_security_audit`, `device_security_audit`, `traffic_security_audit`, `security_report`; the tool count rises from **45 to 51**.
 - Added **APK static auditing**: parses the binary `AndroidManifest.xml` with the standard library only, checking exported components, debuggable/allowBackup, cleartext HTTP, V1/V2/V3 signatures and Janus, native stack protection, certificates/private keys and hardening/third-party SDK hints.
+- Added **Native SO static analysis**: APK analysis, `apk_security_audit` and `auto_reverse` now parse `lib/<abi>/*.so`, extracting ELF hardening, dependencies/RPATH, imports/exports, JNI entry points, URLs/IPs/paths and anti-debug strings, and cross-check Java/Kotlin native methods against SO exports; results feed the same `findings.json`/HTML report. No MCP tool was added, so the tool count remains **68**.
 - Added **source auditing**: scans jadx sources for hardcoded keys/IVs, AES-ECB/DES, TrustManager, HostnameVerifier, WebView SSL, HTTP/test addresses, log leakage, SQL concatenation, dynamic broadcasts and global file permissions.
 - Added **runtime read-only auditing**: root/emulator environment, package flags, `/data/data` permissions, SharedPreferences/SQLite sensitive fields, logcat leakage; it starts no components and modifies no data.
 - Added **traffic auditing**: cleartext HTTP, passwords/tokens/phone numbers/ID card numbers, cookie attributes, JWT, sign/nonce/timestamp integrity candidate fields, with sensitive values masked by default.
@@ -1428,6 +1477,13 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - Added `start_gui.bat` / `start_mcp.bat`, preferring the project-local `.venv`.
 - Added the project-root `adb.cmd`; launcher scripts add `platform-tools` to `PATH`; project-local path configuration is saved as relative paths.
 - Tests cover MCP JSON-RPC (stdio/HTTP), MuMu dynamic ports, jadx partial decompilation, source export, emulator parsing/local SDK discovery, automation buffers, Frida deployment, app launch fallback, path configuration and the 9-page GUI build (76 tests in v1.1.0).
+
+## Star statistics
+
+[![GitHub stars](https://img.shields.io/github/stars/24-2021/Badger?style=social)](https://github.com/24-2021/Badger/stargazers)
+[![GitHub forks](https://img.shields.io/github/forks/24-2021/Badger?style=social)](https://github.com/24-2021/Badger/network/members)
+
+[![Star History Chart](https://api.star-history.com/svg?repos=24-2021/Badger&type=Date)](https://star-history.com/#24-2021/Badger&Date)
 
 ## License
 

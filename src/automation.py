@@ -521,7 +521,7 @@ class AutomationSession:
         emulator = find_emulator(self.emulator_path)
         return {
             "name": "Badger",
-            "version": "1.3.7",
+            "version": "1.3.8",
             "adb_path": self.adb_path,
             "adb_version": adb_version,
             "adb_error": adb_error,
@@ -1839,6 +1839,11 @@ class AutomationSession:
         report_html = os.path.join(work, "report.html")
         export_json(result, findings_json)
         export_html(result, report_html)
+        native_json = ""
+        if result.native:
+            native_json = os.path.join(work, "native_audit.json")
+            with open(native_json, "w", encoding="utf-8") as handle:
+                json.dump(result.native, handle, ensure_ascii=False, indent=2)
         findings = [finding.to_dict() for finding in result.sorted_findings()[: max(1, min(int(top), 200))]]
         for item in findings:
             item["match"] = _truncate(item.get("match", ""), 500)
@@ -1849,6 +1854,7 @@ class AutomationSession:
             "scanned_files": result.scanned_files,
             "finding_count": len(result.findings),
             "counts": result.counts(),
+            "native": result.native,
             "errors": result.errors,
             "elapsed": round(result.elapsed, 2),
             "decompiled_dir": result.decompiled_dir,
@@ -1858,6 +1864,7 @@ class AutomationSession:
             "merged_java_files": result.merged_java_files,
             "overwritten_java_files": result.overwritten_java_files,
             "findings_json": os.path.abspath(findings_json),
+            "native_json": os.path.abspath(native_json) if native_json else "",
             "report_html": os.path.abspath(report_html),
             "findings": findings,
             "log_tail": logs[-5:],
@@ -1943,11 +1950,16 @@ class AutomationSession:
         method_filter: str = "",
         max_targets: int = 60,
         output_dir: str = "",
+        sources_dir: str = "",
     ) -> Dict[str, object]:
         """Generate Frida scripts from decompiled Java sources."""
         if not valid_package(package):
             raise AutomationError(f"包名不合法: {package}")
-        sources = os.path.join(self.analysis_dir, package, "jadx", "sources")
+        sources = (
+            os.path.abspath(os.path.expanduser(sources_dir.strip()))
+            if sources_dir.strip()
+            else os.path.join(self.analysis_dir, package, "jadx", "sources")
+        )
         if not os.path.isdir(sources):
             raise AutomationError("未找到反编译源码；先运行 apk_decompile(package) 或 apk_analyze(use_jadx=true)")
         target = output_dir.strip() or os.path.join(self.hook_dir, "generated")

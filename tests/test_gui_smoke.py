@@ -227,6 +227,61 @@ def test_crypto_dialog_prefills_and_decrypts(monkeypatch, tmp_path):
         app.processEvents()
 
 
+def test_crypto_dialog_auto_matches_and_decrypts_response(monkeypatch, tmp_path):
+    monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / "gui_config.json"))
+    monkeypatch.setattr(gui.App, "_refresh_devices", lambda self, persist=True: None)
+    app = QApplication.instance() or QApplication([])
+    window = gui.App()
+    try:
+        key_hex = "31323334353637383930313233343536"
+        iv_hex = "6162636465666768696a6b6c6d6e6f70"
+        encrypted = gui.transform_payload(
+            "hello auto match",
+            "encrypt",
+            "AES",
+            "CBC",
+            "pkcs7",
+            key=key_hex,
+            key_format="hex",
+            iv=iv_hex,
+            iv_format="hex",
+            input_format="text",
+            output_format="base64",
+        )
+        assert encrypted["ok"] is True, encrypted
+        record = {
+            "method": "GET",
+            "url": "https://api.example.com/v1/profile",
+            "status": 200,
+            "reason": "OK",
+            "resp_headers": "Content-Type: application/json",
+            "resp_body": json.dumps({"data": encrypted["output"]}),
+        }
+        window._on_http(record)
+        window._handle_event(
+            {
+                "kind": "crypto",
+                "op": "Cipher.doFinal",
+                "opmode": "ENCRYPT",
+                "algorithm": "AES/CBC/PKCS5Padding",
+                "key_hex": key_hex,
+                "iv_hex": iv_hex,
+                "output_hex": encrypted["hex"],
+            }
+        )
+        dialog = gui.CryptoDialog(window, record, window._crypto_events)
+        try:
+            assert dialog.target_combo.currentText() == "响应体"
+            dialog._auto_match()
+            assert "hello auto match" in dialog.output_view.toPlainText()
+            assert "自动匹配" in dialog.status_label.text()
+        finally:
+            dialog.close()
+    finally:
+        window.close()
+        app.processEvents()
+
+
 def test_app_table_shows_install_times_and_sorts_by_semantic_value(monkeypatch, tmp_path):
     monkeypatch.setattr(gui, "CONFIG_FILE", str(tmp_path / "gui_config.json"))
     monkeypatch.setattr(gui.App, "_refresh_devices", lambda self, persist=True: None)

@@ -25,19 +25,21 @@ Badger 仅用于**已获得明确书面授权**的 Android 应用与设备安全
 - **控制台**：ADB 路径自动检测/手填、主动连接 ADB（主机:端口）、设备列表、Frida 连接、Spawn/Attach 会话、PID 与前台 Activity、frida-server 状态与一键部署。
 - **证书安装**：导入 Burp/Yakit 的 PEM/CRT/CER/DER，安装到 Android 系统信任库；无 root 回退用户库。侧边栏独立页面，控制台也保留快捷按钮。
 - **应用管理**：第三方/系统应用列表、版本、首次安装/最近更新时间、APK 路径、筛选、启动、强制停止、填入目标、复制包名；点击表头可按包名、版本号、类型、安装/更新时间或路径排序。
-- **Hook 脚本**：16 个内置 Frida 脚本，按 TLS / 反检测 / 网络 / 数据 / 组件 / 逆向分类；支持全选/全不选自动注入、即时注入、卸载、编辑。
+- **Hook 脚本**：18 个内置 Frida 脚本，按 TLS / 反检测 / 网络 / 数据 / 组件 / 逆向分类；支持全选/全不选自动注入、即时注入、卸载、编辑。
 - **脚本编辑器**：内置与自定义脚本编辑、新建、保存、另存为、Ctrl+S、运行到当前会话。
 - **API 捕获**：OkHttp 请求/响应完整捕获；HttpURLConnection 记录 URL/状态；表格 + Burp 风格请求/响应包、字段详情、cURL 复制、JSON 导出；选中记录后可打开「解密 / 解码」。
 - **解密 / 解码**：自动识别 Base64/hex/URL/gzip/zlib/JWT 与 JSON/表单高熵字段，递归解码；支持 AES、DES/3DES、RC4、XOR、RSA 的加解密，支持手动密钥/IV 或从 `crypto_trace.js` 事件一键填入，结果可复制/保存为文本、hex 或 Base64。
+- **动态加密关联**：把 Frida `type:"crypto"` 事件的 key/IV/tag/输入/输出与代理捕获的请求/响应 Body 做字节级匹配（JSON 字段、表单字段、Base64/hex/二进制、带 IV 前缀或 GCM 尾 tag），自动解密并给出字段路径、事件与置信度；修改明文后可沿用原算法/模式/密钥/IV 重新加密并写回原 Body，供重放。Java `crypto_trace.js` 覆盖 `Cipher`/`Mac` 等路径；`native_crypto_trace.js` 额外 Hook BoringSSL/OpenSSL AES/EVP 导出，属于实验性、需手动加载。
 - **捕获页证书入口**：「API 捕获」页可直接生成并安装 Badger CA、导出 PEM/CER、导入 Burp/Yakit 证书，也可勾选「注入 SSL 绕过」对控制台所选包名注入 Frida 脚本。
 - **CA 切换安全**：代理叶子证书按当前 CA 指纹缓存；CA 被替换后不会复用旧 CA 签发的叶子证书。系统信任库安装会修正 SELinux 标签，但仍需强制停止并重启目标应用（包括 Chrome），因为 Android 在进程启动时缓存信任锚。
 - **外部流量捕获**：内置无第三方依赖的 HTTP/HTTPS MITM 代理；`adb reverse` + 全局代理抓取 App 的 OkHttp、WebView、原生网络请求，记录请求/响应头、Body、状态码与耗时，支持端点聚合与 HAR 导出；可选把解密流量转发到 Burp/Yakit 二级代理。
 - **服务端 API 测试**：捕获页的「服务端测试」对话框把流量聚合成可筛选的端点/参数表，勾选检查项并设置请求预算后可直接扫描选中或全部端点，结果按级别列出并可查看完整请求/响应；同一能力也通过 MCP `api_surface` / `api_scan` 提供。探测包括去鉴权重放、对象编号 +1（IDOR）、任意 `Origin`（CORS）、`OPTIONS` 方法枚举与响应报错泄露；所有探测请求写入抓包缓冲（`source=mcp-probe`），结果落盘 `analysis/<包名>/server_findings.json` 并可并入安全报告。
 - **ADBSpy 设备控制台**：原生页面直接调用本机 adb，提供命令终端、交互式终端和文件管理（浏览、查看/编辑文本、上传、下载、新建、重命名、删除），不启动 Web 服务，也不跳转浏览器。MCP 仍通过 `adbspy_start` 提供独立的 loopback HTTP/WebSocket 控制台。
 - **APK 分析**：按包名拉取 base/split APK，可选 jadx 反编译；若 `dex_dump/` 已有运行时脱壳 DEX，会把它们反编译并合并进同一份 `jadx/sources`；内置规则扫描 AccessKey、私钥、JWT、数据库连接串、硬编码密码、Bearer、Firebase、身份证、URL/IP 等；自动生成 `findings.json` 与 `report.html`；支持自定义规则 `patterns.json`；反编译完成后可「保存源码」到任意目录，并可通过 MCP `analysis_*` 工具只读审计源码。
+- **Native SO 静态分析**：纯 Python 解析 APK 内 `lib/<abi>/*.so` 的 ELF32/64（ARM/AArch64/x86/x86_64、大小端），提取 `DT_NEEDED`/SONAME/RPATH、动态导入导出、`Java_*`/`JNI_OnLoad`、字符串 URL/IP/路径与反调试特征；检查 NX、RELRO/BIND_NOW、栈保护、FORTIFY、TEXTREL、RWX、AArch64 BTI/PAC，并把 Java/Kotlin `native` 声明、`System.loadLibrary` 与 SO 导出交叉比对。结果与 Java 层 findings 合并输出，并写出 `native_audit.json`；不执行 SO，也不依赖 Ghidra/IDA。
 - **运行时脱壳**：用 `dex_dump.js` 记录 `DexClassLoader` / `InMemoryDexClassLoader` 入口并扫描内存中的 DEX，宿主保存到 `analysis/<包名>/dex_dump/`；APK 分析页可「反编译脱壳 DEX」，把运行时 DEX 反编译后合并到 `jadx/sources`，同名类以脱壳版本为准；取消「反编译源码」时只对 DEX 原始字节做敏感信息扫描。`obfuscation_trace.js` 记录类加载、反射和动态代理元数据，辅助定位混淆入口。
 - **自动反编译 / Hook 生成**：`apk_decompile` 独立跑 jadx（设备包或本地 APK），产出 `analysis/<包名>/jadx/sources`；`hook_generate` 在源码里定位加密、网络、反调试、存储、Native 类与方法，套用固定模板生成 `hook_scripts/generated/gen_<包名>_<主题>.js`，`frida_script_load(name="generated/...")` 直接加载，避免 AI 盲写 JS。
-- **AI 自动化**：MCP 工具服务、AVD 启动、第三方模拟器连接、APK 安装、应用启动/停止、MCP 工作流提示。
+- **AI 自动化**：MCP 工具服务、4 条高层编排（设备、逆向、抓包、Hook）、AVD 启动、第三方模拟器连接、APK 安装、应用启动/停止、MCP 工作流提示。
 - **Logcat**：按 PID、Tag、文本、级别过滤，彩色显示，清空/导出。
 - **运行日志**：统一记录 ADB/Frida/Hook/分析事件，支持级别过滤、复制、导出。
 - 深色/浅色主题，配置自动保存到 `gui_config.json`。
@@ -83,14 +85,14 @@ flowchart TD
 
 不想安装 Python/SDK 时，直接下载：
 
-[Badger-v1.3.7-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.7/Badger-v1.3.7-win64.exe)
+[Badger-v1.3.8-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.8/Badger-v1.3.8-win64.exe)
 
 ```text
-SHA256: 6aad46e32793d11b69423792d5769eacd84470a9f9c8483bcde058e182b6512a
+SHA256: 0924144cd98f23b71ba87ca49ab95101221f74e912f0c9d9e98c89300b0d8661
 ```
 
 - 双击运行，无需 Python。首次启动会在 exe 同目录生成 `hook_scripts/`、`platform-tools/`、`analysis/` 与 `gui_config.json`；不会覆盖已有 Hook 或配置。
-- 已内置 16 个 Hook、Windows adb 与 frida-server 16.5.6（x86_64 / arm64），目标设备部署时不需要本机 Python。
+- 已内置 18 个 Hook、Windows adb 与 frida-server 16.5.6（x86_64 / arm64），目标设备部署时不需要本机 Python。
 - JADX/JRE 体积较大，未内置；仍可在 GUI 内一键下载到 exe 同目录的 `tools/`。
 - exe 直接支持 MCP：`Badger.exe --mcp`；GUI 的「AI 自动化 / MCP」页会显示基于当前 exe 的客户端配置。
 - exe 也支持无界面安装 Android 环境：`Badger.exe --setup-android`（可加 `--check`、`--api 34`、`--proxy`、`--region CN`）；安装到 exe 同目录的 `android-sdk/`、`android-avd/`，与 GUI 的「安装本地 AVD」是同一实现。
@@ -250,7 +252,7 @@ python main.py
 启动后按下面的顺序操作即可完成一次完整的调试/取证。
 
 > 截图来自实际运行的 GUI：设备 `emulator-5554`（SM-A5360 / Android 15 / x86_64），演示应用
-> `com.termux`。设备、应用列表、16 个 Hook 脚本、注入状态和界面控件为实际状态；为便于展示，
+> `com.termux`。设备、应用列表、18 个 Hook 脚本、注入状态和界面控件为实际状态；为便于展示，
 > 「API 捕获」的 3 条记录与「APK 分析」的 14 条命中是整理后的演示数据。包名、PID、URL 和扫描
 > 结果会随环境变化。
 
@@ -288,7 +290,7 @@ python main.py
 
 ![Hook 脚本与自动注入](docs/screenshots/03-hooks.png)
 
-1. 进入「Hook 脚本」，共 16 个内置脚本，按 TLS、反检测、网络、数据、组件、逆向分类。
+1. 进入「Hook 脚本」，共 18 个内置脚本，按 TLS、反检测、网络、数据、组件、逆向分类。
 2. 抓 API 的最小组合是 `http_trace.js` + `universal_ssl_bypass.js`；需要看本地存储时再加
    `sharedprefs_trace.js`、`sqlite_trace.js` 或 `java_file_io.js`。
 3. 勾选「自动」列，脚本会在下一次启动会话时加载；也可以点「全选」/「全不选」批量切换
@@ -298,7 +300,7 @@ python main.py
 5. **脱壳 / 混淆脚本不要默认自动注入**。`dex_dump.js` 会扫描进程内存并回传二进制 DEX，
    `obfuscation_trace.js` 会包装类加载和反射入口；两者都可能增加启动耗时，或在加固应用上
    触发检测/崩溃。只在已授权目标上按需勾选，并先保留一份未注入的基线结果。
-6. 目标启动即崩溃时，先取消 `anti_debug.js`、`anti_emulator.js`、`native_io.js`、`sharedprefs_trace.js`，
+6. 目标启动即崩溃时，先取消 `anti_debug.js`、`anti_emulator.js`、`frida_bypass.js`、`native_io.js`、`sharedprefs_trace.js`，
    再逐个加回定位冲突。
 
 ### 4. 启动 Frida 会话
@@ -360,9 +362,11 @@ Java 桥栈。会话建立后手动注入第二个脚本时，程序先卸载旧
    `adb shell settings put global http_proxy :0` 兜底。
 6. 证书挂载在设备重启后失效；重新启动 App 或重新点「安装证书」即可恢复。
 7. 需要查看加密 Body 时，选中记录后点「解密 / 解码」：弹窗会自动分析响应体并递归解码
-   Base64/hex/URL/JWT；先注入 `crypto_trace.js` 再操作 App，可在「Frida 事件」里选中
-   `Cipher.doFinal` 等事件，用「填入密钥 / 填入输入」复用运行时的 key、IV、tag 与密文，
-   再执行 AES/DES/3DES/RC4/XOR/RSA 解密。分析完全在本地进行，不会上传 Body。
+   Base64/hex/URL/JWT；先注入 `crypto_trace.js`（或手动加载实验性的
+   `native_crypto_trace.js`）再操作 App，点「自动匹配」会按字节找出产生当前 Body 的
+   key/IV/tag 事件并直接解密；也可在「Frida 事件」里选中 `Cipher.doFinal` 等事件，用
+   「填入密钥 / 填入输入」手工复用。改明文后用「加密」得到新密文，按原字段格式写回
+   Body 再走 `http_replay`。分析完全在本地进行，不会上传 Body。
 
 ### 6. 分析 APK
 
@@ -393,7 +397,7 @@ Java 桥栈。会话建立后手动注入第二个脚本时，程序先卸载旧
 ![MCP HTTP 服务与自检](docs/screenshots/07-mcp.png)
 
 1. 进入「AI 自动化」页。「MCP 自检」会真实启动 `mcp_server.py` stdio 子进程，完成
-   `initialize` + `tools/list`，确认协议版本和 62 个工具。
+   `initialize` + `tools/list`，确认协议版本和 68 个工具。
 2. 需要让 Cursor、Cline 等客户端共享同一个服务时，点击「一键启动 MCP」；GUI 默认在
    `127.0.0.1:8765` 起 HTTP 服务，端口被占用时自动顺延。需要局域网内其他机器访问时，
    先勾选「允许局域网访问（0.0.0.0）」再启动：服务绑定所有网卡，界面与复制出的配置会
@@ -664,7 +668,7 @@ adb connect 127.0.0.1:62001    # Nox
 ## MCP（AI 自动化）
 
 `mcp_server.py` 是**无额外 MCP SDK 依赖**的 JSON-RPC 服务，协议版本 `2024-11-05`，
-向客户端暴露 **62 个工具**，同时支持 stdio 与 HTTP/SSE。stdio 与 HTTP 在代码层固定为
+向客户端暴露 **68 个工具**，同时支持 stdio 与 HTTP/SSE。stdio 与 HTTP 在代码层固定为
 UTF-8，不依赖 Windows 代码页或 `PYTHONIOENCODING`。工具覆盖客户端（设备、Frida、APK、Hook）
 与服务端（端点清点、去鉴权/IDOR/CORS/方法/报错探测），可让 AI 在一条链路里完成
 「反编译 → 生成 Hook → 运行时抓包 → 服务端探测 → 联合报告」。
@@ -696,7 +700,7 @@ start_mcp.bat --version
 预期输出：
 
 ```text
-Badger MCP 1.3.7
+Badger MCP 1.3.8
 ```
 
 再确认 Frida 绑定可用：
@@ -773,7 +777,7 @@ macOS 把 `command` 改为项目内的 `.../.venv/bin/python`，其余结构相�
 自身已固定 UTF-8。
 
 保存后从开始菜单/托盘彻底重启 Claude Desktop，再在对话工具列表里确认出现 `Badger`
-和 62 个工具。GUI「AI 自动化」页的「复制客户端配置」生成的 JSON 与本例结构一致，可直接
+和 68 个工具。GUI「AI 自动化」页的「复制客户端配置」生成的 JSON 与本例结构一致，可直接
 替换其中的绝对路径使用。
 
 ### Cursor 配置
@@ -903,7 +907,7 @@ curl -s http://127.0.0.1:8765/health
 预期返回（字段顺序可能不同）：
 
 ```json
-{"ok":true,"server":"Badger","version":"1.3.7","protocol":"2024-11-05","transport":"http","tools":62}
+{"ok":true,"server":"Badger","version":"1.3.8","protocol":"2024-11-05","transport":"http","tools":68}
 ```
 
 手工验证 `initialize`、`tools/list` 和 `system_status`（Git Bash / WSL / macOS / Linux）：
@@ -958,15 +962,15 @@ ssh -N -L 8765:127.0.0.1:8765 user@server
 start_mcp.bat --http 0.0.0.0:8765
 ```
 
-该模式下没有鉴权，62 个工具对所有可达主机开放；不要把端口直接映射到公网，公网访问需
+该模式下没有鉴权，68 个工具对所有可达主机开放；不要把端口直接映射到公网，公网访问需
 TLS 反向代理并叠加 Basic Auth/mTLS。
 
 ### GUI 按钮对应关系
 
 | 按钮 | 实际行为 | 适用场景 |
 |---|---|---|
-| **MCP 自检** | 启动真实 stdio 子进程，执行 `initialize` + `tools/list`，随后退出 | 验证 Python、脚本路径和 62 个工具，不常驻 |
-| **一键启动 MCP** | 后台启动 `mcp_server.py --http`，默认绑定 `127.0.0.1`，状态变为 `HTTP 运行中 · 62 个工具` | Cursor/Cline/脚本共享服务；关闭 GUI 即结束 |
+| **MCP 自检** | 启动真实 stdio 子进程，执行 `initialize` + `tools/list`，随后退出 | 验证 Python、脚本路径和 68 个工具，不常驻 |
+| **一键启动 MCP** | 后台启动 `mcp_server.py --http`，默认绑定 `127.0.0.1`，状态变为 `HTTP 运行中 · 68 个工具` | Cursor/Cline/脚本共享服务；关闭 GUI 即结束 |
 | **允许局域网访问（0.0.0.0）** | 启动前勾选，改为绑定所有网卡；界面和复制配置使用本机 LAN IP | 跨机器直连；服务无鉴权，仅限可信局域网并配合防火墙 |
 | **复制客户端配置** | 生成 `mcpServers` + `command`/`args` 的 stdio JSON | Claude Desktop、Cline、Cursor 的 stdio 模式 |
 | **复制 HTTP 配置** | 生成当前实际端口的 `{"url": "..."}` JSON | Cursor/Cline 的 Remote/HTTP 模式 |
@@ -987,13 +991,13 @@ MCP 的活动记录在**左侧「MCP 日志」模块**（「运行日志」之�
 
 ### 配置后的验证清单
 
-1. 在终端运行 GUI 复制的「启动命令」并在末尾加 `--version`，应输出 `Badger MCP 1.3.7`。
-2. GUI 点「MCP 自检」，应提示 `自检通过 · 62 个工具`，协议为 `2024-11-05`。
-3. HTTP 模式访问 `/health`，`tools` 必须是 `62`，`transport` 是 `http`。
+1. 在终端运行 GUI 复制的「启动命令」并在末尾加 `--version`，应输出 `Badger MCP 1.3.8`。
+2. GUI 点「MCP 自检」，应提示 `自检通过 · 68 个工具`，协议为 `2024-11-05`。
+3. HTTP 模式访问 `/health`，`tools` 必须是 `68`，`transport` 是 `http`。
 4. 客户端里调用 `system_status`，确认 `adb_online`、`frida_version`、`devices` 与
    `adb_error` 符合预期。
 5. 再调用 `adb_devices` 或 `app_list`。若这里失败，先修设备/adb，不要怀疑 MCP 握手。
-6. 工具列表为空或少于 62 个，通常是客户端缓存了旧配置：完全退出客户端再启动，或删除
+6. 工具列表为空或少于 68 个，通常是客户端缓存了旧配置：完全退出客户端再启动，或删除
    旧的 MCP 进程后重试。
 
 ### 常见故障排查
@@ -1009,7 +1013,7 @@ MCP 的活动记录在**左侧「MCP 日志」模块**（「运行日志」之�
 | HTTP 404 | 路径写成 `/`、`/api` 或 SSE/Streamable 混用 | POST 用 `/mcp`；SSE 用 `/sse` 或 `GET /mcp` |
 | HTTP 403 `origin not allowed` | 客户端带了非回环 `Origin`（CORS 仍只允许本机来源）；或未勾选局域网访问却从其他机器连接 | 非浏览器 MCP 客户端通常不发 `Origin`；LAN 访问先在 GUI 勾选「允许局域网访问（0.0.0.0）」并用本机 IP，浏览器跨机访问仍会被拒绝 |
 | 中文乱码 | 旧终端代码页或客户端未按 UTF-8 解码 | 设置 `PYTHONIOENCODING=utf-8`；Windows 终端可 `chcp 65001`；服务端固定 UTF-8 |
-| `tools/list` 只有旧工具 | 客户端缓存/旧进程仍在运行 | 结束旧 MCP 进程，重启客户端；确认版本 `1.3.7` |
+| `tools/list` 只有旧工具 | 客户端缓存/旧进程仍在运行 | 结束旧 MCP 进程，重启客户端；确认版本 `1.3.8` |
 | `adb devices` 为空 | MCP 进程找不到项目 adb，或设备未授权 | 配置 `--adb` 绝对路径；先在 GUI 里确认设备在线 |
 | `frida-server` 未运行 | 设备无 root、未部署或被杀 | GUI 点「推送并启动 frida-server」；模拟器 `adb root`，真机 `su` |
 | `apk_analyze` 超时 | jadx 大 APK 耗时超过客户端默认超时 | 改用 GUI 分析，或提高客户端工具超时；先「仅拉取 APK」再分析 |
@@ -1023,6 +1027,7 @@ MCP 的 `adb_shell`、`app_install`、`proxy_start` 能力较强，只在自有�
 | 分组 | 工具 |
 |---|---|
 | 环境 | `system_status`、`adb_devices`、`select_device`、`adb_connect`、`adb_shell` |
+| 自动化编排 | `auto_device`、`auto_reverse`、`auto_capture`、`auto_hook`、`auto_api_recon`、`auto_app_pentest` |
 | 模拟器 | `emulator_list`、`emulator_start`、`emulator_wait`、`emulator_stop` |
 | 应用 | `app_list`、`app_details`、`app_install`、`app_launch`、`app_stop` |
 | Frida | `hooks_list`、`hook_generate`、`frida_server_start`、`frida_session_start`、`frida_script_load`、`frida_session_stop` |
@@ -1040,6 +1045,32 @@ MCP 的 `adb_shell`、`app_install`、`proxy_start` 能力较强，只在自有�
 | 提示 | `pentest_workflow` |
 
 `capture_poll` 与 `logcat_poll` 使用游标：把上次返回的 `cursor` 作为下一次 `after`，避免重复读取。
+
+#### 自动化编排（授权测试）
+
+六个高层工具把常用步骤串起来，底层工具仍可单独调用：
+
+| 工具 | 一次完成 |
+|---|---|
+| `auto_device` | 启动/选择 AVD 或 adb 设备，安装 APK，启动包 |
+| `auto_reverse` | 拉取/反编译 APK，扫描敏感信息，APK 审计，源码审计，生成 Hook |
+| `auto_capture` | 启动代理/SSL 绕过，采集流量，端点清点，HAR 导出，流量审计 |
+| `auto_hook` | 按场景生成并加载 Hook；已有同包 Frida 会话时直接注入 |
+| `auto_api_recon` | 合并反编译源码与已捕获流量，提取 Web API/URL/JS，静态审计 JS 端点、source map、密钥与 DOM sink，写 agent handoff |
+| `auto_app_pentest` | 证书/代理 + 有界 UI 自动点击 + 抓包归因 + API/JS 清点 + 可选 `api_scan` + HAR + agent handoff |
+
+```json
+{"name":"auto_device","arguments":{"avd":"Pixel_API_34","apk_path":"target.apk","package":"com.example.target"}}
+{"name":"auto_reverse","arguments":{"package":"com.example.target","topics":["crypto","network"],"top":30}}
+{"name":"auto_capture","arguments":{"package":"com.example.target","wait_seconds":15,"scan":false}}
+{"name":"auto_hook","arguments":{"package":"com.example.target","scenario":"crypto","load":true}}
+{"name":"auto_api_recon","arguments":{"package":"com.example.target","decompile":true,"fetch_js":true}}
+{"name":"auto_app_pentest","arguments":{"package":"com.example.target","crawl":true,"decompile":true,"scan":false}}
+```
+
+`auto_capture` 与 `auto_app_pentest` 的 `scan` 默认 `false`，不会主动发包；只有显式开启才调用 `api_scan`，且只使用已捕获端点。`auto_app_pentest` 的 UI 点击默认跳过退出/注销/删除/支付/解绑等文本，不填写输入框；WebView/Flutter/游戏界面可能无法完整遍历。
+`auto_reverse` 的审计结果会截断为摘要，完整发现用 `analysis_findings` / `analysis_read` 读取。
+若 `auto_reverse` 使用了自定义 `output_dir`，调用 `auto_hook(..., sources_dir=<output_dir>/jadx/sources)` 指定源码根目录。
 
 ### AI 主动发包与重放
 
@@ -1309,7 +1340,7 @@ Termux 是纯本地终端，没有 HTTP API、没有内置 sshd、没有监听�
 
 ![Cyber 的 MCP 管理页接入 Badger](docs/screenshots/android-pentest-05-cyber-mcp.png)
 
-Cyber 的「MCP 管理」页把 Badger 作为外部 MCP 接入：`badger` 显示已连接、62 个工具，传输为 HTTP，右侧按需启用工具。图中 URL 的局域网地址已隐去。
+Cyber 的「MCP 管理」页把 Badger 作为外部 MCP 接入：`badger` 显示已连接、68 个工具，传输为 HTTP，右侧按需启用工具。图中 URL 的局域网地址已隐去。
 
 ### Cyber 漏洞扫描记录
 
@@ -1334,11 +1365,13 @@ Cyber 的「MCP 管理」页把 Badger 作为外部 MCP 接入：`badger` 显示
 | `emulator_abi.js` | 把 `/proc/self/exe` 首读的 `e_machine` 伪装为 AArch64，并把 `DexHelper-x86*` 路径改写为 `DexHelper`；用于只带 arm64 库的 SecNeo 壳在 x86_64 模拟器上选对 ABI |
 | `root_bypass.js` | su/Magisk/KernelSU 路径与包隐藏、Build 属性伪装、root 命令拦截 |
 | `anti_debug.js` | `isDebuggerConnected` / `waitForDebugger` / 调试属性 |
+| `frida_bypass.js` | 实验性 Frida 检测绕过：隐藏 frida 包/文件/进程与 readlink 目标，清理 `/proc` maps/status/task/net 端口，过滤 `dl_iterate_phdr` 模块名并拦截 27042/27043 连接，伪装 `TracerPid`、pthread/线程名和 `ptrace(PTRACE_TRACEME)`；不覆盖内核隐藏、内存扫描或服务端判定 |
 | `http_trace.js` | OkHttp 完整请求响应；HttpURLConnection 记录 URL、状态码与请求/响应头 |
 | `ssl_plaintext.js` | `SSL_read` / `SSL_write` 明文（Flutter/Cronet/BoringSSL） |
 | `native_io.js` | libc `open`/`open64`/`openat`/`openat64` 文件打开与网络连接目标 |
 | `java_file_io.js` | Java 文件流、`ContentResolver` URI、SQLite 打开路径；只记录敏感路径，不读内容 |
 | `crypto_trace.js` | Cipher / MessageDigest / Mac / Base64；`SecretKeySpec`、`IvParameterSpec` 参数 |
+| `native_crypto_trace.js` | 实验性 Hook BoringSSL/OpenSSL `AES_*` 与 `EVP_*`，记录 native key/IV/输入/输出；静态链接、自定义引擎或无导出符号时可能无结果 |
 | `sharedprefs_trace.js` | SharedPreferences 写入（含 StringSet）即时追踪；读取启动 6 秒后追踪 |
 | `sqlite_trace.js` | SQLite 查询、写入、`compileStatement` 与 `SQLiteStatement` 执行 |
 | `webview_debug.js` | WebView 调试开关、URL/loadData/postUrl、JS 接口 |
@@ -1391,7 +1424,7 @@ analysis/<package>/
 └── report.html          # 可浏览报告
 
 hook_scripts/
-├── *.js                 # 16 个内置脚本
+├── *.js                 # 18 个内置脚本
 └── generated/           # hook_generate 输出（默认 gitignore）
     └── gen_<package>_<topic>.js
 ```
@@ -1420,12 +1453,13 @@ Badger/
 │   ├── adbspy.py        # ADBSpy 解析器、loopback HTTP/WebSocket 服务与设备 API
 │   ├── android_setup.py # 下载 JDK/SDK/emulator/image 并创建 AVD
 │   ├── automation.py    # GUI/MCP 共用自动化会话
+│   ├── auto_ops.py      # MCP 高层编排：设备、逆向、抓包、Hook
 │   ├── api_proxy.py     # HTTP/HTTPS MITM 代理、记录、端点、HAR
 │   ├── pure_x509.py     # 纯 Python X.509 证书生成与签名
 │   ├── source_index.py  # MCP 只读反编译源码索引
 │   ├── emulator.py      # AVD 与第三方模拟器
 │   ├── mumu.py          # MuMu 15 CLI、动态 ADB 端口、连接
-│   ├── mcp_server.py    # 62 个 MCP 工具、stdio 与 HTTP/SSE
+│   ├── mcp_server.py    # 68 个 MCP 工具、stdio 与 HTTP/SSE
 │   ├── mcp_cli.py       # 无 Qt 的终端客户端：本地/--url 远程诊断与工具调用
 │   ├── mcp_log.py       # MCP 活动日志：行格式、级别映射、analysis/mcp.log 落盘与轮转
 │   ├── frida_manager.py # Frida 会话/脚本生命周期
@@ -1488,6 +1522,7 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - **真机 `e95f450b` 仍为 offline**：AVD `badger-api34` 已在本机完成引导验证；真机应用列表、APK 安装与 Frida 注入仍需解锁手机并授权 USB 调试后复测。
 - SSL Pinning 绕过只覆盖常见 Java/OkHttp/OpenSSL 路径；证书固定写在 Native 自定义逻辑、双向认证或服务端校验时无效。
 - APK 分析是静态正则扫描，存在误报/漏报；静态流程不覆盖混淆、加固和运行时解密内容。
+- Native SO 分析只解析 ELF 结构和字符串/符号，不做反编译、控制流还原或动态验证；动态注册 JNI、VMP/加固壳、自定义链接器和运行时解密字符串可能无法覆盖。Native 命中项是调查线索，不应直接当作可利用漏洞。
 - 运行时脱壳依赖目标进程里存在完整 DEX：只支持能通过 `DexClassLoader` / `InMemoryDexClassLoader` 或内存扫描发现的标准 DEX；VMP、Native 自解密、服务端下发代码不保证能还原。
 - `dex_dump.js` / `obfuscation_trace.js` 只应在已授权应用上手动注入；它们可能改变启动行为、增加内存开销或触发加固检测，不要默认自动加载。
 - jadx 反编译大 APK 可能耗时较长，取消操作只在扫描阶段立即生效，无法中断 jadx 子进程。
@@ -1496,6 +1531,7 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - MCP 的 `adb_shell` 能力较强，请只在授权设备上使用；服务本身不做权限沙箱。
 - 服务端探测只覆盖已捕获的端点，不做爬虫/字典/被动流量发现；`unauth`/`idor` 是响应差异初筛，业务归属与影响必须人工确认，且存在被 WAF/风控记录的风险。
 - `hook_generate` 基于正则定位 jadx 源码，混淆后的类名、Kotlin 内联、Native 自实现算法与动态下发代码可能定位不到；生成脚本需人工核对后再注入。
+- 动态加密关联只使用已捕获到的事件字节/key/IV：服务端下发算法、白盒/自定义密码、VMP、硬件 Keystore、每次请求随机 IV 且未记录、native 静态链接 crypto 或字符串/函数动态注册时，可能无法匹配或解密。自动解密结果是测试线索，不等于已证明服务端可接受篡改后的包；重放前确认授权范围与服务端校验（签名、时间戳、nonce、防重放）。
 
 ## 贡献者
 
@@ -1516,8 +1552,22 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 
 ## 更新记录
 
+### v1.3.8
+
+- 修复测试 `test_builtin_hooks_discovered` 把 `hook_scripts/` 下用户自定义脚本误判为内置脚本的问题；现在只要求内置清单中的脚本存在，并覆盖 `frida_bypass.js`、`native_crypto_trace.js`。
+- MCP 新增 4 个自动化编排工具：`auto_device`（启动/选择设备、安装、启动）、`auto_reverse`（反编译、敏感信息扫描、APK/源码审计、生成 Hook）、`auto_capture`（代理、流量采集、端点清点、HAR、流量审计）、`auto_hook`（按场景生成并加载 Hook）；工具数由 **62 增至 66**。
+- `auto_capture` 默认 `scan=false`，不主动发包；主动探测只在显式开启时执行，且只作用于已捕获端点。
+- 新增 `src/auto_ops.py` 与 `tests/test_auto_ops.py`；`pentest_workflow` 增加四条快速路径。
+- MCP 再新增 2 个高层工具：`auto_api_recon`（反编译/抓包 Web API 与 JS 资产合并、静态审计、agent handoff）与 `auto_app_pentest`（证书/代理、UI 自动触发、抓包归因、可选主动探测、HAR 与 handoff）；工具数由 **66 增至 68**。
+- 新增 **Native SO 静态分析**：`src/native_analysis.py` 解析 APK 内 ELF 的加固、符号、JNI、字符串和反调试特征，并把结果并入 APK 审计与 `native_audit.json`。
+- 补齐 v1.3.7 说明中已列出但未随源码发布的 **动态加密关联**、实验性 `frida_bypass.js` / `native_crypto_trace.js` 与 MCP LAN 绑定；1.3.8 源码和 Windows 构建实际包含这些实现。
+- 版本统一为 `1.3.8`；完整测试集 374 个用例，364 通过、10 跳过；README 的 Star 统计改为实时徽章与 star-history 曲线。
+
 ### v1.3.7
 
+- 新增 **动态加密关联**：`src/dynamic_crypto.py` 把 Frida `crypto` 事件的 key/IV/tag/输入/输出与代理 Body 做字节级匹配，支持 JSON/表单/Base64/hex/二进制、带 IV 前缀与 GCM 尾 tag，自动解密并返回字段路径与置信度；修改明文后可重新加密并写回原 Body。GUI 解密弹窗新增「自动匹配」；MCP `crypto_analyze` 支持 `events`/`target`，`crypto_transform` 支持直接传 `event`，工具数仍为 **68**。
+- 新增实验性 `native_crypto_trace.js`，Hook BoringSSL/OpenSSL `AES_*`/`EVP_*` 导出并输出同构 crypto 事件，供 Java 层未覆盖的 native 加密路径关联；需手动加载，静态链接或自定义引擎可能无符号。
+- 新增实验性 `frida_bypass.js`：隐藏 frida 包/文件/进程与 readlink 目标，清理 `/proc` maps/status/task/net 端口，过滤 `dl_iterate_phdr` 模块名并拦截 27042/27043 连接，伪装 `TracerPid`、pthread/线程名和 `ptrace(PTRACE_TRACEME)`；不覆盖内核隐藏、内存扫描、直接 syscall 或服务端完整性判定。
 - GUI「MCP 工具服务」新增「允许局域网访问（0.0.0.0）」选项：勾选后绑定所有网卡，地址栏和复制的 HTTP 配置自动使用本机局域网 IP；端口按绑定地址检测，服务运行期间该选项禁用，避免中途切换。
 - 未勾选时仍只监听 `127.0.0.1`。局域网模式没有鉴权，仅限可信网络；首次监听非回环地址时需在系统防火墙放行入站端口，禁止映射到公网。
 - `--http 0.0.0.0:<端口>` 启动时会同时打印监听地址和客户端应使用的局域网 URL。
@@ -1580,6 +1630,7 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - 新增 **Android 客户端安全检测**：`src/security_audit.py` 按 `安卓安全测试/Android客户端安全.pdf` 的 2.1–2.10 检测项输出 41 项清单，`pass` 只由证据得出，未执行/无法访问的项保持 `manual` / `not_tested`。
 - 新增 6 个 MCP 工具：`security_checklist`、`apk_security_audit`、`source_security_audit`、`device_security_audit`、`traffic_security_audit`、`security_report`；工具数由 **45 个增至 51 个**。
 - 新增 **APK 静态审计**：纯标准库解析二进制 `AndroidManifest.xml`，检查导出组件、debuggable/allowBackup、明文 HTTP、V1/V2/V3 签名与 Janus、Native 栈保护、证书/私钥、加固/第三方 SDK 线索。
+- 新增 **Native SO 静态分析**：APK 分析、`apk_security_audit` 与 `auto_reverse` 现在会解析 `lib/<abi>/*.so`，提取 ELF 加固、依赖/RPATH、导入导出、JNI 入口、URL/IP/路径与反调试字符串，并把 Java/Kotlin native 方法与 SO 导出交叉比对；结果进入同一份 `findings.json`/HTML 报告。不新增 MCP 工具，工具数仍为 **68 个**。
 - 新增 **源码审计**：扫描 jadx 源码中的硬编码密钥/IV、AES-ECB/DES、TrustManager、HostnameVerifier、WebView SSL、HTTP/测试地址、日志泄露、SQL 拼接、动态广播和全局文件权限。
 - 新增 **运行时只读审计**：root/模拟器环境、包 flags、`/data/data` 权限、SharedPreferences/SQLite 敏感字段、logcat 泄露；不启动组件、不修改数据。
 - 新增 **流量审计**：明文 HTTP、密码/令牌/手机号/身份证、Cookie 属性、JWT、sign/nonce/timestamp 完整性候选字段，敏感值默认打码。
@@ -1642,5 +1693,8 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 Badger 以 [MIT License](LICENSE) 开源。仅限已获得明确授权的安全测试、教学与研究。
 
 ## Star 统计
+
+[![GitHub stars](https://img.shields.io/github/stars/24-2021/Badger?style=social)](https://github.com/24-2021/Badger/stargazers)
+[![GitHub forks](https://img.shields.io/github/forks/24-2021/Badger?style=social)](https://github.com/24-2021/Badger/network/members)
 
 [![Star History Chart](https://api.star-history.com/svg?repos=24-2021/Badger&type=Date)](https://star-history.com/#24-2021/Badger&Date)

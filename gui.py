@@ -70,6 +70,7 @@ from src.automation import (
     frida_server_assets,
 )
 from src.crypto_tools import analyze_payload, format_analysis, transform_payload
+from src.dynamic_crypto import analyze_crypto_events, format_matches
 from src.apk_analysis import (
     AnalysisResult,
     Finding,
@@ -133,7 +134,7 @@ from src.ui_theme import (
 )
 
 BASE_DIR = APP_DIR
-APP_VERSION = "1.3.7"
+APP_VERSION = "1.3.8"
 ADBSPY_EDIT_MAX = 2 * 1024 * 1024
 HOOK_DIR = os.path.join(BASE_DIR, "hook_scripts")
 ANALYSIS_DIR = os.path.join(BASE_DIR, "analysis")
@@ -407,8 +408,10 @@ class CryptoDialog(QDialog):
         head.addWidget(self.event_combo, 1)
         self.event_key_btn = make_button("填入密钥", self._fill_event_key)
         self.event_input_btn = make_button("填入输入", self._fill_event_input)
+        self.auto_match_btn = make_button("自动匹配", self._auto_match, cls="primary")
         head.addWidget(self.event_key_btn)
         head.addWidget(self.event_input_btn)
+        head.addWidget(self.auto_match_btn)
         root.addLayout(head)
 
         spec_row = QHBoxLayout()
@@ -627,6 +630,58 @@ class CryptoDialog(QDialog):
         self.output_view.setPlainText("\n".join(lines).strip())
         self.status_label.setText(
             f"完成 · {result.get('algorithm')}/{result.get('mode')} · {result.get('output_bytes')} 字节"
+        )
+
+    def _auto_match(self) -> None:
+        """Find the Frida event that produced the selected body and decrypt it."""
+        if not self._events:
+            self.status_label.setText("没有 Frida crypto 事件；先加载 crypto_trace.js")
+            return
+        target = str(self.target_combo.currentData() or "resp")
+        result = analyze_crypto_events(self._record, self._events, target=target)
+        self.analysis_view.setPlainText(
+            format_analysis(result.get("analysis") or {})
+            + "\n\n── Frida 事件匹配 ──\n"
+            + format_matches(result)
+        )
+        matches = result.get("matches") or []
+        if not matches:
+            self.status_label.setText("未匹配到事件；检查目标 body 与 Hook 覆盖范围")
+            return
+        self.event_combo.clear()
+        for match in matches:
+            event = match.get("event") or {}
+            label = " ".join(
+                str(value)
+                for value in (
+                    match.get("op"),
+                    match.get("algorithm"),
+                    f"conf={match.get('confidence')}",
+                    match.get("path"),
+                )
+                if value
+            )
+            self.event_combo.addItem(label or "crypto 事件", event)
+        self.event_combo.setCurrentIndex(0)
+        best = matches[0]
+        decrypted = best.get("decrypt") or {}
+        self._fill_event_key()
+        if decrypted.get("ok") and decrypted.get("from_event"):
+            self.input_view.setPlainText(str(decrypted.get("hex") or ""))
+            self.input_format_combo.setCurrentText("hex")
+            self.output_view.setPlainText(str(decrypted.get("text") or decrypted.get("hex") or ""))
+            self.status_label.setText(
+                f"自动匹配 {len(matches)} 个事件；该事件已记录明文"
+            )
+            return
+        self.input_view.setPlainText(str(best.get("cipher_hex") or ""))
+        self.input_format_combo.setCurrentText("hex")
+        self.action_combo.setCurrentIndex(self.action_combo.findData("decrypt"))
+        self._run()
+        self.status_label.setText(
+            f"自动匹配 {len(matches)} 个事件；{decrypted.get('error', '已尝试解密')}"
+            if not decrypted.get("ok")
+            else f"自动匹配 {len(matches)} 个事件；已解密"
         )
 
     def _fill_event_key(self) -> None:
@@ -6686,6 +6741,9 @@ class App(QMainWindow):
                 f" · 源码 +{result.merged_java_files}"
                 f"/~{result.overwritten_java_files}"
             )
+        native_summary = (result.native or {}).get("summary") or {}
+        if native_summary.get("libraries"):
+            summary += f" · Native {native_summary['libraries']} 个 .so"
         self._analysis_summary.setText(f"{len(result.findings)} 条 · {summary}")
         self._render_findings()
         if dumped_count:
