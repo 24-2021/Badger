@@ -14,7 +14,7 @@ Badger is intended only for Android app and device security testing, teaching an
 - **No warranty**: device damage, data loss, service interruption or legal liability caused by using this tool is borne by the user.
 - **Vulnerability reporting**: if you discover a security issue in Badger itself, report it privately according to [SECURITY.md](SECURITY.md) rather than publishing directly exploitable details.
 
-The interface follows `First` in the same directory (a WeChat Mini Program debugging tool), with the functionality rewritten for Android: ADB device/app management, Frida sessions, hook scripts, API capture, the ADBSpy device console, APK decompilation and sensitive-information scanning, Logcat, plus **MCP automation**, **combined client and server security testing** and **AVD emulator** support.
+The functionality is rewritten for Android: ADB device/app management, Frida sessions, hook scripts, API capture, the ADBSpy device console, APK decompilation and sensitive-information scanning, Logcat, plus **MCP automation**, **combined client and server security testing** and **AVD emulator** support.
 
 > Use only on apps and devices for which you hold explicit authorization. Do not use it for unauthorized penetration testing, cracking or data acquisition.
 
