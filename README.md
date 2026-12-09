@@ -1552,7 +1552,8 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 
 ## 更新记录
 
-### v1.3.8
+<details>
+<summary>v1.3.8</summary>
 
 - 修复测试 `test_builtin_hooks_discovered` 把 `hook_scripts/` 下用户自定义脚本误判为内置脚本的问题；现在只要求内置清单中的脚本存在，并覆盖 `frida_bypass.js`、`native_crypto_trace.js`。
 - MCP 新增 4 个自动化编排工具：`auto_device`（启动/选择设备、安装、启动）、`auto_reverse`（反编译、敏感信息扫描、APK/源码审计、生成 Hook）、`auto_capture`（代理、流量采集、端点清点、HAR、流量审计）、`auto_hook`（按场景生成并加载 Hook）；工具数由 **62 增至 66**。
@@ -1563,7 +1564,10 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - 补齐 v1.3.7 说明中已列出但未随源码发布的 **动态加密关联**、实验性 `frida_bypass.js` / `native_crypto_trace.js` 与 MCP LAN 绑定；1.3.8 源码和 Windows 构建实际包含这些实现。
 - 版本统一为 `1.3.8`；完整测试集 374 个用例，364 通过、10 跳过；README 的 Star 统计改为实时徽章与 star-history 曲线。
 
-### v1.3.7
+</details>
+
+<details>
+<summary>v1.3.7</summary>
 
 - 新增 **动态加密关联**：`src/dynamic_crypto.py` 把 Frida `crypto` 事件的 key/IV/tag/输入/输出与代理 Body 做字节级匹配，支持 JSON/表单/Base64/hex/二进制、带 IV 前缀与 GCM 尾 tag，自动解密并返回字段路径与置信度；修改明文后可重新加密并写回原 Body。GUI 解密弹窗新增「自动匹配」；MCP `crypto_analyze` 支持 `events`/`target`，`crypto_transform` 支持直接传 `event`，工具数仍为 **68**。
 - 新增实验性 `native_crypto_trace.js`，Hook BoringSSL/OpenSSL `AES_*`/`EVP_*` 导出并输出同构 crypto 事件，供 Java 层未覆盖的 native 加密路径关联；需手动加载，静态链接或自定义引擎可能无符号。
@@ -1573,7 +1577,10 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - `--http 0.0.0.0:<端口>` 启动时会同时打印监听地址和客户端应使用的局域网 URL。
 - 新增 `docs/mcp-config.md` 本地/远程配置指南（含端口冲突与安全提示）、`docs/ROADMAP.md` 和 Android 渗透测试截图；版本统一为 `1.3.7`。
 
-### v1.3.6
+</details>
+
+<details>
+<summary>v1.3.6</summary>
 
 - GUI 新增界面语言切换（中文 / English / Русский），位置在左侧栏底部，切换即时生效并写入配置；默认中文。
 - 新增 `src/i18n.py` 运行时翻译层与 `src/i18n_en.json`、`src/i18n_ru.json` 词典，覆盖导航、页面标题、按钮、表单、表头、标签页、对话框、提示与占位符；日志、命令输出与抓包内容保持原文。
@@ -1582,7 +1589,10 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - ADBSpy 文件管理支持查看/编辑文本：双击文件或点「查看/编辑」打开编辑器，`Ctrl+S` 保存回设备原路径；上限 2 MiB，拒绝二进制与非 UTF-8。Web 控制台通过 `GET/POST /api/file` 同步支持。
 - Windows/macOS 打包加入 `src/i18n_en.json`、`src/i18n_ru.json`，版本统一为 `1.3.6`。
 
-### v1.3.5
+</details>
+
+<details>
+<summary>v1.3.5</summary>
 
 - 新增独立模块 **ADBSpy**：`src/adbspy.py` + `adbspy_static/`，在系统浏览器中提供设备、文件、交互式 Shell、截图与设备信息控制台；只监听 `127.0.0.1` 随机端口，每次启动生成 token，静态资源/API/WebSocket 统一鉴权。
 - 新增 GUI「ADBSpy」页面（启动/打开/复制地址/停止，关闭 GUI 自动停止），不引入 QtWebEngine。
@@ -1592,7 +1602,10 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - Windows/macOS 打包加入 `adbspy_static/`，版本统一为 `1.3.5`。
 - 后续源码将 GUI「ADBSpy」页面改为原生控制台：本机 adb 命令终端、交互式终端与文件管理；MCP 的 loopback HTTP/WebSocket 服务保持不变。
 
-### v1.3.4
+</details>
+
+<details>
+<summary>v1.3.4</summary>
 
 - 合入贡献者 `0xAmoxicillin` 的硬化分支（18 个提交 fast-forward，保留原作者）：MCP HTTP 校验 `Host`/`Origin` 并限制请求体 8 MiB；gzip/zlib 分层解码设总解压上限；jadx 与 JDK 下载改为 `.part` + 长度校验 + 原子替换，归档解压拒绝越界条目、设备文件并限制总大小；ADB 启动组件精确匹配 launcher Activity 并加引号；CA 私钥以 `0600` 写入。
 - 修复合并后 gzip 分层解码只保留首个 member 的回归：`_gunzip()` 拼接全部串联 gzip 成员，累计解压仍以 16 MiB 为上限；新增多成员与累计上限回归测试。
@@ -1602,7 +1615,10 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - 测试 261 个通过、10 个跳过。
 - 统一版本号为 `1.3.4`：GUI、MCP `serverInfo`、`automation.status()`、`pyproject.toml`、打包信息。
 
-### v1.3.3
+</details>
+
+<details>
+<summary>v1.3.3</summary>
 
 - 新增 **服务端 API 测试**：`api_surface` 把捕获流量聚合成端点/参数清单（数字/UUID/长 hex 归一为 `{id}/{uuid}/{hex}`，汇总查询参数、JSON/表单字段、鉴权头、状态码与测试提示）；`api_scan` 在请求预算内自动重放检查去鉴权（`unauth`）、对象编号 +1（`idor`）、任意 `Origin`（`cors`）、`OPTIONS` 方法枚举（`methods`）与报错泄露（`errors`）。
 - 探测请求统一写入捕获缓冲（`source=mcp-probe`），GUI/`capture_poll`/`traffic_search`/HAR 均可复核；`package` 合法时落盘 `analysis/<包名>/server_findings.json`，`security_report(include_server=true)` 增加「服务端 / API 探测」章节并并入总发现表。
@@ -1613,7 +1629,10 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - 测试由 164 个增至 **178 个**，新增服务端端点聚合/探测（本地 HTTP 服务）与 Hook 生成/发现/反编译摘要。
 - 统一版本号为 `1.3.3`：GUI、MCP `serverInfo`、`automation.status()`、`pyproject.toml`、打包信息。
 
-### v1.3.2
+</details>
+
+<details>
+<summary>v1.3.2</summary>
 
 - 新增 **AI 主动发包**：MCP 工具 `http_send`（原始 HTTP/1.1，自动补 `Host`/`Content-Length`，支持 `body_base64`、`verify_tls=false`、跟随重定向）与 `http_replay`（按捕获 id 改方法/URL/头/Body 重放，未覆盖的 Cookie/Authorization 沿用），让 AI 自己触发接口验证越权、注入与 IDOR。
 - 新增 **流量检索**：`traffic_search`（host/method/包含文本/状态码/来源过滤，带游标）与 `traffic_get`（取完整请求响应包），可直接接 `crypto_analyze`/`crypto_transform` 解密参数后再重放。MCP 工具数由 **51 个增至 55 个**。
@@ -1625,7 +1644,10 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - 统一版本号为 `1.3.2`：GUI、MCP `serverInfo`、`automation.status()`、`pyproject.toml`、打包信息。
 - 测试由 156 个增至 **164 个**，新增发包/重放端到端、原始请求头解析与重定向跟随、APK 规则正反例与跨文件去重。
 
-### v1.3.1
+</details>
+
+<details>
+<summary>v1.3.1</summary>
 
 - 新增 **Android 客户端安全检测**：`src/security_audit.py` 按 `安卓安全测试/Android客户端安全.pdf` 的 2.1–2.10 检测项输出 41 项清单，`pass` 只由证据得出，未执行/无法访问的项保持 `manual` / `not_tested`。
 - 新增 6 个 MCP 工具：`security_checklist`、`apk_security_audit`、`source_security_audit`、`device_security_audit`、`traffic_security_audit`、`security_report`；工具数由 **45 个增至 51 个**。
@@ -1641,7 +1663,10 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - 统一版本号为 `1.3.1`：GUI、MCP `serverInfo`、`automation.status()`、`pyproject.toml`、打包信息。
 - 测试由 131 个增至 **156 个**，新增清单合并、合成 APK/Manifest、二进制 AXML、源码规则、流量脱敏与完整性候选、设备权限/logcat、报告落盘与 MCP 工具调用、MCP 日志页。
 
-### v1.3.0
+</details>
+
+<details>
+<summary>v1.3.0</summary>
 
 - 新增 **请求/响应解密与编码分析**：捕获页「解密 / 解码」弹窗自动识别 Base64、hex、URL、gzip/zlib、JWT 并递归解码；检测 JSON/表单中的高熵字段、AES 分组对齐与哈希长度提示。分析在本地完成，不上传数据。
 - 新增 **AES/DES/3DES/RC4/XOR/RSA 加解密**：AES 支持 CBC/ECB/CTR/CFB/OFB/GCM，DES/3DES 支持 CBC/ECB/CFB/OFB；支持 hex、Base64、UTF-8 密钥与 IV，PKCS7/zero/无填充，GCM tag/AAD，以及 RSA OAEP-SHA256、OAEP-SHA1、PKCS1v15。密钥/IV 可手动输入，也可从 Frida `Crypto` 事件一键填入。
@@ -1650,7 +1675,10 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - 新增依赖 `pycryptodome`；Windows exe 已加入 Crypto 相关 hidden imports，源码启动与冻结版均可用。
 - 测试由 118 个增至 **131 个**，新增 AES NIST 向量、GCM、JWT/编码链、密钥格式、RSA 往返、MCP 工具调用与 GUI 解密弹窗。
 
-### v1.2.0
+</details>
+
+<details>
+<summary>v1.2.0</summary>
 
 - **项目更名为 Badger**：GUI、MCP、包名、证书、AVD、临时目录、JADX 启动器、Hook 注释与报告标题统一使用新名称；升级后需重新安装一次代理/手动 CA，旧 AVD 名称不再作为默认值。
 - 新增 **Windows 单文件 exe**：`Badger-v1.2.0-win64.exe` 内置 Hook、adb、frida-server 与绿色图标，无需 Python；同一份源码仍可用 `python main.py` / `start_gui.bat` 启动，功能与 exe 一致。
@@ -1672,7 +1700,10 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - 统一版本号为 `1.2.0`：GUI 侧边栏、MCP `serverInfo`、`automation.status()` 与 `pyproject.toml`。
 - 文档：新增完整使用流程与 12 张真实界面截图；补齐 Claude Desktop、Cursor、Cline、VS Code 与 HTTP/SSE 的 MCP 配置、自检方法、故障排查和安全边界。
 
-### v1.1.0
+</details>
+
+<details>
+<summary>v1.1.0</summary>
 
 - 新增 **AI 自动化 / MCP** 页面：复制 MCP 启动命令/客户端 JSON，真实启动 stdio 子进程做 `initialize` + `tools/list` 自检，查看项目内 adb、Frida 与 frida-server 状态。
 - 新增 `install.bat` / `install.sh` 一键安装（虚拟环境 + 项目内 Android SDK/AVD）与 `install_android.bat` / `install_android.sh` 只装模拟器环境。
@@ -1687,6 +1718,8 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - 新增 `start_gui.bat` / `start_mcp.bat`，优先使用项目内 `.venv`。
 - 新增项目根目录 `adb.cmd`，启动脚本会把 `platform-tools` 加入 `PATH`；项目内路径配置保存为相对路径。
 - 测试覆盖 MCP JSON-RPC（stdio/HTTP）、MuMu 动态端口、jadx 部分反编译、源码导出、模拟器解析/本地 SDK 发现、自动化缓冲区、Frida 部署、应用启动回退、路径配置与 GUI 9 页构建（v1.1.0 为 76 个）。
+
+</details>
 
 ## 许可证
 

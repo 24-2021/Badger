@@ -1342,7 +1342,8 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 
 ## Changelog
 
-### v1.3.8
+<details>
+<summary>v1.3.8</summary>
 
 - Fixed `test_builtin_hooks_discovered` treating user scripts in `hook_scripts/` as built-ins; the test now requires only the documented built-in set and covers `frida_bypass.js` / `native_crypto_trace.js`.
 - MCP adds four automation pipelines: `auto_device` (device setup/install/launch), `auto_reverse` (decompile, secret scan, APK/source audit, hook generation), `auto_capture` (proxy, traffic collection, endpoint inventory, HAR, traffic audit), and `auto_hook` (scenario hook generation/loading); the tool count rises from **62 to 66**.
@@ -1353,7 +1354,10 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - Completed the **dynamic crypto correlation**, experimental `frida_bypass.js` / `native_crypto_trace.js` and MCP LAN binding that were listed in the v1.3.7 notes but had not shipped in source; v1.3.8 source and the Windows build contain them.
 - Unified the version as `1.3.8`; the full suite has 374 tests, 364 passed and 10 skipped. The README star section now uses live badges plus the star-history chart.
 
-### v1.3.7
+</details>
+
+<details>
+<summary>v1.3.7</summary>
 
 - Added **dynamic encryption correlation**: `src/dynamic_crypto.py` matches key/IV/tag/input/output from Frida `crypto` events against proxy bodies at byte level, supporting JSON/forms/Base64/hex/binary, IV prefixes and appended GCM tags, then decrypts automatically with field paths and confidence; edited plaintext can be re-encrypted and written back into the same body. The GUI decrypt dialog gains "Auto match"; MCP `crypto_analyze` accepts `events`/`target` and `crypto_transform` accepts an `event` directly, keeping the tool count at **68**.
 - Added the experimental `native_crypto_trace.js`, which hooks BoringSSL/OpenSSL `AES_*`/`EVP_*` exports and emits compatible crypto events for native paths not covered by the Java layer; it must be loaded manually and may find no symbols with static linking or custom engines.
@@ -1363,7 +1367,10 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - `--http 0.0.0.0:<port>` now prints both the listening address and the client URL with the LAN IP.
 - Added `docs/mcp-config.md` (local/remote setup, port-conflict and security notes), `docs/ROADMAP.md`, and Android pentest screenshots; unified version `1.3.7`.
 
-### v1.3.6
+</details>
+
+<details>
+<summary>v1.3.6</summary>
 
 - Added a GUI language switcher (中文 / English / Русский) at the bottom of the sidebar; switching applies immediately and persists to the config; Chinese remains the default.
 - Added the `src/i18n.py` runtime translation layer with `src/i18n_en.json` and `src/i18n_ru.json`, covering navigation, page titles, buttons, forms, table headers, tabs, dialogs, tooltips and placeholders; logs, command output and captured traffic stay in their original language.
@@ -1372,7 +1379,10 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - The ADBSpy file manager can view and edit text files: double-click a file or click "View / Edit", then `Ctrl+S` saves back to the same device path; the limit is 2 MiB and binary/non-UTF-8 files are rejected. The web console supports the same through `GET/POST /api/file`.
 - Windows/macOS packaging includes `src/i18n_en.json` and `src/i18n_ru.json`; the version is unified as `1.3.6`.
 
-### v1.3.5
+</details>
+
+<details>
+<summary>v1.3.5</summary>
 
 - Added the standalone **ADBSpy** module: `src/adbspy.py` + `adbspy_static/`, providing a device, file, interactive shell, screenshot and device-information console in the system browser; it listens only on a random `127.0.0.1` port, generates a token on every start, and authenticates static assets/APIs/WebSockets uniformly.
 - Added the GUI "ADBSpy" page (start/open/copy address/stop, automatically stopped when the GUI closes), without pulling in QtWebEngine.
@@ -1382,7 +1392,10 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - Windows/macOS packaging now includes `adbspy_static/`, with the version unified as `1.3.5`.
 - Subsequent source replaces the GUI "ADBSpy" page with a native console: local adb command terminal, interactive terminal and file manager; the MCP loopback HTTP/WebSocket service is unchanged.
 
-### v1.3.4
+</details>
+
+<details>
+<summary>v1.3.4</summary>
 
 - Merged contributor `0xAmoxicillin`'s hardening branch (18 commits fast-forwarded, original authorship kept): MCP HTTP validates `Host`/`Origin` and limits request bodies to 8 MiB; layered gzip/zlib decoding gets an overall decompression limit; jadx and JDK downloads now use `.part` + length validation + atomic replacement, and archive extraction rejects out-of-bounds entries, device files and enforces a total size limit; ADB launch-component matching precisely matches the launcher Activity and quotes it; the CA private key is written as `0600`.
 - Fixed a regression after the merge where layered gzip decoding kept only the first member: `_gunzip()` now concatenates all chained gzip members, with cumulative decompression still capped at 16 MiB; regression tests for multiple members and the cumulative limit were added.
@@ -1392,7 +1405,10 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - 261 tests pass, 10 skipped.
 - Version unified as `1.3.4`: GUI, MCP `serverInfo`, `automation.status()`, `pyproject.toml` and packaging information.
 
-### v1.3.3
+</details>
+
+<details>
+<summary>v1.3.3</summary>
 
 - Added **server-side API testing**: `api_surface` aggregates captured traffic into an endpoint/parameter inventory (numbers/UUIDs/long hex normalized to `{id}/{uuid}/{hex}`, summarizing query parameters, JSON/form fields, auth headers, status codes and test hints); `api_scan` automatically replays checks within a request budget for missing authentication (`unauth`), object id +1 (`idor`), arbitrary `Origin` (`cors`), `OPTIONS` method enumeration (`methods`) and error leakage (`errors`).
 - Probe requests are uniformly written into the capture buffer (`source=mcp-probe`), reviewable in the GUI/`capture_poll`/`traffic_search`/HAR; when `package` is valid, results are persisted to `analysis/<package>/server_findings.json`, and `security_report(include_server=true)` gains a "Server / API probing" chapter merged into the overall findings table.
@@ -1403,7 +1419,10 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - Tests grow from 164 to **178**, adding server endpoint aggregation/probing (local HTTP service) and hook generation/discovery/decompilation summaries.
 - Version unified as `1.3.3`: GUI, MCP `serverInfo`, `automation.status()`, `pyproject.toml` and packaging information.
 
-### v1.3.2
+</details>
+
+<details>
+<summary>v1.3.2</summary>
 
 - Added **AI-initiated requests**: MCP tools `http_send` (raw HTTP/1.1, auto-filling `Host`/`Content-Length`, supporting `body_base64`, `verify_tls=false` and redirect following) and `http_replay` (replaying a captured id with modified method/URL/headers/body, reusing Cookie/Authorization unless overridden), letting the AI trigger APIs itself to verify authorization flaws, injection and IDOR.
 - Added **traffic search**: `traffic_search` (filter by host/method/contained text/status/source, with a cursor) and `traffic_get` (fetch the full request/response packet), which can feed `crypto_analyze`/`crypto_transform` to decrypt parameters before replaying. MCP tool count rises from **51 to 55**.
@@ -1415,7 +1434,10 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - Version unified as `1.3.2`: GUI, MCP `serverInfo`, `automation.status()`, `pyproject.toml` and packaging information.
 - Tests grow from 156 to **164**, adding request-sending/replay end to end, raw header parsing and redirect following, and APK rule positive/negative cases with cross-file deduplication.
 
-### v1.3.1
+</details>
+
+<details>
+<summary>v1.3.1</summary>
 
 - Added **Android client security checks**: `src/security_audit.py` outputs a 41-item checklist for checks 2.1–2.10 of `安卓安全测试/Android客户端安全.pdf`, where `pass` is only derived from evidence and items not executed/inaccessible remain `manual` / `not_tested`.
 - Added 6 MCP tools: `security_checklist`, `apk_security_audit`, `source_security_audit`, `device_security_audit`, `traffic_security_audit`, `security_report`; the tool count rises from **45 to 51**.
@@ -1431,7 +1453,10 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - Version unified as `1.3.1`: GUI, MCP `serverInfo`, `automation.status()`, `pyproject.toml` and packaging information.
 - Tests grow from 131 to **156**, adding checklist merging, synthetic APK/Manifest, binary AXML, source rules, traffic masking and integrity candidates, device permissions/logcat, report persistence and MCP tool calls, and the MCP log page.
 
-### v1.3.0
+</details>
+
+<details>
+<summary>v1.3.0</summary>
 
 - Added **request/response decryption and encoding analysis**: the capture page's "Decrypt / decode" dialog automatically detects Base64, hex, URL, gzip/zlib and JWT and decodes recursively; it detects high-entropy fields in JSON/forms, AES block alignment and hash-length hints. Analysis is performed locally and no data is uploaded.
 - Added **AES/DES/3DES/RC4/XOR/RSA encryption/decryption**: AES supports CBC/ECB/CTR/CFB/OFB/GCM, DES/3DES supports CBC/ECB/CFB/OFB; supports hex, Base64 and UTF-8 keys and IVs, PKCS7/zero/no padding, GCM tag/AAD, as well as RSA OAEP-SHA256, OAEP-SHA1 and PKCS1v15. Keys/IVs can be entered manually or filled from Frida `Crypto` events with one click.
@@ -1440,7 +1465,10 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - Added the `pycryptodome` dependency; the Windows exe now includes Crypto-related hidden imports, so both source runs and the frozen build work.
 - Tests grow from 118 to **131**, adding AES NIST vectors, GCM, JWT/encoding chains, key formats, RSA round trips, MCP tool calls and the GUI decryption dialog.
 
-### v1.2.0
+</details>
+
+<details>
+<summary>v1.2.0</summary>
 
 - **Project renamed to Badger**: the GUI, MCP, package name, certificates, AVD, temporary directories, JADX launcher, hook comments and report titles all use the new name; upgrading requires reinstalling the proxy/manual CA once, and the old AVD name is no longer the default.
 - Added the **Windows single-file exe**: `Badger-v1.2.0-win64.exe` bundles hooks, adb, frida-server and a green icon without requiring Python; the same source still starts via `python main.py` / `start_gui.bat`, with identical functionality to the exe.
@@ -1462,7 +1490,10 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - Version unified as `1.2.0`: GUI sidebar, MCP `serverInfo`, `automation.status()` and `pyproject.toml`.
 - Documentation: added the complete usage flow and 12 real interface screenshots; completed MCP configuration, self-check methods, troubleshooting and security boundaries for Claude Desktop, Cursor, Cline, VS Code and HTTP/SSE.
 
-### v1.1.0
+</details>
+
+<details>
+<summary>v1.1.0</summary>
 
 - Added the **AI automation / MCP** page: copy the MCP start command/client JSON, really start a stdio subprocess for `initialize` + `tools/list` self-checks, and view project-local adb, Frida and frida-server status.
 - Added `install.bat` / `install.sh` one-click installation (virtual environment + project-local Android SDK/AVD) and `install_android.bat` / `install_android.sh` for installing only the emulator environment.
@@ -1477,6 +1508,8 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - Added `start_gui.bat` / `start_mcp.bat`, preferring the project-local `.venv`.
 - Added the project-root `adb.cmd`; launcher scripts add `platform-tools` to `PATH`; project-local path configuration is saved as relative paths.
 - Tests cover MCP JSON-RPC (stdio/HTTP), MuMu dynamic ports, jadx partial decompilation, source export, emulator parsing/local SDK discovery, automation buffers, Frida deployment, app launch fallback, path configuration and the 9-page GUI build (76 tests in v1.1.0).
+
+</details>
 
 ## Star statistics
 
