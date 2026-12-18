@@ -1401,10 +1401,10 @@ Cyber 的「MCP 管理」页把 Badger 作为外部 MCP 接入：`badger` 显示
 
 键名为规则名，`regex` 为 Python 正则，`severity` 可取 critical/high/medium/low/info。
 
-内置规则分三类（共 65 条）：
+内置规则分三类（共 71 条）：
 
-- **密钥类**：`阿里云 AccessKey`/`腾讯云 SecretId`/`AWS AccessKey`/`AWS Secret Key`、`AWS 临时凭据 Key`、`阿里云 STS Token`、`火山引擎/金山云 AK`、`云厂商 AK/SK 字段`、`GitHub Token`、`GitLab Token`、`npm Token`、`Slack Token`/`Slack Webhook`、`Stripe Key`、`SendGrid Key`、`Mailgun Key`、`Twilio Key`、`Sentry DSN`、`Google API Key`、`OpenAI/Anthropic Key`、`Mapbox Token`、`Telegram Bot Token`、`Azure 存储密钥`/`Azure SAS 签名`、`GCP 服务账号文件`、`FCM 服务端密钥`、`钉钉机器人`、`企业微信 Webhook`、`飞书/Lark Webhook`、`Discord Webhook`、`微信 AppSecret`/`微信 AppID`、`支付宝 AppID`、`SDK 凭据字段`、`Manifest meta-data 密钥`、`硬编码密码/密钥`（含 `client_secret`）、`JSON 凭据字段`、`驼峰命名密钥`、`XML 凭据资源`、`属性文件凭据`、`字符串内键值凭据`、`Basic 认证头`、`签名密钥`、`Bearer Token`、`JWT`。
-- **数据类**：`URL 内嵌凭据`/`HTTP URL 内嵌凭据`、`数据库连接串`、`私钥`/`加密/PGP 私钥`/`Base64 PKCS8/PKCS1 私钥`、`Firebase 地址`、`身份证号`（ISO 7064 校验位）、`银行卡号`（Luhn 校验）、`邮箱地址`、`护照号`、`IMEI`、`MAC 地址`、`中国手机号`。
+- **密钥类**：`阿里云 AccessKey`/`腾讯云 SecretId`/`AWS AccessKey`/`AWS Secret Key`、`AWS 临时凭据 Key`、`阿里云 STS Token`、`火山引擎/金山云 AK`、`云厂商 AK/SK 字段`、`GitHub Token`、`GitLab Token`、`npm Token`、`Slack Token`/`Slack Webhook`、`Stripe Key`、`SendGrid Key`、`Mailgun Key`、`Twilio Key`、`Sentry DSN`/`Sentry Auth Token`、`Google API Key`/`Google OAuth Client Secret`、`OpenAI/Anthropic Key`、`HuggingFace Token`、`DigitalOcean Token`、`HashiCorp Vault Token`、`Mapbox Token`、`Telegram Bot Token`、`Azure 存储密钥`/`Azure SAS 签名`、`GCP 服务账号文件`、`FCM 服务端密钥`、`钉钉机器人`、`企业微信 Webhook`、`飞书/Lark Webhook`、`Discord Webhook`、`微信 AppSecret`/`微信 AppID`、`支付宝 AppID`、`腾讯地图 Key`、`SDK 凭据字段`、`Manifest meta-data 密钥`、`硬编码密码/密钥`（含 `client_secret`）、`JSON 凭据字段`、`驼峰命名密钥`、`XML 凭据资源`、`属性文件凭据`、`字符串内键值凭据`、`Basic 认证头`、`签名密钥`、`Bearer Token`、`JWT`。
+- **数据类**：`URL 内嵌凭据`/`HTTP URL 内嵌凭据`、`数据库连接串`、`私钥`/`加密/PGP 私钥`/`Base64 PKCS8/PKCS1 私钥`、`Firebase 地址`、`身份证号`（ISO 7064 校验位）、`银行卡号`（Luhn 校验，覆盖银联/Visa/Mastercard 含 2 系列/Amex/JCB/Discover）、`邮箱地址`、`护照号`（含新版 `E[A-Z]\d{7}`）、`IMEI`、`MAC 地址`、`中国手机号`。
 - **地址类**：`URL`、`云存储桶地址`、`内网地址`（RFC1918/回环/链路本地）、`IPv4`。
 
 降误报行为：密钥类规则会丢弃占位符（`YOUR_KEY`、`xxxxxxxx`、`changeme`、`${...}`、`<...>`、纯中文提示串）、字段名/日志标签/正则字面量/Java 表达式拼接串；`JWT` 必须首段能解出含 `alg` 的 JSON；`Bearer Token` 校验结构；`URL` 忽略 schema/规范/库文档主机（`schemas.android.com`、`w3.org`、`json-schema.org`、`github.com` 等）与图片/字体/媒体资源后缀；`IPv4` 不再报内网、回环、版本号（如 `1.2.3.4`）与运营商 WAP 网关（`10.0.0.172`）；`身份证`/`银行卡号` 校验数学校验位；`邮箱地址`/`微信 AppID` 按归一化值去重并忽略示例域名；测试手机号（如 `13800138000`）被忽略；同一归一化 URL/IP/手机号跨文件只保留首条。`example.com` 仍按真实发现上报，便于测试自定义规则。

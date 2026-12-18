@@ -32,6 +32,11 @@ EXTRA_RULES: List[Tuple[str, str, str, str]] = [
     ('GCP 服务账号文件', r'\x22type\x22\s*:\s*\x22service_account\x22', 'critical', 'Google Cloud 服务账号 JSON'),
     ('Azure SAS 签名', r'[?&]sv=\d{4}-\d{2}-\d{2}&[^\s\x22\x27]{0,300}?\bsig=[A-Za-z0-9%+/=]{30,}', 'high', 'Azure 共享访问签名 URL'),
     ('FCM 服务端密钥', r'\bAAAA[A-Za-z0-9_-]{7}:[A-Za-z0-9_-]{140}', 'critical', 'Firebase Cloud Messaging 旧版服务端密钥'),
+    ('DigitalOcean Token', r'\b(?:dop|doo|dor)_v1_[a-f0-9]{64}\b', 'high', 'DigitalOcean API Token'),
+    ('HashiCorp Vault Token', r'\bhv[bsr]\.[A-Za-z0-9_-]{24,}\b', 'high', 'HashiCorp Vault Token'),
+    ('Google OAuth Client Secret', r'\bGOCSPX-[A-Za-z0-9_-]{20,}\b', 'high', 'Google OAuth 客户端密钥'),
+    ('HuggingFace Token', r'\bhf_[A-Za-z0-9]{30,}\b', 'high', 'HuggingFace 访问令牌'),
+    ('Sentry Auth Token', r'\bsntry[su]_[A-Za-z0-9_=-]{40,}\b', 'high', 'Sentry 认证令牌'),
     ('OpenAI/Anthropic Key', r'\bsk-(?:ant-[A-Za-z0-9_-]{30,}|proj-[A-Za-z0-9_-]{30,}|[A-Za-z0-9]{32,})', 'critical', 'OpenAI 或 Anthropic API Key'),
     ('GitLab Token', r'\bglpat-[A-Za-z0-9_-]{20,}', 'high', 'GitLab Personal Access Token'),
     ('npm Token', r'\bnpm_[A-Za-z0-9]{36}\b', 'high', 'npm 访问令牌'),
@@ -77,6 +82,7 @@ EXTRA_RULES: List[Tuple[str, str, str, str]] = [
         'medium',
         'AndroidManifest meta-data 中的密钥或 ID',
     ),
+    ('腾讯地图 Key', r'\b[A-Z0-9]{5}(?:-[A-Z0-9]{5}){5}\b', 'medium', '腾讯地图 SDK/WebService Key'),
     # personal data
     (
         '邮箱地址',
@@ -85,10 +91,18 @@ EXTRA_RULES: List[Tuple[str, str, str, str]] = [
         'low',
         '硬编码邮箱地址',
     ),
-    ('银行卡号', r'(?<![0-9A-Za-z])(?:62\d{14,17}|4\d{15}|5[1-5]\d{14})(?![0-9A-Za-z])', 'medium', '银行卡号（通过 Luhn 校验）'),
+    (
+        '银行卡号',
+        r'(?<![0-9A-Za-z])(?:62\d{14,17}|4\d{12}(?:\d{3}){0,2}|5[1-5]\d{14}'
+        r'|2(?:2(?:2[1-9]|[3-9]\d)|[3-6]\d{2}|7(?:[01]\d|20))\d{12}'
+        r'|3[47]\d{13}|35(?:2[89]|[3-8]\d)\d{12,15}'
+        r'|(?:6011|64[4-9]\d|65\d{2})\d{12,15})(?![0-9A-Za-z])',
+        'medium',
+        '银行卡号（通过 Luhn 校验）',
+    ),
     (
         '护照号',
-        r'(?i)(?:passport|护照号?)\w{0,10}' + _Q + r'?\s*[:=：]\s*' + _Q + r'?([EGPSDH]\d{8})(?![0-9A-Za-z])',
+        r'(?i)(?:passport|护照号?)\w{0,10}' + _Q + r'?\s*[:=：]\s*' + _Q + r'?([EGPSDH]\d{8}|E[A-Z]\d{7})(?![0-9A-Za-z])',
         'medium',
         '护照号码',
     ),
