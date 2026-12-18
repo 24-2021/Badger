@@ -275,3 +275,11 @@ python3 main.py --cli --url http://192.168.1.50:8765/mcp --tool system_status --
 - 客户端若要求选择传输类型：`/mcp` = Streamable HTTP，`/sse` = SSE。
 - 端口被占用时换端口（GUI 会自动 8765–8795 递增），客户端 URL 同步修改。
 - Windows 首次监听非回环地址时，记得放行防火墙入站规则。
+
+
+## 6. 搭配 AAM 单 MCP 入口（可选）
+
+AAM（Android Agent Fast MCP）的 `badger` 网关可以把 Badger 的 68 个工具作为 1 个网关工具
+接在 AAM 的 7 个快速 UI 工具后面，适合“一个 MCP 入口同时要速度和 Badger 安全能力”的场景。
+支持 `--badger-mcp`（懒启动 stdio 子进程）或 `--badger-url`（连接 Badger GUI HTTP，共享会话状态）。
+详见 [aam-gateway.md](aam-gateway.md)。

@@ -673,6 +673,22 @@ UTF-8，不依赖 Windows 代码页或 `PYTHONIOENCODING`。工具覆盖客户�
 与服务端（端点清点、去鉴权/IDOR/CORS/方法/报错探测），可让 AI 在一条链路里完成
 「反编译 → 生成 Hook → 运行时抓包 → 服务端探测 → 联合报告」。
 
+### 搭配 AAM 快速 UI 网关（可选）
+
+如果希望 AI 客户端只配置**一个 MCP 入口**，同时保留 Badger 的 68 个安全工具，可以用
+[Android Agent Fast MCP (AAM)](https://github.com/0xAmoxicillin/Android-agent-fast-mcp)
+作为统一入口：AAM 负责毫秒级的 `device/ui/screen/app` 控制（7 个工具），并通过可选的
+`badger` 网关按需调用 Badger 的 68 个工具（`tools/list` 仍是 7+1 个工具，不把 68 个工具
+平铺进去）。支持懒启动 Badger stdio 子进程（`--badger-mcp`）或连接正在运行的 Badger GUI
+HTTP（`--badger-url`），并自动同步 AAM 选中的设备 serial。
+
+实测（MuMu Android 12，Badger v1.3.8）：初始化 13–33 ms（Badger 直连 727 ms）；
+`tools/list` 8 个/6.8 KB（Badger 68 个/43 KB）；网关透传净开销约 +0.2 ms；
+`apk_security_audit` 结果与直连逐字节一致；MuMu 上 UI 树/点击走 AAM 的 a11y 快路径
+（Badger 的 `ui_dump` 在无 `uiautomator` 的 MuMu 上不可用）。
+
+配置示例、网关动作与完整数据见 [docs/aam-gateway.md](docs/aam-gateway.md)。
+
 ### 选择 stdio 还是 HTTP/SSE
 
 | 场景 | 推荐传输 | 配置位置 | 行为 |
