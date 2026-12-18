@@ -250,6 +250,15 @@ def _useful_mac(value: str) -> bool:
     return text not in _FAKE_MACS and len(set(text.replace(":", ""))) > 2
 
 
+def _useful_tencent_map(value: str) -> bool:
+    groups = value.split("-")
+    if len(groups) != 6 or any(len(group) != 5 for group in groups):
+        return False
+    if any(set(group) == {"X"} for group in groups):
+        return False  # XXXXX-XXXXX-... placeholder
+    return len(set(value.replace("-", ""))) > 3
+
+
 def _valid_idcard(value: str) -> bool:
     """Check the ISO 7064 check digit so arbitrary 18-digit numbers are not reported."""
     text = value.strip().upper()
@@ -480,6 +489,8 @@ def _accepted_value(rule_name: str, match: "re.Match[str]") -> Optional[str]:
     if rule_name == "邮箱地址" and not _useful_email(value):
         return None
     if rule_name == "MAC 地址" and not _useful_mac(value):
+        return None
+    if rule_name == "腾讯地图 Key" and not _useful_tencent_map(value):
         return None
     if rule_name == "内网地址" and value in _CARRIER_GATEWAYS:
         return None
