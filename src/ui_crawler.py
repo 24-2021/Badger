@@ -489,6 +489,10 @@ def crawl_ui(
                 action["error"] = str(exc)
                 result["actions"].append(action)
                 result.setdefault("errors", []).append(f"点击失败: {exc}")
+                # Mark the node attempted and count the action even on failure;
+                # otherwise the next re-dump retries it forever.
+                attempted.setdefault(signature, set()).add(_key(item))
+                actions_done += 1
         # The next loop re-dumps; if Back left the app, the package guard relaunches/breaks.
     result["action_count"] = len(result["actions"])
     result["screen_count"] = len(result["screens"])

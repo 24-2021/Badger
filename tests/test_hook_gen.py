@@ -171,3 +171,41 @@ def test_session_decompile_summarizes_sources(tmp_path, monkeypatch):
     assert result["sources"] == os.path.join(str(out_dir), "sources")
     assert captured["files"] == [str(apk)]
     assert result["log_tail"] == ["fake jadx done"]
+
+
+def test_hook_scanner_handles_pathological_lines_quickly(tmp_path):
+    import time
+
+    worst = tmp_path / "Worst.java"
+    worst.write_text(
+        "package com.demo;\n"
+        + " " * 5000
+        + "\npublic class Worst {\n"
+        + "  public " * 20000
+        + "\n}\n",
+        encoding="utf-8",
+    )
+    start = time.monotonic()
+    hook_gen._scan_file(str(worst), ["crypto"], "", "")
+    assert time.monotonic() - start < 2.0
+
+
+def test_session_inject_script_resolves_generated_hook(tmp_path):
+    hook_dir = tmp_path / "hooks"
+    generated = hook_dir / "generated"
+    generated.mkdir(parents=True)
+    (generated / "gen_com.demo.app_crypto.js").write_text("Java.perform(function(){});", encoding="utf-8")
+    session = AutomationSession(hook_dir=str(hook_dir), analysis_dir=str(tmp_path / "analysis"))
+    loaded = []
+
+    class FakeFrida:
+        attached = True
+        loaded_scripts = ["generated/gen_com.demo.app_crypto.js"]
+
+        def load_script(self, name, source):
+            loaded.append((name, source))
+
+    session.frida = FakeFrida()
+    result = session.inject_script("gen_com.demo.app_crypto.js")
+    assert loaded and loaded[0][0] == "generated/gen_com.demo.app_crypto.js"
+    assert result["loaded"] == "generated/gen_com.demo.app_crypto.js"

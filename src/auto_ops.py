@@ -203,6 +203,8 @@ class AutoOps:
         apk_path = apk_path.strip()
         if not package and not apk_path:
             raise AutomationError("package 与 apk_path 至少提供一个")
+        if package and not valid_package(package):
+            raise AutomationError(f"包名不合法: {package}")
 
         errors: List[str] = []
         device = None
@@ -387,8 +389,11 @@ class AutoOps:
         if frida_error:
             errors.append(f"SSL 绕过注入失败: {frida_error}")
         # spawn mode already starts the app through Frida; attach mode was
-        # launched above. Calling am start on a spawned app can detach it.
-        if launch and mode_key != "attach" and (mode_key != "spawn" or not bypass_ssl):
+        # launched above. If spawn failed, launch normally so the capture window
+        # is not wasted on a closed app. Calling am start on a healthy spawned
+        # app can detach it, so keep skipping only in that case.
+        spawned = mode_key == "spawn" and bypass_ssl and not frida_error
+        if launch and mode_key != "attach" and not spawned:
             self.session.launch_app(package)
 
         time.sleep(max(0, min(int(wait_seconds or 0), _MAX_WAIT)))
@@ -484,7 +489,7 @@ class AutoOps:
     ) -> Dict[str, Any]:
         """Merge decompiled URLs/JS with captured HTTP traffic into a handoff."""
         package = str(package or "").strip()
-        if package and not valid_package(package) and not apk_path.strip():
+        if package and not valid_package(package):
             raise AutomationError(f"包名不合法: {package}")
         errors: List[str] = []
         analysis: Optional[Dict[str, Any]] = None

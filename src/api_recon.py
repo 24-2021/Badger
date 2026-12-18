@@ -797,7 +797,9 @@ def merge_inventory(
         key = f"{item.get('method', '')}|{host}|{template}"
         if key in seen:
             continue
-        match = by_path.get(f"{host}|{template}") or (by_path.get(f"|{template}") if host else None)
+        match = by_path.get(f"{host}|{template}")
+        if match is None and not host:
+            match = by_path.get(f"|{template}")
         if match is not None:
             match.setdefault("sources", [])
             if item.get("source") and item["source"] not in match["sources"] and len(match["sources"]) < 6:

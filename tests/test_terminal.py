@@ -26,6 +26,7 @@ ALT = int(Qt.KeyboardModifier.AltModifier.value)
     [
         (Qt.Key.Key_Return, "\r", 0, b"\r"),
         (Qt.Key.Key_Backspace, "", 0, b"\x7f"),
+        (Qt.Key.Key_Backspace, "", CTRL, b"\x08"),
         (Qt.Key.Key_Tab, "\t", 0, b"\t"),
         (Qt.Key.Key_Tab, "", SHIFT, b"\x1b[Z"),
         (Qt.Key.Key_Escape, "", 0, b"\x1b"),
@@ -186,7 +187,44 @@ def test_selection_text_across_history():
     view.resize(640, 360)
     view._sync_size()
     view.feed(b"first\r\nsecond")
-    view._selection = (0, 0)
-    view._selection_focus = (1, 5)
+    # Start from the current screen buffer: shrinking the screen may have
+    # pushed blank rows into history before the widget was shown.
+    start = len(view.screen.history)
+    view._selection = (start, 0)
+    view._selection_focus = (start + 1, 5)
     assert view.selection_text() == "first\nsecond"
     assert app is not None
+
+
+def test_saved_cursor_restore_is_clamped_after_resize():
+    screen = TerminalScreen(columns=30, lines=10)
+    screen.feed("\x1b[8;1H\x1b[?1048h")
+    screen.resize(4, 20)
+    screen.feed("\x1b[?1048l")
+    assert screen.cursor_y == 3
+    screen.feed("ok")
+    assert screen.display()[3].startswith("ok")
+    screen.feed("\x1b[S")  # must not raise IndexError on stale margins
+
+
+def test_insert_chars_clamps_absurd_count():
+    screen = TerminalScreen(columns=20, lines=4)
+    screen.feed("\x1b[999999999@")
+    assert len(screen.buffer[0]) == 20
+
+
+def test_resize_while_alt_screen_keeps_main_history_clean():
+    screen = TerminalScreen(columns=20, lines=6)
+    screen.feed("L1\r\nL2\r\nL3\r\nL4\r\nL5\r\nL6")
+    screen.feed("\x1b[?1049h")
+    screen.resize(4, 20)
+    screen.feed("\x1b[?1049l")
+    assert len(screen.history) == 0
+    assert screen.display()[0].startswith("L3")
+
+
+def test_combining_mark_attaches_to_last_cell_when_line_is_full():
+    screen = TerminalScreen(columns=10, lines=4)
+    screen.feed("1234567890\u0301")
+    assert screen.buffer[0][9].ch == "0\u0301"
+    assert screen.buffer[0][8].ch == "9"

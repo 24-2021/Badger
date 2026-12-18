@@ -180,3 +180,40 @@ def test_session_api_scan_requires_capture(tmp_path):
     session = _session(tmp_path)
     with pytest.raises(AutomationError):
         session.api_scan(host="api.example.com")
+
+
+def test_host_filter_uses_domain_boundaries_not_substrings():
+    from src.server_audit import host_matches
+
+    records = [
+        {"id": 1, "method": "GET", "url": "https://api.example.com/x", "status": 200, "req_headers": "", "req_body": ""},
+        {"id": 2, "method": "GET", "url": "https://notexample.com/x", "status": 200, "req_headers": "", "req_body": ""},
+        {"id": 3, "method": "GET", "url": "https://api.example.com.evil.net/x", "status": 200, "req_headers": "", "req_body": ""},
+        {"id": 4, "method": "GET", "url": "https://other.test/path/example.com", "status": 200, "req_headers": "", "req_body": ""},
+    ]
+    surface = build_surface(records, host="example.com")
+    assert {item["host"] for item in surface["endpoints"]} == {"api.example.com"}
+    assert host_matches("example.com", "https://api.example.com.evil.net/x") is False
+    assert host_matches("example.com", "https://other.test/example.com") is False
+    assert host_matches("b.example", "https://b.example.com/x") is True
+
+
+def test_api_scan_host_filter_uses_hostname(tmp_path, monkeypatch):
+    import src.automation as automation
+
+    session = _session(tmp_path)
+    for url in (
+        "https://api.example.com/x",
+        "https://notexample.com/x",
+        "https://api.example.com.evil.net/x",
+    ):
+        session.capture.add({"kind": "http", "source": "proxy", "method": "GET", "url": url, "status": 200})
+    seen = []
+
+    def fake_probe(_session, records, **kwargs):
+        seen.extend(str(item.get("url")) for item in records)
+        return {"ok": True, "findings": [], "requests": 0, "checks": []}
+
+    monkeypatch.setattr(automation, "probe_server", fake_probe)
+    session.api_scan(host="example.com")
+    assert seen == ["https://api.example.com/x"]

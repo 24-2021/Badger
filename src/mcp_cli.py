@@ -316,7 +316,10 @@ def _repl(client: Any, doctor, compact: bool) -> int:
             _print_tools(rest)
             continue
         if command == "doctor":
-            _dump(doctor(), compact)
+            try:
+                _dump(doctor(), compact)
+            except (OSError, UnicodeError, ValueError) as exc:
+                print(f"诊断失败: {exc}")
             continue
         if command == "json":
             value = rest.lower()
@@ -344,7 +347,12 @@ def _repl(client: Any, doctor, compact: bool) -> int:
             continue
         # Allow `badger> system_status` as a shorthand for `call system_status`.
         if command in {str(tool.get("name", "")) for tool in TOOLS}:
-            _invoke(client, command, _parse_arguments(rest), compact)
+            try:
+                arguments = _parse_arguments(rest)
+            except (OSError, UnicodeError, ValueError) as exc:
+                print(f"参数错误: {exc}")
+                continue
+            _invoke(client, command, arguments, compact)
             continue
         print(f"未知命令: {command}。输入 help 查看命令。")
     return 0
