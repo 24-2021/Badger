@@ -60,7 +60,7 @@ If you do not want to install Python/SDK, download directly:
 [Badger-v1.3.9-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.9/Badger-v1.3.9-win64.exe)
 
 ```text
-SHA256: bf8202352a415bc5a80bd229f50ff4363d1c90663fa8a4dc845b68fbfa87c431
+SHA256: d36d2383235ba5e1eae7c7e92323e2ea9aea2dd50360e95f81fb4f2fbc4425c7
 ```
 
 - Double-click to run; no Python required. On first launch it creates `hook_scripts/`, `platform-tools/`, `analysis/` and `gui_config.json` next to the exe, without overwriting existing hooks or configuration.
