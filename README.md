@@ -1576,7 +1576,9 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - `package` 在传入 `apk_path` 时也会校验，阻止 `../` 路径穿越；`analyze_apk`、`auto_reverse`、`api_recon` 等入口同步生效。
 - Hook 扫描正则移除重叠量词，超长空白/修饰符行不再灾难性回溯；已连接 Frida 时 `inject_script()` 通过 `find_hook()` 解析 `generated/gen_*.js`；`capture(launch=true)` 在 Frida spawn 失败后仍会启动应用。
 - UI 爬虫将失败点击标记为已尝试并计数，避免无限重试；`merge_inventory` 不再把静态端点并入其他主机的运行时端点；host 过滤按主机名边界匹配，`example.com` 不再误匹配 `notexample.com` 或 URL 路径文本。
-- CLI REPL 捕获非法简写 JSON 与诊断异常，不再退出；完整测试集 396 个用例，386 通过、10 跳过；版本统一为 `1.3.9`。
+- 合并 PR #5：内置敏感规则增至 71 条，新增腾讯地图 Key、DigitalOcean/Vault/Google OAuth/HuggingFace/Sentry 令牌，银行卡覆盖银联/Visa（13/16/19）/Mastercard 2 系列/Amex/JCB/Discover，护照支持新版 `E[A-Z]\d{7}`；补充规则边界与占位符回归校验。
+- 合并 PR #6：新增 AAM 单 MCP 网关接入文档（`docs/aam-gateway.md`），更新 `docs/mcp-config.md` 与 README。
+- CLI REPL 捕获非法简写 JSON 与诊断异常，不再退出；完整测试集 400 个用例，390 通过、10 跳过；版本统一为 `1.3.9`。
 
 </details>
 

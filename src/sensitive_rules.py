@@ -33,10 +33,10 @@ EXTRA_RULES: List[Tuple[str, str, str, str]] = [
     ('Azure SAS 签名', r'[?&]sv=\d{4}-\d{2}-\d{2}&[^\s\x22\x27]{0,300}?\bsig=[A-Za-z0-9%+/=]{30,}', 'high', 'Azure 共享访问签名 URL'),
     ('FCM 服务端密钥', r'\bAAAA[A-Za-z0-9_-]{7}:[A-Za-z0-9_-]{140}', 'critical', 'Firebase Cloud Messaging 旧版服务端密钥'),
     ('DigitalOcean Token', r'\b(?:dop|doo|dor)_v1_[a-f0-9]{64}\b', 'high', 'DigitalOcean API Token'),
-    ('HashiCorp Vault Token', r'\bhv[bsr]\.[A-Za-z0-9_-]{24,}\b', 'high', 'HashiCorp Vault Token'),
-    ('Google OAuth Client Secret', r'\bGOCSPX-[A-Za-z0-9_-]{20,}\b', 'high', 'Google OAuth 客户端密钥'),
+    ('HashiCorp Vault Token', r'\bhv[bsr]\.[A-Za-z0-9_-]{24,}(?![A-Za-z0-9_-])', 'high', 'HashiCorp Vault Token'),
+    ('Google OAuth Client Secret', r'\bGOCSPX-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])', 'high', 'Google OAuth 客户端密钥'),
     ('HuggingFace Token', r'\bhf_[A-Za-z0-9]{30,}\b', 'high', 'HuggingFace 访问令牌'),
-    ('Sentry Auth Token', r'\bsntry[su]_[A-Za-z0-9_=-]{40,}\b', 'high', 'Sentry 认证令牌'),
+    ('Sentry Auth Token', r'\bsntry[su]_[A-Za-z0-9_=-]{40,}(?![A-Za-z0-9_=-])', 'high', 'Sentry 认证令牌'),
     ('OpenAI/Anthropic Key', r'\bsk-(?:ant-[A-Za-z0-9_-]{30,}|proj-[A-Za-z0-9_-]{30,}|[A-Za-z0-9]{32,})', 'critical', 'OpenAI 或 Anthropic API Key'),
     ('GitLab Token', r'\bglpat-[A-Za-z0-9_-]{20,}', 'high', 'GitLab Personal Access Token'),
     ('npm Token', r'\bnpm_[A-Za-z0-9]{36}\b', 'high', 'npm 访问令牌'),
@@ -82,7 +82,7 @@ EXTRA_RULES: List[Tuple[str, str, str, str]] = [
         'medium',
         'AndroidManifest meta-data 中的密钥或 ID',
     ),
-    ('腾讯地图 Key', r'\b[A-Z0-9]{5}(?:-[A-Z0-9]{5}){5}\b', 'medium', '腾讯地图 SDK/WebService Key'),
+    ('腾讯地图 Key', r'(?<![A-Za-z0-9-])[A-Z0-9]{5}(?:-[A-Z0-9]{5}){5}(?![A-Za-z0-9-])', 'medium', '腾讯地图 SDK/WebService Key'),
     # personal data
     (
         '邮箱地址',

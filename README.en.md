@@ -1177,19 +1177,19 @@ Create `patterns.json` in the project root:
 
 The key is the rule name, `regex` is a Python regular expression, and `severity` can be critical/high/medium/low/info.
 
-Built-in rules fall into three categories (65 rules in total):
+Built-in rules fall into three categories (71 rules in total):
 
 - **Credentials**: `Alibaba Cloud AccessKey`/`Tencent Cloud SecretId`/`AWS AccessKey`/`AWS Secret Key`, `AWS temporary credential Key`,
   `Alibaba Cloud STS Token`, `Volcengine/Kingsoft Cloud AK`, `cloud vendor AK/SK fields`, `GitHub Token`, `GitLab Token`, `npm Token`,
-  `Slack Token`/`Slack Webhook`, `Stripe Key`, `SendGrid Key`, `Mailgun Key`, `Twilio Key`, `Sentry DSN`, `Google API Key`,
-  `OpenAI/Anthropic Key`, `Mapbox Token`, `Telegram Bot Token`, `Azure Storage Key`/`Azure SAS signature`, `GCP service account file`,
+  `Slack Token`/`Slack Webhook`, `Stripe Key`, `SendGrid Key`, `Mailgun Key`, `Twilio Key`, `Sentry DSN`/`Sentry Auth Token`, `Google API Key`/`Google OAuth Client Secret`,
+  `OpenAI/Anthropic Key`, `HuggingFace Token`, `DigitalOcean Token`, `HashiCorp Vault Token`, `Mapbox Token`, `Telegram Bot Token`, `Azure Storage Key`/`Azure SAS signature`, `GCP service account file`,
   `FCM server key`, `DingTalk bot`, `WeCom Webhook`, `Feishu/Lark Webhook`, `Discord Webhook`, `WeChat AppSecret`/`WeChat AppID`,
   `Alipay AppID`, `SDK credential fields`, `Manifest meta-data key`, `hardcoded password/secret` (including `client_secret`),
   `JSON credential fields`, `camelCase key`, `XML credential resource`, `properties file credentials`, `key-value credentials in strings`,
   `Basic auth header`, `signing key`, `Bearer Token`, `JWT`.
 - **Data**: `credentials embedded in URL`/`credentials embedded in HTTP URL`, `database connection string`, `private key`/`encrypted/PGP private key`/
-  `Base64 PKCS8/PKCS1 private key`, `Firebase URL`, `ID card number` (ISO 7064 check digit), `bank card number` (Luhn check), `email address`,
-  `passport number`, `IMEI`, `MAC address`, `Chinese mobile number`.
+  `Base64 PKCS8/PKCS1 private key`, `Firebase URL`, `ID card number` (ISO 7064 check digit), `bank card number` (Luhn check; UnionPay/Visa/Mastercard incl. 2-series/Amex/JCB/Discover), `email address`,
+  `passport number` (including new `E[A-Z]\d{7}`), `IMEI`, `MAC address`, `Chinese mobile number`.
 - **Addresses**: `URL`, `cloud storage bucket URL`, `intranet address` (RFC1918/loopback/link-local), `IPv4`.
 
 False-positive reduction: credential rules discard placeholders (`YOUR_KEY`, `xxxxxxxx`, `changeme`, `${...}`, `<...>`, purely descriptive Chinese strings),
@@ -1350,7 +1350,9 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - `package` is validated even when `apk_path` is supplied, blocking `../` path traversal across `analyze_apk`, `auto_reverse`, `api_recon`, and related entry points.
 - Hook-scanning regexes drop overlapping quantifiers, removing catastrophic backtracking on long whitespace/modifier lines; `inject_script()` resolves `generated/gen_*.js` through `find_hook()` when Frida is already attached; `capture(launch=true)` still launches the app if Frida spawn fails.
 - The UI crawler marks failed taps as attempted and counts them instead of retrying forever; `merge_inventory` no longer merges a static endpoint into another host's runtime endpoint; host filters match on hostname boundaries, so `example.com` no longer matches `notexample.com` or URL path text.
-- The CLI REPL catches malformed shorthand JSON and doctor failures instead of exiting; the full suite has 396 tests, 386 passed and 10 skipped; version unified as `1.3.9`.
+- Merged PR #5: built-in sensitive rules increase to 71, adding Tencent Map Key, DigitalOcean/Vault/Google OAuth/HuggingFace/Sentry tokens; bank cards now cover UnionPay/Visa (13/16/19)/Mastercard 2-series/Amex/JCB/Discover; passports accept the new `E[A-Z]\d{7}` format; added regression checks for rule boundaries and placeholders.
+- Merged PR #6: added AAM single-MCP-gateway documentation (`docs/aam-gateway.md`) and updated `docs/mcp-config.md` and README.
+- The CLI REPL catches malformed shorthand JSON and doctor failures instead of exiting; the full suite has 400 tests, 390 passed and 10 skipped; version unified as `1.3.9`.
 
 </details>
 

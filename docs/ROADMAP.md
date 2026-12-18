@@ -11,7 +11,7 @@
 | 工具面 | 68 个 MCP 工具；ADB、Frida、HTTP 抓包、APK/jadx、UI 自动化、服务端探测 |
 | GUI | 9 个页面，中/英/俄三语 |
 | 代码 | `src/` 下 32 个 Python 模块，约 24,100 行 |
-| 测试 | 396 个测试，46 个测试文件 |
+| 测试 | 400 个测试，47 个测试文件 |
 | 抓包 | HTTP/1.1 MITM；内存最多 5,000 条记录；HAR/JSON 导出 |
 | 报告 | Markdown + JSON |
 | 动态加密 | Frida crypto 事件与代理 Body 字节级关联，自动解密/改包/重加密；Java `crypto_trace.js` 为主，实验性 native AES/EVP tracer 需手工加载 |
@@ -359,7 +359,7 @@
 **现状**
 
 - 没有 `.github/workflows`；没有 ruff/mypy/bandit/pip-audit 配置；没有多平台 CI。
-- 396 个测试主要靠本地跑；没有真实 APK 语料、性能基准、发布签名校验。
+- 400 个测试主要靠本地跑；没有真实 APK 语料、性能基准、发布签名校验。
 - PyInstaller 构建存在，但缺少可复现构建与签名说明。
 
 **建议**

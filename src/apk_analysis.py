@@ -254,8 +254,10 @@ def _useful_tencent_map(value: str) -> bool:
     groups = value.split("-")
     if len(groups) != 6 or any(len(group) != 5 for group in groups):
         return False
-    if any(set(group) == {"X"} for group in groups):
-        return False  # XXXXX-XXXXX-... placeholder
+    if any(len(set(group)) == 1 for group in groups):
+        return False  # XXXXX / 00000 / AAAAA placeholder groups
+    if len(set(groups)) < 2:
+        return False  # repeated placeholder group
     return len(set(value.replace("-", ""))) > 3
 
 
