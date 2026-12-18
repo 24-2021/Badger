@@ -85,10 +85,10 @@ flowchart TD
 
 不想安装 Python/SDK 时，直接下载：
 
-[Badger-v1.3.8-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.8/Badger-v1.3.8-win64.exe)
+[Badger-v1.3.9-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.9/Badger-v1.3.9-win64.exe)
 
 ```text
-SHA256: 0924144cd98f23b71ba87ca49ab95101221f74e912f0c9d9e98c89300b0d8661
+SHA256: bf8202352a415bc5a80bd229f50ff4363d1c90663fa8a4dc845b68fbfa87c431
 ```
 
 - 双击运行，无需 Python。首次启动会在 exe 同目录生成 `hook_scripts/`、`platform-tools/`、`analysis/` 与 `gui_config.json`；不会覆盖已有 Hook 或配置。
@@ -700,7 +700,7 @@ start_mcp.bat --version
 预期输出：
 
 ```text
-Badger MCP 1.3.8
+Badger MCP 1.3.9
 ```
 
 再确认 Frida 绑定可用：
@@ -907,7 +907,7 @@ curl -s http://127.0.0.1:8765/health
 预期返回（字段顺序可能不同）：
 
 ```json
-{"ok":true,"server":"Badger","version":"1.3.8","protocol":"2024-11-05","transport":"http","tools":68}
+{"ok":true,"server":"Badger","version":"1.3.9","protocol":"2024-11-05","transport":"http","tools":68}
 ```
 
 手工验证 `initialize`、`tools/list` 和 `system_status`（Git Bash / WSL / macOS / Linux）：
@@ -991,7 +991,7 @@ MCP 的活动记录在**左侧「MCP 日志」模块**（「运行日志」之�
 
 ### 配置后的验证清单
 
-1. 在终端运行 GUI 复制的「启动命令」并在末尾加 `--version`，应输出 `Badger MCP 1.3.8`。
+1. 在终端运行 GUI 复制的「启动命令」并在末尾加 `--version`，应输出 `Badger MCP 1.3.9`。
 2. GUI 点「MCP 自检」，应提示 `自检通过 · 68 个工具`，协议为 `2024-11-05`。
 3. HTTP 模式访问 `/health`，`tools` 必须是 `68`，`transport` 是 `http`。
 4. 客户端里调用 `system_status`，确认 `adb_online`、`frida_version`、`devices` 与
@@ -1013,7 +1013,7 @@ MCP 的活动记录在**左侧「MCP 日志」模块**（「运行日志」之�
 | HTTP 404 | 路径写成 `/`、`/api` 或 SSE/Streamable 混用 | POST 用 `/mcp`；SSE 用 `/sse` 或 `GET /mcp` |
 | HTTP 403 `origin not allowed` | 客户端带了非回环 `Origin`（CORS 仍只允许本机来源）；或未勾选局域网访问却从其他机器连接 | 非浏览器 MCP 客户端通常不发 `Origin`；LAN 访问先在 GUI 勾选「允许局域网访问（0.0.0.0）」并用本机 IP，浏览器跨机访问仍会被拒绝 |
 | 中文乱码 | 旧终端代码页或客户端未按 UTF-8 解码 | 设置 `PYTHONIOENCODING=utf-8`；Windows 终端可 `chcp 65001`；服务端固定 UTF-8 |
-| `tools/list` 只有旧工具 | 客户端缓存/旧进程仍在运行 | 结束旧 MCP 进程，重启客户端；确认版本 `1.3.8` |
+| `tools/list` 只有旧工具 | 客户端缓存/旧进程仍在运行 | 结束旧 MCP 进程，重启客户端；确认版本 `1.3.9` |
 | `adb devices` 为空 | MCP 进程找不到项目 adb，或设备未授权 | 配置 `--adb` 绝对路径；先在 GUI 里确认设备在线 |
 | `frida-server` 未运行 | 设备无 root、未部署或被杀 | GUI 点「推送并启动 frida-server」；模拟器 `adb root`，真机 `su` |
 | `apk_analyze` 超时 | jadx 大 APK 耗时超过客户端默认超时 | 改用 GUI 分析，或提高客户端工具超时；先「仅拉取 APK」再分析 |
@@ -1551,6 +1551,18 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - [24-2021/24adbspy](https://github.com/24-2021/24adbspy)：ADB 调试与设备交互参考项目。
 
 ## 更新记录
+
+<details>
+<summary>v1.3.9</summary>
+
+- 合并 PR #4 安全与稳定性修复：ADBSpy 折叠前导 `//` 后再校验受保护路径；token 改为字节比较，非 ASCII 输入不再触发 `TypeError`；下载文件名移除 CR/LF 与控制字符，非 ASCII 名称通过 `filename*` 输出；非法 `Origin` 端口不再抛错；下载/查看输出限制 64 MiB，超限时终止 adb。
+- 终端修复：`CSI ?1048l` 恢复光标与滚动区域时钳制越界值；`CSI Ps @` 限制插入字符数；备用屏幕调整大小时不把主屏内容推入回滚；整行组合字符附加到末尾单元格；Ctrl+Backspace 发送 `0x08`。
+- `package` 在传入 `apk_path` 时也会校验，阻止 `../` 路径穿越；`analyze_apk`、`auto_reverse`、`api_recon` 等入口同步生效。
+- Hook 扫描正则移除重叠量词，超长空白/修饰符行不再灾难性回溯；已连接 Frida 时 `inject_script()` 通过 `find_hook()` 解析 `generated/gen_*.js`；`capture(launch=true)` 在 Frida spawn 失败后仍会启动应用。
+- UI 爬虫将失败点击标记为已尝试并计数，避免无限重试；`merge_inventory` 不再把静态端点并入其他主机的运行时端点；host 过滤按主机名边界匹配，`example.com` 不再误匹配 `notexample.com` 或 URL 路径文本。
+- CLI REPL 捕获非法简写 JSON 与诊断异常，不再退出；完整测试集 396 个用例，386 通过、10 跳过；版本统一为 `1.3.9`。
+
+</details>
 
 <details>
 <summary>v1.3.8</summary>

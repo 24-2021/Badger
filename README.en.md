@@ -57,10 +57,10 @@ The functionality is rewritten for Android: ADB device/app management, Frida ses
 
 If you do not want to install Python/SDK, download directly:
 
-[Badger-v1.3.8-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.8/Badger-v1.3.8-win64.exe)
+[Badger-v1.3.9-win64.exe](https://github.com/24-2021/Badger/releases/download/v1.3.9/Badger-v1.3.9-win64.exe)
 
 ```text
-SHA256: 0924144cd98f23b71ba87ca49ab95101221f74e912f0c9d9e98c89300b0d8661
+SHA256: bf8202352a415bc5a80bd229f50ff4363d1c90663fa8a4dc845b68fbfa87c431
 ```
 
 - Double-click to run; no Python required. On first launch it creates `hook_scripts/`, `platform-tools/`, `analysis/` and `gui_config.json` next to the exe, without overwriting existing hooks or configuration.
@@ -674,7 +674,7 @@ start_mcp.bat --version
 Expected output:
 
 ```text
-Badger MCP 1.3.8
+Badger MCP 1.3.9
 ```
 
 Then confirm the Frida binding is usable:
@@ -873,7 +873,7 @@ curl -s http://127.0.0.1:8765/health
 Expected response (field order may differ):
 
 ```json
-{"ok":true,"server":"Badger","version":"1.3.8","protocol":"2024-11-05","transport":"http","tools":68}
+{"ok":true,"server":"Badger","version":"1.3.9","protocol":"2024-11-05","transport":"http","tools":68}
 ```
 
 Manually verify `initialize`, `tools/list` and `system_status` (Git Bash / WSL / macOS / Linux):
@@ -933,7 +933,7 @@ HTTP subprocess's stderr at `analysis/mcp_server.log`. The bottom of the page sh
 
 ### Post-configuration verification checklist
 
-1. Run the GUI-copied "start command" in a terminal with `--version` appended; it should print `Badger MCP 1.3.8`.
+1. Run the GUI-copied "start command" in a terminal with `--version` appended; it should print `Badger MCP 1.3.9`.
 2. Click "MCP self-check" in the GUI; it should report `Self-check passed · 68 tools` with protocol `2024-11-05`.
 3. In HTTP mode, visit `/health`; `tools` must be `68` and `transport` must be `http`.
 4. Call `system_status` from the client and confirm that `adb_online`, `frida_version`, `devices` and `adb_error` match expectations.
@@ -954,7 +954,7 @@ HTTP subprocess's stderr at `analysis/mcp_server.log`. The bottom of the page sh
 | HTTP 404 | Path written as `/`, `/api`, or SSE/Streamable mixed up | POST to `/mcp`; use `/sse` or `GET /mcp` for SSE |
 | HTTP 403 `origin not allowed` | Client sends a non-loopback `Origin` (CORS still allows local origins only), or LAN access without opt-in | Non-browser MCP clients usually send no `Origin`; for LAN, tick "Allow LAN access (0.0.0.0)" and use the host IP; cross-machine browser access is still rejected |
 | Garbled CJK text | Old terminal code page or client not decoding UTF-8 | Set `PYTHONIOENCODING=utf-8`; on Windows run `chcp 65001`; the server fixes UTF-8 |
-| `tools/list` shows only old tools | Client cache or old process still running | Kill the old MCP process, restart the client; confirm version `1.3.8` |
+| `tools/list` shows only old tools | Client cache or old process still running | Kill the old MCP process, restart the client; confirm version `1.3.9` |
 | `adb devices` is empty | MCP process cannot find the project adb, or the device is unauthorized | Configure an absolute `--adb` path; confirm the device is online in the GUI first |
 | `frida-server` not running | Device has no root, was not deployed, or the process was killed | Click "Push and start frida-server" in the GUI; `adb root` on emulators, `su` on physical devices |
 | `apk_analyze` times out | jadx takes longer than the client's default timeout on a large APK | Analyze in the GUI, or raise the client tool timeout; "Pull APK only" first, then analyze |
@@ -1341,6 +1341,18 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 - [24-2021/24adbspy](https://github.com/24-2021/24adbspy): ADB debugging and device interaction reference project.
 
 ## Changelog
+
+<details>
+<summary>v1.3.9</summary>
+
+- Merged PR #4 security and stability fixes: ADBSpy collapses leading `//` before the protected-path check; tokens are compared as bytes so non-ASCII input cannot raise `TypeError`; download filenames strip CR/LF and control characters and emit non-ASCII names via `filename*`; invalid `Origin` ports no longer raise; download/view output is capped at 64 MiB and adb is terminated when exceeded.
+- Terminal fixes: clamp `CSI ?1048l` cursor/margin restore values; cap `CSI Ps @` insert counts; keep main-screen rows out of scrollback when resizing the alternate screen; attach combining marks on a full line to the last cell; send `0x08` for Ctrl+Backspace.
+- `package` is validated even when `apk_path` is supplied, blocking `../` path traversal across `analyze_apk`, `auto_reverse`, `api_recon`, and related entry points.
+- Hook-scanning regexes drop overlapping quantifiers, removing catastrophic backtracking on long whitespace/modifier lines; `inject_script()` resolves `generated/gen_*.js` through `find_hook()` when Frida is already attached; `capture(launch=true)` still launches the app if Frida spawn fails.
+- The UI crawler marks failed taps as attempted and counts them instead of retrying forever; `merge_inventory` no longer merges a static endpoint into another host's runtime endpoint; host filters match on hostname boundaries, so `example.com` no longer matches `notexample.com` or URL path text.
+- The CLI REPL catches malformed shorthand JSON and doctor failures instead of exiting; the full suite has 396 tests, 386 passed and 10 skipped; version unified as `1.3.9`.
+
+</details>
 
 <details>
 <summary>v1.3.8</summary>
