@@ -208,7 +208,9 @@ class TerminalScreen:
                 elif len(row) < columns:
                     row.extend([BLANK] * (columns - len(row)))
 
-        adjust(self._main_buffer, True)
+        # While the alternate screen is active the main buffer is hidden; do not
+        # push its lines into scrollback just because the window shrank.
+        adjust(self._main_buffer, self._alt_buffer is None)
         if self._alt_buffer is not None:
             adjust(self._alt_buffer, False)
         if removed:
@@ -307,7 +309,7 @@ class TerminalScreen:
         if width == 0:
             # Combining marks attach to the previous printable cell.
             y = self.cursor_y
-            for x in range(min(self.cursor_x, self.columns - 1) - 1, -1, -1):
+            for x in range(min(self.cursor_x, self.columns) - 1, -1, -1):
                 if self._buffer[y][x].ch:
                     self._buffer[y][x] = replace(
                         self._buffer[y][x], ch=self._buffer[y][x].ch + char
@@ -379,6 +381,7 @@ class TerminalScreen:
     def _insert_chars(self, count: int) -> None:
         row = self._buffer[self.cursor_y]
         x = min(self.cursor_x, self.columns)
+        count = max(0, min(count, self.columns - x))
         row[x:x] = [BLANK] * count
         del row[self.columns:]
         self._wrap_pending = False
@@ -649,9 +652,12 @@ class TerminalScreen:
                             )
                         elif self._saved_cursor:
                             x, y, attrs, top, bottom = self._saved_cursor
-                            self.cursor_x, self.cursor_y = x, y
+                            self.cursor_x = _clamp(x, 0, self.columns - 1)
+                            self.cursor_y = _clamp(y, 0, self.lines - 1)
                             self.attrs = attrs
-                            self.scroll_top, self.scroll_bottom = top, bottom
+                            self.scroll_top = _clamp(top, 0, self.lines - 1)
+                            self.scroll_bottom = _clamp(bottom, self.scroll_top, self.lines - 1)
+                            self._wrap_pending = False
                 elif value == 4:
                     self.insert_mode = enabled
                 elif value == 20:
@@ -888,7 +894,7 @@ def key_to_bytes(
     if key in (int(Qt.Key.Key_Return), int(Qt.Key.Key_Enter)):
         return b"\r"
     if key == int(Qt.Key.Key_Backspace):
-        return b"\x7f"
+        return b"\x08" if ctrl else b"\x7f"
     if key == int(Qt.Key.Key_Tab):
         return b"\x1b[Z" if shift else b"\t"
     if key == int(Qt.Key.Key_Escape):
@@ -911,7 +917,6 @@ def key_to_bytes(
             int(Qt.Key.Key_AsciiCircum): 30,
             int(Qt.Key.Key_Underscore): 31,
             int(Qt.Key.Key_Question): 127,
-            int(Qt.Key.Key_Backspace): 8,
         }
         if key in ctrl_codes:
             return bytes([ctrl_codes[key]])

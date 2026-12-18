@@ -47,6 +47,7 @@ _MAX_JSON = 1024 * 1024
 _MAX_EDIT = 2 * 1024 * 1024
 _MAX_EDIT_JSON = _MAX_EDIT * 2 + 64 * 1024
 _MAX_UPLOAD = 128 * 1024 * 1024
+_MAX_DOWNLOAD = 64 * 1024 * 1024
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _PROTECTED_PATHS = {"/", "/system", "/data"}
 
@@ -74,6 +75,10 @@ def remote_path(value: str, protect: bool = True) -> str:
     if not path.startswith("/") or "\x00" in path:
         raise AdbSpyError("路径必须是 Android 绝对路径")
     path = posixpath.normpath(path)
+    # POSIX keeps a leading double slash (``//`` / ``//data``); collapse it so
+    # the protected-path check cannot be bypassed with extra slashes.
+    if path.startswith("//"):
+        path = "/" + path.lstrip("/")
     if protect and path in _PROTECTED_PATHS:
         raise AdbSpyError(f"拒绝操作受保护路径 {path}")
     return path
@@ -265,7 +270,16 @@ class AdbSpyServer:
     # -- request helpers -------------------------------------------------
 
     def token_ok(self, supplied: str) -> bool:
-        return bool(supplied) and hmac.compare_digest(str(supplied), self._token)
+        if not supplied:
+            return False
+        # compare_digest(str, str) raises TypeError for non-ASCII input, which
+        # can be triggered by percent-decoded query/cookie bytes; compare bytes.
+        try:
+            left = str(supplied).encode("utf-8")
+            right = str(self._token).encode("utf-8")
+        except (UnicodeEncodeError, AttributeError):
+            return False
+        return hmac.compare_digest(left, right)
 
     def run(self, args: List[str], timeout: float = 60.0) -> Tuple[int, str, str]:
         if self._runner is not None:
@@ -285,28 +299,66 @@ class AdbSpyServer:
             raise AdbSpyError(f"adb 命令超时（{timeout:.0f}s）") from exc
         return proc.returncode, _decode(proc.stdout), _decode(proc.stderr)
 
-    def binary(self, args: List[str], timeout: float = 120.0) -> bytes:
+    def binary(self, args: List[str], timeout: float = 120.0, limit: int = _MAX_DOWNLOAD) -> bytes:
         if self._runner is not None:
             code, out, err = self._runner(args, timeout)
             if code != 0:
                 raise AdbSpyError(err.strip() or out.strip() or f"adb 退出码 {code}")
-            return out.encode("utf-8", errors="replace")
+            data = out.encode("utf-8", errors="replace")
+            if len(data) > limit:
+                raise AdbSpyError(_too_large_message(limit))
+            return data
         cmd = [self.adb_path] + args
         try:
-            proc = subprocess.run(
+            proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                timeout=timeout,
                 creationflags=_CREATE_NO_WINDOW,
             )
         except FileNotFoundError as exc:
             raise AdbSpyError(f"找不到 adb: {self.adb_path}") from exc
-        except subprocess.TimeoutExpired as exc:
-            raise AdbSpyError(f"adb 命令超时（{timeout:.0f}s）") from exc
+        chunks: List[bytes] = []
+        state = {"total": 0, "too_large": False}
+
+        def drain() -> None:
+            assert proc.stdout is not None
+            while True:
+                chunk = proc.stdout.read(65536)
+                if not chunk:
+                    break
+                state["total"] += len(chunk)
+                if state["total"] > limit:
+                    state["too_large"] = True
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                    break
+                chunks.append(chunk)
+
+        reader = threading.Thread(target=drain, daemon=True)
+        reader.start()
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            raise AdbSpyError(f"adb 命令超时（{timeout:.0f}s）")
+        finally:
+            pass
+        reader.join(timeout=5)
+        if state["too_large"]:
+            raise AdbSpyError(_too_large_message(limit))
+        err_text = ""
+        if proc.stderr is not None:
+            try:
+                err_text = _decode(proc.stderr.read() or b"")
+            except OSError:
+                err_text = ""
         if proc.returncode != 0:
-            raise AdbSpyError(_decode(proc.stderr).strip() or f"adb 退出码 {proc.returncode}")
-        return proc.stdout
+            raise AdbSpyError(err_text.strip() or f"adb 退出码 {proc.returncode}")
+        return b"".join(chunks)
 
     def read_text(self, serial: str, remote: str) -> str:
         size_out = self.ok_shell(
@@ -619,11 +671,11 @@ class _AdbSpyHandler(BaseHTTPRequestHandler):
         if path == "/api/download":
             remote = remote_path(self._query(query, "path"))
             data = app.binary(["-s", serial, "exec-out", "cat", remote])
-            name = os.path.basename(remote).replace('"', "") or "download.bin"
+            name = _download_filename(remote)
             self._send_bytes(
                 data,
                 "application/octet-stream",
-                extra={"Content-Disposition": f'attachment; filename="{name}"'},
+                extra={"Content-Disposition": _content_disposition(name)},
             )
             return
         if path == "/api/file":
@@ -964,6 +1016,25 @@ class _AdbSpyHandler(BaseHTTPRequestHandler):
         return serial
 
 
+def _too_large_message(limit: int) -> str:
+    return f"文件超过 {limit // 1024 // 1024} MiB，已阻止读取/下载"
+
+
+def _download_filename(remote: str) -> str:
+    name = os.path.basename(remote) or "download.bin"
+    name = re.sub(r"[\x00-\x1f\x7f]", "", name).strip()
+    if not name or name in (".", ".."):
+        name = "download.bin"
+    return name
+
+
+def _content_disposition(name: str) -> str:
+    ascii_name = "".join(
+        ch if 32 <= ord(ch) < 127 and ch not in '"\\' else "_" for ch in name
+    ).strip("_") or "download.bin"
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{urllib.parse.quote(name, safe='')}"
+
+
 def _view_type(path: str) -> str:
     ext = os.path.splitext(path)[1].lower()
     return {
@@ -982,11 +1053,13 @@ def _view_type(path: str) -> str:
 def _origin_ok(origin: str, port: int) -> bool:
     try:
         parsed = urllib.parse.urlsplit(origin)
+        hostname = parsed.hostname
+        # ``parsed.port`` raises ValueError for invalid/out-of-range ports.
+        effective = parsed.port or (443 if parsed.scheme == "https" else 80)
     except ValueError:
         return False
     if parsed.scheme not in ("http", "https"):
         return False
-    if parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+    if hostname not in ("127.0.0.1", "localhost", "::1"):
         return False
-    effective = parsed.port or (443 if parsed.scheme == "https" else 80)
     return effective == port

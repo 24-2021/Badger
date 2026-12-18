@@ -47,9 +47,14 @@ from .emulator import (
     wait_for_boot,
 )
 from .frida_manager import FridaError, FridaManager
-from .hook_catalog import HookInfo, discover_hooks, read_script
+from .hook_catalog import HookInfo, discover_hooks, find_hook, read_script
 from .hook_gen import generate as generate_hook_scripts
-from .server_audit import build_surface, probe as probe_server, save_findings as save_server_findings
+from .server_audit import (
+    build_surface,
+    host_matches,
+    probe as probe_server,
+    save_findings as save_server_findings,
+)
 
 BASE_DIR = APP_DIR
 HOOK_DIR = os.path.join(BASE_DIR, "hook_scripts")
@@ -1335,8 +1340,7 @@ class AutomationSession:
         if wanted_ids:
             records = [item for item in records if int(item.get("id", 0) or 0) in wanted_ids]
         if host.strip():
-            needle = host.strip().lower()
-            records = [item for item in records if needle in str(item.get("url", "")).lower()]
+            records = [item for item in records if host_matches(host, str(item.get("url", "")))]
         if not records:
             raise AutomationError("没有匹配的捕获记录；先用 traffic_search / proxy_start / http_send 产生流量")
         package_name = package.strip()
@@ -1697,7 +1701,7 @@ class AutomationSession:
             script_source = source
             script_name = name or "inline.js"
         else:
-            hook = self._hook_map().get(os.path.basename(name))
+            hook = find_hook(self.hook_dir, name)
             if hook is None:
                 raise AutomationError(f"脚本不存在: {name}")
             script_source = read_script(hook.path)
@@ -1797,6 +1801,9 @@ class AutomationSession:
         jadx_path: str = "",
         top: int = 40,
     ) -> Dict[str, object]:
+        package = str(package or "").strip()
+        if package and not valid_package(package):
+            raise AutomationError(f"包名不合法: {package}")
         files: List[str] = []
         if apk_path:
             target = os.path.abspath(os.path.expanduser(apk_path))

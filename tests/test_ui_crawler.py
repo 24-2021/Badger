@@ -148,3 +148,26 @@ def test_crawl_allow_destructive_is_opt_in():
     # "删除" is now eligible, though the bounded run may choose other nodes first.
     assert result["ok"] is True
     assert not any(item["text"] == "删除" for item in result["skipped"])
+
+
+class FailingTapUI(FakeUI):
+    def ui_tap(self, x, y):
+        self.calls.append(("tap_fail", x, y, self.screen))
+        raise RuntimeError("tap failed")
+
+
+def test_crawl_respects_max_actions_when_taps_fail():
+    session = FailingTapUI()
+    result = crawl_ui(
+        session,
+        "com.demo.app",
+        max_actions=5,
+        settle_seconds=0,
+        max_scrolls=0,
+        max_screens=3,
+        max_actions_per_screen=4,
+    )
+    assert result["ok"] is True
+    assert 1 <= result["action_count"] <= 5
+    assert len(result["actions"]) == result["action_count"]
+    assert result["errors"]

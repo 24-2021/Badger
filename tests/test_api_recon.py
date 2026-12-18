@@ -246,3 +246,46 @@ def test_save_artifacts_writes_recon_brief_and_js(tmp_path):
     assert saved["artifacts"]["js_dir"] == artifacts["js_dir"]
     assert len(artifacts["js_files"]) == 1
     assert os.path.isfile(artifacts["js_files"][0]["path"])
+
+
+def test_merge_inventory_does_not_merge_static_host_into_other_host():
+    static = {
+        "endpoints": [
+            {
+                "kind": "api",
+                "url": "https://staging.example.net/api/users/42",
+                "scheme": "https",
+                "host": "staging.example.net",
+                "path": "/api/users/42",
+                "path_template": "/api/users/{id}",
+                "query_keys": [],
+                "method": "GET",
+                "source": "Api.java",
+                "line": 3,
+                "seen_in_traffic": False,
+            }
+        ],
+        "js_assets": [],
+    }
+    runtime = {
+        "endpoints": [
+            {
+                "method": "GET",
+                "host": "api.example.com",
+                "path": "/api/users/42",
+                "path_template": "/api/users/{id}",
+                "count": 2,
+                "sample_id": 9,
+                "query_keys": [],
+                "body_keys": [],
+                "auth_headers": [],
+                "hints": [],
+            }
+        ]
+    }
+    inventory = merge_inventory(static, runtime, {"assets": [], "findings": []}, [{"id": 9}])
+    by_host = {item.get("host"): item for item in inventory["endpoints"]}
+    assert set(by_host) == {"api.example.com", "staging.example.net"}
+    assert by_host["staging.example.net"]["seen_in_traffic"] is False
+    assert by_host["api.example.com"]["seen_in_traffic"] is True
+    assert inventory["static_only"] == 1

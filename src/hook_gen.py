@@ -56,13 +56,17 @@ TOPICS: Dict[str, Dict[str, object]] = {
 }
 
 _METHOD = re.compile(
-    r"^[ \t]{2,}(?:@[\w.]+(?:\([^)]*\))?\s*)*"
-    r"(?:(?:public|protected|private|static|final|synchronized|native|abstract|default|strictfp)\s+)+"
-    r"[\w.$<>\[\],? ]+\s+(\w+)\s*\(",
+    r"^[ \t]{2,}(?:@[\w.]+(?:\([^)]*\))?[ \t]*){0,8}"
+    r"(?:(?:public|protected|private|static|final|synchronized|native|abstract|default|strictfp)[ \t]+){1,8}"
+    r"[\w.$<>\[\],? ]{1,400}?[ \t]+(\w+)[ \t]*\(",
     re.MULTILINE,
 )
-_PACKAGE = re.compile(r"^\s*package\s+([\w.]+)\s*;", re.MULTILINE)
-_CLASS = re.compile(r"(?m)^[ \t]*(?:public|protected|private|static|final|abstract|\s)*\s*(?:class|interface|enum)\s+(\w+)")
+_PACKAGE = re.compile(r"^[ \t]*package[ \t]+([\w.]+)[ \t]*;", re.MULTILINE)
+_CLASS = re.compile(
+    r"^[ \t]*(?:(?:public|protected|private|static|final|abstract|strictfp)[ \t]+){0,8}"
+    r"(?:class|interface|enum)[ \t]+(\w+)",
+    re.MULTILINE,
+)
 _SKIP_NAMES = {"if", "for", "while", "switch", "catch", "new", "return", "else", "do", "try"}
 
 

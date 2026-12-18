@@ -466,3 +466,95 @@ def test_adbspy_websocket_terminal(spy):
     if proc.poll() is None:
         proc.terminate()
     proc.wait(timeout=5)
+
+
+def test_remote_path_collapses_double_slash_before_protection():
+    assert remote_path("//sdcard/hello.txt") == "/sdcard/hello.txt"
+    for value in ("//", "//data", "//system", "//data/", "///data"):
+        with pytest.raises(AdbSpyError):
+            remote_path(value)
+
+
+def test_adbspy_non_ascii_token_is_rejected_without_crashing(spy):
+    server, url = spy
+    assert server.token_ok("é") is False
+    assert server.token_ok("\ufffd") is False
+    status, _, _ = _request(
+        server,
+        "GET",
+        "/api/devices",
+        headers={"X-Badger-Token": "é"},
+    )
+    assert status == 401
+    status, _, _ = _request(server, "GET", "/api/devices?token=%ff")
+    assert status == 401
+
+
+def test_adbspy_download_header_is_sanitized(spy):
+    server, url = spy
+    cookie = _cookie(server, url)
+    devious = "/sdcard/a\r\nX-Injected: yes"
+    DEVICE_FILES[devious] = b"payload"
+    status, headers, body = _request(
+        server,
+        "GET",
+        "/api/download?serial=emulator-5554&path=" + urllib.parse.quote(devious, safe="/"),
+        cookie=cookie,
+    )
+    assert status == 200
+    assert body == b"payload"
+    lowered = {key.lower(): value for key, value in headers.items()}
+    assert "x-injected" not in lowered
+    disposition = lowered.get("content-disposition", "")
+    assert "\r" not in disposition and "\n" not in disposition
+    assert 'filename="aX-Injected: yes"' in disposition
+
+    unicode_path = "/sdcard/中文截图.png"
+    DEVICE_FILES[unicode_path] = b"png"
+    status, headers, body = _request(
+        server,
+        "GET",
+        "/api/download?serial=emulator-5554&path=" + urllib.parse.quote(unicode_path, safe="/"),
+        cookie=cookie,
+    )
+    assert status == 200 and body == b"png"
+    lowered = {key.lower(): value for key, value in headers.items()}
+    disposition = lowered.get("content-disposition", "")
+    assert disposition.isascii()
+    assert "filename*=UTF-8''" in disposition
+
+
+def test_adbspy_origin_ok_handles_invalid_ports():
+    from src.adbspy import _origin_ok
+
+    assert _origin_ok("http://127.0.0.1:1234", 1234) is True
+    assert _origin_ok("http://127.0.0.1:99999", 1234) is False
+    assert _origin_ok("http://127.0.0.1:abc", 1234) is False
+
+
+def test_adbspy_binary_enforces_size_limit(monkeypatch):
+    import io
+
+    import src.adbspy as adbspy
+
+    server = AdbSpyServer(adb_path="adb", runner=lambda args, timeout: (0, "x" * 100, ""))
+    with pytest.raises(AdbSpyError):
+        server.binary(["-s", "emulator-5554", "exec-out", "cat", "/sdcard/big"], limit=10)
+
+    class FakePopen:
+        def __init__(self, *args, **kwargs):
+            self.stdout = io.BytesIO(b"x" * 100)
+            self.stderr = io.BytesIO(b"")
+            self.returncode = 0
+            self.killed = False
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            self.killed = True
+
+    monkeypatch.setattr(adbspy.subprocess, "Popen", FakePopen)
+    server2 = AdbSpyServer(adb_path="adb")
+    with pytest.raises(AdbSpyError):
+        server2.binary(["-s", "emulator-5554", "exec-out", "cat", "/sdcard/big"], limit=10)

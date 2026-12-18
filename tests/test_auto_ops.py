@@ -5,8 +5,11 @@ from types import SimpleNamespace
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+import pytest
+
 import src.auto_ops as auto_ops
 from src.auto_ops import AutoOps
+from src.automation import AutomationError, AutomationSession
 
 
 class FakeFrida:
@@ -311,3 +314,46 @@ def test_auto_hook_injects_into_matching_session(tmp_path):
     assert result["ok"] is True
     assert ("inject_script", "gen_com.example.app_crypto.js") in session.calls
     assert not any(call[0] == "start_session" for call in session.calls)
+
+
+def test_auto_reverse_rejects_traversal_package_even_with_apk_path(tmp_path):
+    session = FakeSession(tmp_path)
+    with pytest.raises(AutomationError):
+        AutoOps(session).reverse(package="../escaped", apk_path="/tmp/app.apk")
+    assert not session.calls
+
+
+def test_auto_api_recon_rejects_traversal_package_with_apk_path(tmp_path):
+    session = FakeSession(tmp_path)
+    with pytest.raises(AutomationError):
+        AutoOps(session).api_recon(package="../escaped", apk_path="/tmp/app.apk")
+    assert not session.calls
+
+
+def test_auto_capture_launches_when_spawn_fails(monkeypatch, tmp_path):
+    session = FakeSession(tmp_path)
+    monkeypatch.setattr(auto_ops, "audit_traffic", lambda records: {"ok": True, "findings": []})
+    monkeypatch.setattr(
+        session,
+        "proxy_start",
+        lambda *args, **kwargs: {"active": True, "frida": {"error": "no root"}},
+    )
+    AutoOps(session).capture(
+        "com.example.app", wait_seconds=0, save_har=False, launch=True
+    )
+    assert any(call[0] == "launch_app" and call[1] == "com.example.app" for call in session.calls)
+
+
+def test_auto_capture_does_not_relaunch_healthy_spawn(monkeypatch, tmp_path):
+    session = FakeSession(tmp_path)
+    monkeypatch.setattr(auto_ops, "audit_traffic", lambda records: {"ok": True, "findings": []})
+    AutoOps(session).capture(
+        "com.example.app", wait_seconds=0, save_har=False, launch=True
+    )
+    assert not any(call[0] == "launch_app" for call in session.calls)
+
+
+def test_session_analyze_apk_rejects_unsafe_package(tmp_path):
+    session = AutomationSession(analysis_dir=str(tmp_path / "analysis"))
+    with pytest.raises(AutomationError):
+        session.analyze_apk(package="../escaped", apk_path="/does/not/exist.apk", use_jadx=False)

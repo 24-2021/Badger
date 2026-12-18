@@ -120,9 +120,39 @@ def _sample_id(record: dict) -> int:
         return 0
 
 
+def _host_filter_match(needle: str, hostname: str, netloc: str) -> bool:
+    if not needle:
+        return True
+    hostname = (hostname or "").lower().rstrip(".")
+    netloc = (netloc or "").lower()
+    if ":" in needle and not needle.startswith("["):
+        return netloc == needle
+    if hostname == needle or hostname.endswith("." + needle):
+        return True
+    # Preserve the historical shorthand "b.example" -> "b.example.com" while
+    # never matching inside a label ("example.com" vs "notexample.com").
+    return needle.count(".") < 2 and hostname.startswith(needle + ".")
+
+
+def host_matches(host_filter: str, url: str) -> bool:
+    """Return True when url's host equals the filter or is a subdomain of it.
+
+    Avoids substring matching (``example.com`` must not match
+    ``notexample.com`` or ``api.example.com.evil.net`` / path text).
+    """
+    needle = str(host_filter or "").strip().lower().rstrip(".")
+    if not needle:
+        return True
+    try:
+        parsed = urlsplit(str(url or ""))
+    except ValueError:
+        return False
+    return _host_filter_match(needle, parsed.hostname or "", parsed.netloc or "")
+
+
 def build_surface(records: Sequence[dict], host: str = "", limit: int = 200) -> Dict[str, object]:
     """Group capture records into an API inventory with parameters and hints."""
-    host_needle = str(host or "").strip().lower()
+    host_needle = str(host or "").strip().lower().rstrip(".")
     limit = max(1, min(int(limit or 200), 1000))
     groups: Dict[str, dict] = {}
     parsed_count = 0
@@ -134,7 +164,7 @@ def build_surface(records: Sequence[dict], host: str = "", limit: int = 200) -> 
             continue
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
             continue
-        if host_needle and host_needle not in parsed.netloc.lower():
+        if host_needle and not _host_filter_match(host_needle, parsed.hostname or "", parsed.netloc):
             continue
         method = str(record.get("method", "GET") or "GET").upper()
         template = normalize_path(parsed.path or "/")
