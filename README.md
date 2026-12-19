@@ -1552,7 +1552,12 @@ QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_gui_smok
 ## 贡献者
 
 - [24-2021](https://github.com/24-2021)：项目作者，Android 实验室、Frida 集成、GUI、MCP 与安全审计。
-- [0xAmoxicillin](https://github.com/0xAmoxicillin)：macOS 构建支持（`.app` 打包、Homebrew `adb`、按平台下载 JRE）与 MCP 源码读取修正（PR #1）。
+- [0xAmoxicillin](https://github.com/0xAmoxicillin)：macOS 构建支持、安全加固、规则扩展与文档改进，提交了以下 PR：
+  - [PR #1](https://github.com/24-2021/Badger/pull/1)：macOS 构建支持（`.app` 打包、Homebrew `adb`、按平台下载 JRE）、MCP 源码读取与 `app_launch` 兼容性修正。
+  - [PR #2](https://github.com/24-2021/Badger/pull/2)：安全加固（MCP HTTP、jadx/JDK 安装校验、下载/报告路径、CA 私钥权限）与敏感信息规则扩展（40 → 65 条）。
+  - [PR #4](https://github.com/24-2021/Badger/pull/4)：ADBSpy、终端、路径校验、Hook 扫描、爬虫与网络审计的稳定性修复/加固。
+  - [PR #5](https://github.com/24-2021/Badger/pull/5)：敏感信息规则扩展（65 → 71 条）：腾讯地图 Key、云令牌、银行卡与护照格式。
+  - [PR #6](https://github.com/24-2021/Badger/pull/6)：AAM 快速 UI 单入口网关接入文档（`docs/aam-gateway.md`、MCP 配置与 README）。
 
 ## 参考项目与资料
 
